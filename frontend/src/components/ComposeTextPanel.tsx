@@ -12,7 +12,8 @@ import {
   Star,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { fitQuotes } from '../lib/quotes'
+import { fitGlyphs } from '../lib/glyphs'
+import { MissingGlyphs } from './MissingGlyphs'
 import { useFace } from './ComposeTextOverlay'
 import { ColorButton } from './ColorPicker'
 import {
@@ -543,12 +544,12 @@ export function SizeField({
  */
 function TextBox({
   value,
-  quotes,
+  swaps,
   onChange,
 }: {
   value: string
-  /** Кавычки, которых нет в шрифте (`fitQuotes`). */
-  quotes?: Record<string, string>
+  /** Знаки, которых нет в шрифте, и их замены (`fitGlyphs`). */
+  swaps?: Record<string, string>
   onChange: (value: string) => void
 }) {
   const area = useRef<HTMLTextAreaElement>(null)
@@ -566,7 +567,7 @@ function TextBox({
       value={value}
       onChange={(event) => {
         const node = event.target
-        const fitted = fitQuotes(node.value, quotes)
+        const fitted = fitGlyphs(node.value, swaps)
         if (fitted !== node.value) {
           // Замена знак на знак — курсор ставим туда же, где он был.
           const [start, end] = [node.selectionStart, node.selectionEnd]
@@ -626,9 +627,10 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
 
       <TextBox
         value={v.text}
-        quotes={face?.quotes}
+        swaps={face?.swaps}
         onChange={(text) => put({ text, name: text.split('\n')[0] || 'Текст' })}
       />
+      <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">

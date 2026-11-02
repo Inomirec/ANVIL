@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlignCenter, AlignLeft, AlignRight, Bold, Italic } from 'lucide-react'
 import { api } from '../lib/api'
-import { fitQuotes } from '../lib/quotes'
+import { fitGlyphs } from '../lib/glyphs'
+import { MissingGlyphs } from './MissingGlyphs'
 import { useFace } from './ComposeTextOverlay'
 import type { Rect } from '../lib/types'
 import {
@@ -99,11 +100,11 @@ const Title = ({ children }: { children: React.ReactNode }) => (
 /** Поле для текста: растёт вместе с текстом до предела, дальше — прокрутка. */
 function TextBox({
   value,
-  quotes,
+  swaps,
   onChange,
 }: {
   value: string
-  quotes?: Record<string, string>
+  swaps?: Record<string, string>
   onChange: (value: string) => void
 }) {
   const area = useRef<HTMLTextAreaElement>(null)
@@ -119,9 +120,9 @@ function TextBox({
       rows={1}
       value={value}
       onChange={(event) => {
-        // Кавычки, которых нет в шрифте, — парными (`fitQuotes`).
+        // Знаки, которых нет в шрифте, — похожими из него же (`fitGlyphs`).
         const node = event.target
-        const fitted = fitQuotes(node.value, quotes)
+        const fitted = fitGlyphs(node.value, swaps)
         if (fitted !== node.value) {
           const [start, end] = [node.selectionStart, node.selectionEnd]
           node.value = fitted
@@ -197,7 +198,8 @@ export function ImageTextPanel({
         />
       </Row>
 
-      <TextBox value={v.text} quotes={face?.quotes} onChange={(text) => put({ text })} />
+      <TextBox value={v.text} swaps={face?.swaps} onChange={(text) => put({ text })} />
+      <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">

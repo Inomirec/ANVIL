@@ -423,9 +423,30 @@ async def font_face(name: str, bold: bool = False, italic: bool = False) -> dict
             + urllib.parse.urlencode({"name": name, "bold": str(bold).lower(), "italic": str(italic).lower()})
         ),
         "lineHeight": round(ratio, 4),
-        # Каких прямых кавычек нет в шрифте и чем их заменит сборка.
-        "quotes": await asyncio.to_thread(fonts.quote_swaps, path),
+        # Каких знаков нет в шрифте и чем их заменят окно и сборка.
+        "swaps": await asyncio.to_thread(fonts.glyph_swaps, path),
     }
+
+
+class GlyphCheck(BaseModel):
+    name: str = ""
+    bold: bool = False
+    italic: bool = False
+    text: str = ""
+
+
+@router.post("/fonts/missing")
+async def font_missing(request: GlyphCheck) -> dict[str, str]:
+    """Каких знаков текста нет в шрифте и заменить нечем.
+
+    На их месте в кадре будет пусто, а ffmpeg ничего не скажет — поэтому
+    окно предупреждает заранее. Знаки, у которых есть замена из того же
+    шрифта (`fonts.glyph_swaps`), сюда не попадают.
+    """
+    path = await asyncio.to_thread(fonts.path_for, request.name, request.bold, request.italic)
+    if not path:
+        return {"missing": ""}
+    return {"missing": await asyncio.to_thread(fonts.missing_glyphs, path, request.text)}
 
 
 @router.get("/fonts/file")

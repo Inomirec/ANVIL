@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { inkBounds, useFace } from './ComposeTextOverlay'
-import { fitQuotesInPlace } from '../lib/quotes'
+import { fitGlyphsInPlace } from '../lib/glyphs'
 
 /**
  * Надпись на картинке. Место — середина букв по высоте и точка выравнивания
@@ -421,7 +421,7 @@ function TextItem({
           event.stopPropagation()
         }}
         onInput={(event) => {
-          fitQuotesInPlace(event.currentTarget as HTMLDivElement, face?.quotes)
+          fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
           onChange({ text: (event.currentTarget as HTMLDivElement).innerText })
         }}
       />

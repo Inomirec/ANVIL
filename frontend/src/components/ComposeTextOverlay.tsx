@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
-import { fitQuotesInPlace } from '../lib/quotes'
+import { fitGlyphsInPlace } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { moveAxis } from '../lib/moveAxis'
@@ -63,8 +63,8 @@ function ringStroke(width: number, colour: string): string[] {
 export interface LoadedFace {
   family: string
   lineHeight: number
-  /** Каких прямых кавычек в шрифте нет и чем их заменить (`fitQuotes`). */
-  quotes: Record<string, string>
+  /** Каких знаков в шрифте нет и чем их заменить (`fitGlyphs`). */
+  swaps: Record<string, string>
 }
 
 /** Уже загруженные файлы шрифтов: один файл грузится один раз. */
@@ -80,7 +80,7 @@ function loadFace(name: string, bold: boolean, italic: boolean): Promise<LoadedF
       const loaded = await new FontFace(family, `url(${face.url})`).load()
       document.fonts.add(loaded)
     }
-    return { family, lineHeight: face.lineHeight, quotes: face.quotes ?? {} }
+    return { family, lineHeight: face.lineHeight, swaps: face.swaps ?? {} }
   })
   // Не вышло — забываем, чтобы при следующей попытке спросить заново.
   promise.catch(() => faces.delete(wanted))
@@ -404,7 +404,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         onInput={(event) => {
           // Кавычки, которых нет в шрифте, — сразу парными: иначе в окне они
           // видны чужим шрифтом, а в готовом кадре пропадают.
-          fitQuotesInPlace(event.currentTarget as HTMLDivElement, face?.quotes)
+          fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
           const text = (event.currentTarget as HTMLDivElement).innerText
           useCompose.getState().updateClip(clip.id, {
             text,

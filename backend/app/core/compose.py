@@ -567,7 +567,7 @@ def text_filter(
     moment = f"(t+{skip:.4f})"
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
     # Прямых кавычек в фигурных шрифтах часто нет — рисуем парные.
-    text = fonts.fit_quotes(clip.text, fonts.quote_swaps(where)) if where else clip.text
+    text = fonts.fit_glyphs(clip.text, fonts.glyph_swaps(where)) if where else clip.text
     parts = [f"textfile={_escaped(str(text_file(text)))}"]
     if where:
         parts.append(f"fontfile={_escaped(where)}")
@@ -901,7 +901,7 @@ async def _ink_shift(clip: ComposeClip) -> float:
     размера букв, запоминается на текст и файл шрифта.
     """
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    text = fonts.fit_quotes(clip.text, fonts.quote_swaps(where)) if where else clip.text
+    text = fonts.fit_glyphs(clip.text, fonts.glyph_swaps(where)) if where else clip.text
     if not where or not text.strip():
         return 0.0
     key = (where, text)

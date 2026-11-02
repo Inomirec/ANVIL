@@ -1,20 +1,21 @@
 /**
- * Прямые кавычки для шрифтов, в которых их нет.
+ * Знаки, которых нет в шрифте, — похожими из того же шрифта.
  *
- * В фигурных шрифтах прямой кавычки часто нет, а «ёлочки» и “лапки” есть.
- * Браузер подставлял недостающий знак из другого шрифта, и в окне кавычка
- * была, а в готовом кадре на её месте — пусто. Сервер говорит, чем заменить
- * (`quotes` у шрифта), и замену делает и окно прямо при наборе, и сборка —
- * по одному правилу (`fonts.fit_quotes`).
+ * В фигурных шрифтах часто нет прямых кавычек, длинного тире, «ё». Браузер
+ * подставлял недостающий знак из другого шрифта, и в окне он был, а в
+ * готовом кадре на его месте — пусто. Сервер говорит, чем заменить (`swaps`
+ * у шрифта, `fonts.glyph_swaps`), и замену делает и окно прямо при наборе,
+ * и сборка — по одному правилу (`fonts.fit_glyphs`). Чужой шрифт не
+ * подставляем: в своём оформлении он смотрится заплаткой.
  */
 
-/** Знак, после которого кавычка открывающая. */
+/** Знак, после которого кавычка открывающая. У знаков без пары оба варианта одинаковые. */
 function opens(before: string): boolean {
   return !before || /\s/.test(before) || '([{«“„-—'.includes(before)
 }
 
-/** Текст с заменёнными кавычками. Длина не меняется: знак на знак. */
-export function fitQuotes(text: string, swaps: Record<string, string> | undefined): string {
+/** Текст с заменёнными знаками. Длина не меняется: знак на знак. */
+export function fitGlyphs(text: string, swaps: Record<string, string> | undefined): string {
   if (!swaps || !Object.keys(swaps).length) return text
   let out = ''
   for (let index = 0; index < text.length; index++) {
@@ -28,7 +29,7 @@ export function fitQuotes(text: string, swaps: Record<string, string> | undefine
  * Замена прямо в редактируемой надписи. Меняем текст внутри тех же узлов, а
  * не весь текст разом: курсор остаётся там, где был.
  */
-export function fitQuotesInPlace(element: HTMLElement, swaps: Record<string, string> | undefined): boolean {
+export function fitGlyphsInPlace(element: HTMLElement, swaps: Record<string, string> | undefined): boolean {
   if (!swaps || !Object.keys(swaps).length) return false
   const selection = window.getSelection()
   const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null
