@@ -1412,6 +1412,11 @@ def build_segment(
                     # Размер — числами, теми же, что у копии клипа: по ним
                     # считается маска, и разойтись им нельзя ни на пиксель.
                     shrink = f"scale={clip.source_width}:{clip.source_height}:flags=bilinear,"
+            if clip.kind == "video" and clip.untagged_hd and not clip.hdr:
+                # Без пометки слой ушёл бы в RGB по BT.601, и цвета в монтаже
+                # разошлись бы с плеером: красный темнел и уходил в малиновый.
+                # Пометку ставим так же, как плееры, — по размеру кадра.
+                shrink = "setparams=colorspace=bt709," + shrink
             if clip.kind == "video" and clip.hdr:
                 # HDR без перевода лёг бы в кадр серым и бледным — переводим
                 # сразу, до масок и эффектов: они рассчитаны на обычный цвет.
@@ -1691,6 +1696,12 @@ async def prepare(
                     if not clip.source_fps:
                         clip.source_fps = (info.video.fps or 0.0) if info.video else 0.0
                     clip.hdr = info.hdr
+                    stream = info.video
+                    clip.untagged_hd = bool(
+                        stream
+                        and (stream.color_space or "unknown") == "unknown"
+                        and ((stream.width or 0) >= 1280 or (stream.height or 0) >= 720)
+                    )
                 except (RuntimeError, OSError):
                     pass
             if clip.kind == "image":
