@@ -67,6 +67,7 @@ def _video(
     speed_preset: str = "6",
     max_height: int = 720,
     max_fps: int = 0,
+    constant_fps: bool = False,
     audio_codec: str = "opus",
     audio_bitrate: int = 96,
     loudnorm: bool = True,
@@ -80,6 +81,7 @@ def _video(
         "speed_preset": speed_preset,
         "max_height": max_height,
         "max_fps": max_fps,
+        "constant_fps": constant_fps,
         "tempo": 1.0,
         "container": container,
         "faststart": True,
@@ -227,6 +229,9 @@ VIDEO_PRESETS: list[dict[str, Any]] = [
         adapt_crf=False,
         speed_preset="medium",
         max_height=0,
+        # Ровная частота: ролик с телефона с плавающей частотой монтажные
+        # программы читают с рассинхроном звука и картинки.
+        constant_fps=True,
         audio_codec="aac",
         audio_bitrate=320,
         accent="emerald",

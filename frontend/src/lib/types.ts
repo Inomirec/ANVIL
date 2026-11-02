@@ -136,6 +136,8 @@ export interface VideoOptions {
   max_height: number
   /** Не выше этой частоты кадров; 0 — как у файла. */
   max_fps: number
+  /** Ровная частота кадров — у «Конвертации в H.264», для монтажных программ. */
+  constant_fps?: boolean
   /** HDR переводится в обычный цвет; false — остаётся HDR, если кодек держит. */
   tonemap?: boolean
   tempo: number

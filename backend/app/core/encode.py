@@ -45,6 +45,31 @@ def clip_duration(trim: Trim, info: MediaInfo | None) -> float | None:
     return max(end - start, 0.0)
 
 
+#: Привычные частоты кадров: к ним приводим «30.01» и прочие странные числа.
+STANDARD_FPS = (23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120)
+
+
+def steady_fps(info: MediaInfo | None) -> float | None:
+    """Ровная частота для ролика: заявленная, если она разумна, иначе средняя.
+
+    Заявленная (``r_frame_rate``) у плавающей частоты — та, с которой снимали:
+    телефон пишет 30 к/с и в темноте пропускает кадры. Выравнивая по средней
+    (24), выбросили бы кадры там, где их было 30. Бывает, что заявленная —
+    служебное число вроде 90000, тогда берём среднюю. Близкую к привычной
+    частоту округляем до неё: 30.01 → 30, 29.969 → 29.97.
+    """
+    video = info.video if info else None
+    if not video:
+        return None
+    average = video.fps or 0.0
+    nominal = video.nominal_fps or 0.0
+    fps = nominal if average * 0.98 <= nominal <= 121 else average
+    if fps <= 0:
+        return None
+    near = min(STANDARD_FPS, key=lambda value: abs(value - fps))
+    return near if abs(near - fps) <= fps * 0.005 else round(fps, 3)
+
+
 def build_video_filters(
     options: VideoOptions,
     info: MediaInfo | None,
@@ -84,6 +109,13 @@ def build_video_filters(
         effective = (source_fps or 0) * (options.tempo or 1.0)
         if not source_fps or effective > options.max_fps + 0.01:
             filters.append(f"fps={rate(options.max_fps)}")
+
+    if options.constant_fps and not any(item.startswith("fps=") for item in filters):
+        steady = steady_fps(info)
+        if steady:
+            from .compose import rate
+
+            filters.append(f"fps={rate(steady * (options.tempo or 1.0))}")
 
     # Затухания ставим последними: они должны работать по итоговому времени,
     # уже с учётом изменённого темпа.

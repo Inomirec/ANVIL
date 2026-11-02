@@ -49,6 +49,10 @@ class StreamInfo:
     color_space: str | None = None
     #: Отмечена ли дорожка «по умолчанию» — у субтитров и звука это видно плееру.
     default: bool = False
+    #: Заявленная частота кадров (``r_frame_rate``). У ролика с плавающей
+    #: частотой она выше средней ``fps``: телефон снимает 30 к/с, а в темноте
+    #: пропускает кадры, и в среднем выходит 24.
+    nominal_fps: float | None = None
 
 
 @dataclass(slots=True)
@@ -436,6 +440,7 @@ async def probe(path: str | Path, use_cache: bool = True) -> MediaInfo:
                 color_primaries=raw.get("color_primaries"),
                 color_space=raw.get("color_space"),
                 default=bool((raw.get("disposition") or {}).get("default")),
+                nominal_fps=_parse_fps(raw.get("r_frame_rate")),
             )
         )
 
