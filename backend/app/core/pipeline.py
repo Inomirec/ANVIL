@@ -782,7 +782,10 @@ def submit_transcription(
     )
 
 
-def submit_subtitles(source: Path, language: str, translate: bool, by_words: bool, output: Path | None) -> Job:
+def submit_subtitles(
+    source: Path, language: str, translate: bool, by_words: bool, output: Path | None,
+    shape: dict | None = None,
+) -> Job:
     """Субтитры файлом .srt по речи ролика — рядом с обработанными файлами."""
 
     async def runner(ctx: JobContext) -> None:
@@ -803,7 +806,7 @@ def submit_subtitles(source: Path, language: str, translate: bool, by_words: boo
                 result = await speech.run_transcription(
                     ctx, source, wanted, translated, cache, loop.create_future()
                 )
-            items = speech.phrases(result["words"], by_words)
+            items = speech.phrases(result["words"], by_words, **(shape or {}))
             place.write_text(speech.srt(items), "utf-8")
         finally:
             fsutil.release_path(place)

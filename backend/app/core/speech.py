@@ -623,31 +623,143 @@ PHRASE_GAP = 0.7
 _SENTENCE_END = re.compile(r"[.!?…。！？]+[»\"')」』）]*$")
 
 
-def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[str, Any]]:
+#: Ширина одной строки субтитра в «латинских» знаках — так её читают.
+LINE_CHARS = 42
+#: Знаки, после которых мысль можно разорвать.
+_BREAKS = (",", ";", ":", "—", "、", "，", ".", "!", "?", "…", "。", "！", "？")
+
+
+def _size(group: list[dict[str, Any]], unit: str) -> int:
+    """Длина фразы: число слов или ширина в знаках."""
+    if unit == "chars":
+        return _width(_join([item["word"] for item in group]))
+    return len(group)
+
+
+def _split_even(group: list[dict[str, Any]], unit: str, limit: int) -> list[list[dict[str, Any]]]:
+    """Делит фразу длиннее ``limit`` на равные части, а не «по пределу и хвост».
+
+    Семь слов при пределе в шесть — это 4 + 3, а не 6 + 1: одинокое слово
+    отдельным субтитром мелькает и читается хуже. Место разреза — там, где
+    накопилась нужная доля фразы; если в слове рядом стоит запятая или
+    точка, режем после неё — так не рвётся мысль.
+    """
+    size = _size(group, unit)
+    if limit <= 0 or size <= limit or len(group) < 2:
+        return [group]
+    sizes = [_size(group[: index + 1], unit) for index in range(len(group))]
+
+    def bad_cuts(pieces: list[list[dict[str, Any]]]) -> int:
+        return sum(1 for piece in pieces[:-1] if not piece[-1]["word"].endswith(_BREAKS))
+
+    # Не влезло поровну (длинное слово, сдвиг к запятой) — частей на одну больше.
+    for parts in range(-(-size // limit), len(group) + 1):
+        pieces = _cut_even(group, sizes, size, parts, unit, limit)
+        if not all(_size(piece, unit) <= limit for piece in pieces):
+            continue
+        # На одну часть больше, зато все разрезы по запятым и без обрывков
+        # в слово, — лучше: «с крючка, | он же хук, | он же побуждающее
+        # событие» читается, а «с крючка, он | же хук» — нет.
+        more = _cut_even(group, sizes, size, parts + 1, unit, limit)
+        if (
+            bad_cuts(pieces)
+            and not bad_cuts(more)
+            and all(_size(piece, unit) <= limit and len(piece) >= 2 for piece in more)
+        ):
+            return more
+        return pieces
+    return [group[index:index + 1] for index in range(len(group))]
+
+
+def _cut_even(
+    group: list[dict[str, Any]], sizes: list[int], size: int, parts: int, unit: str, limit: int
+) -> list[list[dict[str, Any]]]:
+    """Разрезы на ``parts`` примерно равных частей, по запятой, если она рядом."""
+    cuts: list[int] = []
+    for part in range(1, parts):
+        target = size * part / parts
+        lowest = (cuts[-1] + 1) if cuts else 1
+        options = range(lowest, len(group) - (parts - part) + 1)
+        if not options:
+            break
+        best = min(options, key=lambda cut: abs(sizes[cut - 1] - target))
+        # Знак препинания в соседнем слове — режем по нему, если часть не
+        # выйдет за предел.
+        done = sizes[cuts[-1] - 1] if cuts else 0
+        for near in (best - 1, best + 1):
+            # Сдвиг допустим, только если и эта часть, и остаток на
+            # оставшиеся части не выходят за предел.
+            if (
+                near in options
+                and group[near - 1]["word"].endswith(_BREAKS)
+                and not group[best - 1]["word"].endswith(_BREAKS)
+                and sizes[near - 1] - done <= limit
+                and size - sizes[near - 1] <= limit * (parts - part)
+            ):
+                best = near
+                break
+        cuts.append(best)
+    edges = [0, *cuts, len(group)]
+    return [group[start:end] for start, end in zip(edges, edges[1:]) if end > start]
+
+
+def _lines(group: list[dict[str, Any]], two_lines: bool) -> str:
+    """Текст фразы: длинная — в две строки, и нижняя не короче верхней.
+
+    Нижняя строка длиннее или равна верхней — так субтитр стоит «пирамидой»
+    и не кажется оборванным. Из подходящих мест разреза берём самое ровное,
+    а запятая в конце верхней строки перевешивает разницу в пару знаков.
+    """
+    text = _join([item["word"] for item in group])
+    if not two_lines or _width(text) <= LINE_CHARS or len(group) < 2:
+        return text
+    best: tuple[float, int] | None = None
+    for cut in range(1, len(group)):
+        top = _width(_join([item["word"] for item in group[:cut]]))
+        bottom = _width(_join([item["word"] for item in group[cut:]]))
+        if bottom < top:
+            continue
+        cost = bottom - top - (6 if group[cut - 1]["word"].endswith(_BREAKS) else 0)
+        if best is None or cost < best[0]:
+            best = (cost, cut)
+    if best is None:
+        return text
+    cut = best[1]
+    return _join([item["word"] for item in group[:cut]]) + "\n" + _join([item["word"] for item in group[cut:]])
+
+
+def phrases(
+    words: list[dict[str, Any]],
+    by_words: bool = False,
+    *,
+    unit: str = "words",
+    limit: int = 0,
+    two_lines: bool = False,
+) -> list[dict[str, Any]]:
     """Фразы для субтитров из слов: ``[{"start", "end", "text"}]``.
 
     Фраза кончается на конце предложения, на паузе дольше `PHRASE_GAP` или
     когда набрала `PHRASE_CHARS` знаков — тогда режем после последней
     запятой, чтобы не рвать мысль посередине. ``by_words`` — по слову на
     субтитр.
+
+    ``limit`` — предел фразы в словах или знаках (``unit``): длинная
+    делится поровну (`_split_even`). ``two_lines`` — длинная фраза в две
+    строки (`_lines`).
     """
     if by_words:
         return [
             {"start": item["start"], "end": max(item["end"], item["start"] + 0.1), "text": item["word"]}
             for item in words
         ]
-    out: list[dict[str, Any]] = []
+    groups: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
 
     def close(upto: int) -> None:
         nonlocal current
         part, current = current[:upto], current[upto:]
         if part:
-            out.append({
-                "start": part[0]["start"],
-                "end": max(part[-1]["end"], part[0]["start"] + 0.3),
-                "text": _join([item["word"] for item in part]),
-            })
+            groups.append(part)
 
     for item in words:
         if current and item["start"] - current[-1]["end"] > PHRASE_GAP:
@@ -663,39 +775,48 @@ def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[st
             ]
             close((commas[-1] + 1) if commas and commas[-1] >= 2 else len(current) - 1)
     close(len(current))
+
+    def text_of(group: list[dict[str, Any]]) -> str:
+        return _join([item["word"] for item in group])
+
     # Обрывки в пару знаков — к соседней фразе: в песне тянут звук, и пауза
     # рвала слово пополам («困» / «っていない»). Субтитр из одного слога не
     # прочитать, а склеенный — длиннее на пару знаков.
     # Клеим к той соседней, что ближе по времени: «困» звучит вплотную к
     # «っていない», а от предыдущей фразы его отделяет вдох.
-    out = [dict(line) for line in out]
     index = 0
-    while index < len(out):
-        line = out[index]
-        if _width(line["text"]) >= 8 or len(out) == 1:
+    while index < len(groups):
+        group = groups[index]
+        if _width(text_of(group)) >= 8 or len(groups) == 1:
             index += 1
             continue
-        before = line["start"] - out[index - 1]["end"] if index else float("inf")
-        after = out[index + 1]["start"] - line["end"] if index + 1 < len(out) else float("inf")
+        before = group[0]["start"] - groups[index - 1][-1]["end"] if index else float("inf")
+        after = groups[index + 1][0]["start"] - group[-1]["end"] if index + 1 < len(groups) else float("inf")
         if min(before, after) >= 1.5:
             index += 1
             continue
         if after <= before:
-            following = out.pop(index + 1)
-            out[index] = {"start": line["start"], "end": following["end"],
-                          "text": _join([line["text"], following["text"]])}
+            groups[index] = group + groups.pop(index + 1)
         else:
-            previous = out[index - 1]
-            out[index - 1] = {"start": previous["start"], "end": line["end"],
-                              "text": _join([previous["text"], line["text"]])}
-            out.pop(index)
+            groups[index - 1] = groups[index - 1] + group
+            groups.pop(index)
+
+    if limit > 0:
+        groups = [part for group in groups for part in _split_even(group, unit, limit)]
+    out = [
+        {
+            "start": group[0]["start"],
+            "end": max(group[-1]["end"], group[0]["start"] + 0.3),
+            "text": _lines(group, two_lines),
+        }
+        for group in groups
+    ]
     # Субтитр держится до начала следующего, если пауза между ними короткая:
     # мигающая пустота между фразами читается хуже.
     for before, after in zip(out, out[1:]):
         if 0 <= after["start"] - before["end"] < 0.5:
             before["end"] = after["start"]
     return out
-
 
 def srt(items: list[dict[str, Any]]) -> str:
     def stamp(seconds: float) -> str:

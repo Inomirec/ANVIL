@@ -575,6 +575,11 @@ class SpeechLines(BaseModel):
     translate: bool = False
     #: По слову на субтитр, а не по фразам.
     words: bool = False
+    #: Предел фразы: ``limit`` слов или знаков (``unit``); 0 — сам.
+    unit: str = "words"
+    limit: int = 0
+    #: Длинная фраза — в две строки.
+    two_lines: bool = False
 
 
 async def _timeline_lines(request: SpeechLines) -> list[dict]:
@@ -587,7 +592,9 @@ async def _timeline_lines(request: SpeechLines) -> list[dict]:
             item for item in found["words"]
             if item["start"] >= piece.begin - 0.05 and item["start"] < piece.end
         ]
-        for line in speech.phrases(inside, request.words):
+        for line in speech.phrases(
+            inside, request.words, unit=request.unit, limit=request.limit, two_lines=request.two_lines
+        ):
             lines.append({
                 "start": round(piece.start + (line["start"] - piece.begin) / speed, 3),
                 "end": round(piece.start + (min(line["end"], piece.end) - piece.begin) / speed, 3),

@@ -267,13 +267,24 @@ export const api = {
       { captions, language },
     ),
   /** Фразы речи монтажа со временем монтажа — для субтитров на таймлайне. */
-  speechLines: (payload: { pieces: SpeechPiece[]; language: string; translate: boolean; words: boolean }) =>
+  speechLines: (payload: {
+    pieces: SpeechPiece[]
+    language: string
+    translate: boolean
+    words: boolean
+    unit: 'words' | 'chars'
+    limit: number
+    two_lines: boolean
+  }) =>
     post<{ lines: { start: number; end: number; text: string }[] }>('/api/compose/speech/lines', payload),
   speechSrt: (payload: {
     pieces: SpeechPiece[]
     language: string
     translate: boolean
     words: boolean
+    unit: 'words' | 'chars'
+    limit: number
+    two_lines: boolean
     directory: string | null
     name: string
   }) => post<{ path: string; count: number }>('/api/compose/speech/srt', payload),
@@ -285,6 +296,9 @@ export const api = {
     language: string
     translate: boolean
     words: boolean
+    unit: 'words' | 'chars'
+    limit: number
+    two_lines: boolean
     beside: boolean
   }) => post<{ jobs: Job[] }>('/api/media/subtitles', payload),
 

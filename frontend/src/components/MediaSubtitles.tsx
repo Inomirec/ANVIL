@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { canTranslate, openSettings, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Dropdown, Section, Segmented, Toggle } from './ui'
+import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
 /**
  * Субтитры файлом .srt по речи ролика или звука — нейросетью Whisper.
@@ -21,10 +22,11 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
   const [words, setWords] = useState(() => localStorage.getItem('sgh.speechWords') === '1')
   const [translate, setTranslate] = useState(() => localStorage.getItem('sgh.speechTranslate') === '1')
   const translating = translate && canTranslate(status)
+  const [shape, setShape] = usePhraseShape()
 
   async function run() {
     try {
-      await api.mediaSubtitles({ sources, language, translate: translating, words, beside })
+      await api.mediaSubtitles({ sources, language, translate: translating, words, beside, ...shapeFields(shape) })
       revealQueue()
     } catch (error) {
       toast((error as Error).message, 'error')
@@ -69,6 +71,7 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
               { value: 'words', label: 'По одному слову' },
             ]}
           />
+          {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
           <Toggle
             checked={translating}
             disabled={!canTranslate(status)}

@@ -186,6 +186,11 @@ class SubtitlesRequest(BaseModel):
     translate: bool = False
     #: По слову на субтитр, а не по фразам.
     words: bool = False
+    #: Предел фразы: ``limit`` слов или знаков (``unit``); 0 — сам.
+    unit: str = "words"
+    limit: int = 0
+    #: Длинная фраза — в две строки.
+    two_lines: bool = False
     #: Рядом с исходником, а не в подпапке обработанного — как у обработки.
     beside: bool = False
 
@@ -202,7 +207,8 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
         output = source.parent if request.beside else None
         jobs.append(
             pipeline.submit_subtitles(
-                source, request.language or "auto", request.translate, request.words, output
+                source, request.language or "auto", request.translate, request.words, output,
+                shape={"unit": request.unit, "limit": request.limit, "two_lines": request.two_lines},
             ).to_dict()
         )
     return {"jobs": jobs}

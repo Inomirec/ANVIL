@@ -13,6 +13,7 @@ import {
 import { frameCode } from '../lib/scenes'
 import { useCompose } from '../composeStore'
 import { Button, Dropdown, Section, Segmented, Spinner, Toggle } from './ui'
+import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
 const WORDS_KEY = 'sgh.speechWords'
 const TRANSLATE_KEY = 'sgh.speechTranslate'
@@ -49,6 +50,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const [words, setWords] = useState(() => remembered(WORDS_KEY))
   const [translate, setTranslate] = useState(() => remembered(TRANSLATE_KEY))
   const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
+  const [shape, setShape] = usePhraseShape()
   const languageCode = useCompose((state) => state.speechLanguage)
   const setLanguage = useCompose((state) => state.setSpeechLanguage)
   // Дорожки перечитываем при каждой правке монтажа: могли добавить звук.
@@ -130,6 +132,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               { value: 'words', label: 'По одному слову', title: 'Субтитр — одно слово, как в коротких роликах' },
             ]}
           />
+          {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
           {!words && (
             <Toggle
               checked={timed && !translating}
@@ -160,7 +163,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             <Button
               disabled={busy}
               title={`Надписи по ${words ? 'словам' : 'фразам'} речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`}
-              onClick={() => void captionsFromSpeech({ translate: translating, words, timed })}
+              onClick={() => void captionsFromSpeech({ translate: translating, words, timed, ...shapeFields(shape) })}
             >
               {busy ? <Spinner size={13} /> : <Captions size={13} />}
               На таймлайн
@@ -168,7 +171,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             <Button
               disabled={busy}
               title={`Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`}
-              onClick={() => void srtFromSpeech({ translate: translating, words, directory, name })}
+              onClick={() => void srtFromSpeech({ translate: translating, words, directory, name, ...shapeFields(shape) })}
             >
               <FileText size={13} />
               Файлом .srt

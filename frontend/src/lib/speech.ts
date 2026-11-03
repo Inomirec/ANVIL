@@ -252,7 +252,14 @@ export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
  * дорожке сверху. Вид — у скопированной надписи, если её копировали, иначе
  * обычный, внизу кадра: дальше его переносят «Вставить вид надписи».
  */
-export async function captionsFromSpeech(options: { translate: boolean; words: boolean; timed?: boolean }) {
+export async function captionsFromSpeech(options: {
+  translate: boolean
+  words: boolean
+  unit: 'words' | 'chars'
+  limit: number
+  two_lines: boolean
+  timed?: boolean
+}) {
   const toast = useStore.getState().toast
   const pieces = soundPieces()
   if (!pieces.length) {
@@ -275,7 +282,7 @@ export async function captionsFromSpeech(options: { translate: boolean; words: b
       ...TEXT_DEFAULTS,
       ...(cjk ? { font: 'Yu Gothic' } : {}),
       text: line.text,
-      name: line.text,
+      name: line.text.split('\n')[0],
       start: line.start,
       duration: Math.max(0.2, line.end - line.start),
       y: 0.82,
@@ -291,6 +298,9 @@ export async function captionsFromSpeech(options: { translate: boolean; words: b
 export async function srtFromSpeech(options: {
   translate: boolean
   words: boolean
+  unit: 'words' | 'chars'
+  limit: number
+  two_lines: boolean
   directory: string | null
   name: string
 }) {
