@@ -12,13 +12,24 @@ import {
   Search,
   Square,
   Star,
+  Trash2,
   Type,
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
-import { HIGHLIGHT_DEFAULTS, trimmed, wordByWord, type TextHighlight } from '../lib/highlights'
+import {
+  HIGHLIGHT_DEFAULTS,
+  rememberStyle,
+  restyled,
+  savedStyle,
+  styleOf,
+  trimmed,
+  wordByWord,
+  type HighlightStyle,
+  type TextHighlight,
+} from '../lib/highlights'
 import { useFace } from './ComposeTextOverlay'
 import { ColorButton } from './ColorPicker'
 import {
@@ -596,16 +607,6 @@ function TextBox({
   )
 }
 
-/**
- * Выделенные слова: своим цветом букв или подложкой (`lib/highlights.ts`).
- *
- * Слово выделяют мышью в поле текста и нажимают «Выделить». Каждое
- * выделение — строкой: само слово, цвет букв, подложка, время, крестик.
- * Отступ и скругление подложки растут вместе с буквами, поэтому настраивать
- * их у каждого слова не нужно. Часики — выделение видно не всю надпись, а
- * с секунды по секунду: так слово за словом идёт одной надписью; «Слово за
- * словом» раскладывает так все слова сразу, по числу букв.
- */
 /** Секунды внутри надписи: число с двумя знаками, двойное нажатие — по игле. */
 function TimeBox({
   value,
@@ -640,17 +641,28 @@ function TimeBox({
   )
 }
 
+/**
+ * Выделенные слова: своим цветом букв или подложкой (`lib/highlights.ts`).
+ *
+ * Вид — один на все выделения надписи: цвет букв и подложку настраивают
+ * один раз, а не у каждого слова. Последний выбранный вид запоминается и
+ * достаётся следующей надписи. Слово выделяют мышью в поле текста и
+ * нажимают «Выделить»; «Слово за словом» раскладывает все слова сразу по
+ * времени (по числу букв). У каждого слова — только время и крестик,
+ * «Убрать все» снимает все выделения разом.
+ */
 function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, number] | null }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
   const playhead = useCompose((state) => state.playhead)
   const text = clip.text ?? ''
-  // Где игла внутри надписи — для «от иглы» и «до иглы».
-  const local = Math.round(Math.min(clip.duration, Math.max(0, playhead - clip.start)) * 100) / 100
   const list = clip.highlights ?? []
   const range = picked ? trimmed(text, picked[0], picked[1]) : null
   const ready = Boolean(range && range[1] > range[0])
   const moving = ['x', 'y', 'fontSize'].some((field) => (clip.anim?.[field]?.length ?? 0) > 1)
+  // Где игла внутри надписи — для «от иглы» и «до иглы».
+  const local = Math.round(Math.min(clip.duration, Math.max(0, playhead - clip.start)) * 100) / 100
+  const style = list.length ? styleOf(list[0]) : savedStyle()
 
   const save = (next: TextHighlight[]) => {
     mark()
@@ -658,6 +670,11 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   }
   const change = (index: number, patch: Partial<TextHighlight>) =>
     save(list.map((item, spot) => (spot === index ? { ...item, ...patch } : item)))
+  const restyle = (patch: Partial<HighlightStyle>) => {
+    const next = { ...style, ...patch }
+    rememberStyle(next)
+    save(restyled(list, next))
+  }
 
   return (
     <div className="space-y-1.5">
@@ -671,7 +688,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
             if (!range) return
             const [start, end] = range
             if (list.some((item) => item.start === start && item.end === end)) return
-            save([...list, { ...HIGHLIGHT_DEFAULTS, start, end }])
+            save([...list, { ...style, start, end }])
           }}
           className="h-7 rounded-lg border border-line-soft px-2.5 text-[12px] text-ink-dim hover:text-ink disabled:opacity-40"
         >
@@ -680,81 +697,78 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
         <button
           type="button"
           disabled={!text.trim()}
-          title="Подсветить слова по очереди на всю длину надписи — время делится по числу букв. Вид — как у первого выделения"
-          onClick={() => {
-            const first = list[0]
-            const style = first ? { ...first, shownFrom: null, shownTo: null } : HIGHLIGHT_DEFAULTS
-            const { start: _start, end: _end, ...look } = { start: 0, end: 0, ...style }
-            save(wordByWord(text, clip.duration, look))
-          }}
+          title="Подсветить слова по очереди на всю длину надписи. Время делится по числу букв — это черновик, подгоните его под речь"
+          onClick={() => save(wordByWord(text, clip.duration, style))}
           className="h-7 rounded-lg border border-line-soft px-2.5 text-[12px] text-ink-dim hover:text-ink disabled:opacity-40"
         >
           Слово за словом
         </button>
       </div>
-      {list.map((item, index) => (
-        <div key={`${item.start}-${item.end}-${index}`} className="space-y-1">
+      {list.length > 0 && (
         <div className="flex items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={text.slice(item.start, item.end)}>
-            {text.slice(item.start, item.end) || '—'}
-          </span>
+          <span className="min-w-0 flex-1 text-[12px] text-ink-dim">Вид</span>
           <IconToggle
-            active={Boolean(item.color)}
-            title="Цвет букв"
-            onClick={() => change(index, { color: item.color ? '' : HIGHLIGHT_DEFAULTS.color })}
+            active={Boolean(style.color)}
+            title="Цвет букв выделенных слов"
+            onClick={() => restyle({ color: style.color ? '' : savedStyle().color || HIGHLIGHT_DEFAULTS.color })}
           >
             <Type size={14} />
           </IconToggle>
-          {item.color && (
-            <ColorSquare value={item.color} title="Цвет букв" onChange={(value) => change(index, { color: value })} />
-          )}
-          <IconToggle active={item.box} title="Подложка под словом" onClick={() => change(index, { box: !item.box })}>
+          {style.color && <ColorSquare value={style.color} title="Цвет букв" onChange={(value) => restyle({ color: value })} />}
+          <IconToggle active={style.box} title="Подложка под выделенными словами" onClick={() => restyle({ box: !style.box })}>
             <Square size={14} />
           </IconToggle>
-          {item.box && (
-            <ColorSquare
-              value={item.boxColor}
-              title="Цвет подложки"
-              onChange={(value) => change(index, { boxColor: value })}
-            />
+          {style.box && (
+            <ColorSquare value={style.boxColor} title="Цвет подложки" onChange={(value) => restyle({ boxColor: value })} />
           )}
-          <IconToggle
-            active={item.shownFrom != null || item.shownTo != null}
-            title="Выделение видно не всё время, а с секунды по секунду"
-            onClick={() =>
-              change(
-                index,
-                item.shownFrom != null || item.shownTo != null
-                  ? { shownFrom: null, shownTo: null }
-                  : { shownFrom: local, shownTo: Math.min(clip.duration, Math.round((local + 1) * 100) / 100) },
-              )
-            }
-          >
-            <Clock size={14} />
-          </IconToggle>
-          <IconToggle active={false} title="Убрать выделение" onClick={() => save(list.filter((_, spot) => spot !== index))}>
-            <X size={14} />
+          <IconToggle active={false} title="Убрать все выделения" onClick={() => save([])}>
+            <Trash2 size={14} />
           </IconToggle>
         </div>
-        {(item.shownFrom != null || item.shownTo != null) && (
-          <div className="flex items-center gap-1.5 pl-1 text-[11px] text-ink-dim">
-            <span>с</span>
-            <TimeBox
-              value={item.shownFrom ?? 0}
-              title="С какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
-              onChange={(value) => change(index, { shownFrom: value })}
-              onPlayhead={() => change(index, { shownFrom: local })}
-            />
-            <span>по</span>
-            <TimeBox
-              value={item.shownTo ?? clip.duration}
-              title="До какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
-              onChange={(value) => change(index, { shownTo: value })}
-              onPlayhead={() => change(index, { shownTo: local })}
-            />
-            <span>с</span>
+      )}
+      {list.map((item, index) => (
+        <div key={`${item.start}-${item.end}-${index}`} className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={text.slice(item.start, item.end)}>
+              {text.slice(item.start, item.end) || '—'}
+            </span>
+            <IconToggle
+              active={item.shownFrom != null || item.shownTo != null}
+              title="Выделение видно не всё время, а с секунды по секунду"
+              onClick={() =>
+                change(
+                  index,
+                  item.shownFrom != null || item.shownTo != null
+                    ? { shownFrom: null, shownTo: null }
+                    : { shownFrom: local, shownTo: Math.min(clip.duration, Math.round((local + 1) * 100) / 100) },
+                )
+              }
+            >
+              <Clock size={14} />
+            </IconToggle>
+            <IconToggle active={false} title="Убрать выделение" onClick={() => save(list.filter((_, spot) => spot !== index))}>
+              <X size={14} />
+            </IconToggle>
           </div>
-        )}
+          {(item.shownFrom != null || item.shownTo != null) && (
+            <div className="flex items-center gap-1.5 pl-1 text-[11px] text-ink-dim">
+              <span>с</span>
+              <TimeBox
+                value={item.shownFrom ?? 0}
+                title="С какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
+                onChange={(value) => change(index, { shownFrom: value })}
+                onPlayhead={() => change(index, { shownFrom: local })}
+              />
+              <span>по</span>
+              <TimeBox
+                value={item.shownTo ?? clip.duration}
+                title="До какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
+                onChange={(value) => change(index, { shownTo: value })}
+                onPlayhead={() => change(index, { shownTo: local })}
+              />
+              <span>с</span>
+            </div>
+          )}
         </div>
       ))}
       {list.length > 0 && moving && (

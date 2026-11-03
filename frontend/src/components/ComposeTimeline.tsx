@@ -327,6 +327,10 @@ export function ComposeTimeline({
   )
   const span = Math.max(duration + TAIL_SECONDS, 20)
   const width = span * scale
+  // Длина отрезка между флажками; второй край без флажка — начало или конец
+  // монтажа, как и на линейке.
+  const marked = renderIn !== null || renderOut !== null
+  const markedSpan = Math.max(0, (renderOut ?? duration) - (renderIn ?? 0))
 
   /** Секунда под курсором.
    *
@@ -1205,12 +1209,23 @@ export function ComposeTimeline({
           {/* Где стоит игла — у самого края панели. Текст можно выделить и
               скопировать: остальное окно выделять запрещено, чтобы не мешать
               перетаскиванию, и время вместе с ним не копировалось. */}
-          <span
-            className="hidden shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim @[720px]:inline"
-            title="Где стоит игла: минуты, секунды и номер кадра в секунде"
-          >
-            {frameCode(playhead, fps)}
-          </span>
+          {/* Поставлены флажки — здесь длина отрезка между ними: по ней
+              выверяют тайминги. Нет флажков — где стоит игла. */}
+          {marked ? (
+            <span
+              className="hidden shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-accent-soft @[720px]:inline"
+              title="Длина отрезка между флажками: минуты, секунды и кадры"
+            >
+              ⟷ {frameCode(markedSpan, fps)}
+            </span>
+          ) : (
+            <span
+              className="hidden shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim @[720px]:inline"
+              title="Где стоит игла: минуты, секунды и номер кадра в секунде"
+            >
+              {frameCode(playhead, fps)}
+            </span>
+          )}
         </div>
       </div>
 
@@ -2373,6 +2388,13 @@ function ClipMenu({
           state.updateClip(clipId, { muted: !clip.muted }),
         )}
 
+      {clip.kind === 'text' &&
+        item(
+          many ? `Вставить вид надписи (${state.selected.length})` : 'Вставить вид надписи',
+          '',
+          () => state.pasteTextStyle(state.selected.length ? state.selected : [clipId]),
+          !state.hasTextStyleCopy(),
+        )}
       {(clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio') && (
         <>
           <div className="my-1 h-px bg-line-soft" />

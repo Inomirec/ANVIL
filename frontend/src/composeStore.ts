@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
-import { shiftHighlights, type TextHighlight } from './lib/highlights'
+import { restyled, shiftHighlights, styleOf, type TextHighlight } from './lib/highlights'
 import { effectKind } from './composeEffects'
 import {
   CROP_FIELDS,
@@ -840,6 +840,10 @@ interface State extends Saved {
   hasEffectCopy: () => boolean
   /** Вставить скопированные эффекты в клипы: картинке — картинкины, звуку — звуковые. */
   pasteEffects: (ids: string[]) => void
+  /** Скопирован ли вид надписи (Ctrl+C по надписи). */
+  hasTextStyleCopy: () => boolean
+  /** Шрифт, обводка, тень, подложка и вид выделения скопированной надписи — на эти. */
+  pasteTextStyle: (ids: string[]) => void
   updateEffect: (clipId: string, effectId: string, patch: Partial<ClipEffect>) => void
   removeEffect: (clipId: string, effectId: string) => void
   /** Отразить по горизонтали или вертикали. */
@@ -1052,6 +1056,20 @@ let keyClipboard: { kind: string; fields: Record<string, AnimKey[]> } | null = n
 
 /** Скопированные эффекты вместе с ключами их настроек. */
 let effectClipboard: { effects: ClipEffect[]; keys: Record<string, AnimKey[]> } | null = null
+/** Вид скопированной надписи (`TEXT_STYLE_FIELDS` и вид выделения). */
+let textStyleClipboard: { fields: Partial<ComposeClip>; highlight: Omit<TextHighlight, 'start' | 'end'> | null } | null =
+  null
+
+/**
+ * Что переносит «Вставить вид надписи»: всё, что про вид букв. Текст, место,
+ * время и выделенные слова у каждой надписи свои — их не трогаем.
+ */
+const TEXT_STYLE_FIELDS = [
+  'font', 'bold', 'italic', 'fontSize', 'textColor', 'align',
+  'strokeOn', 'stroke', 'strokeColor',
+  'shadowOn', 'shadowX', 'shadowY', 'shadowColor', 'shadowAlpha', 'shadowBlur',
+  'box', 'boxColor', 'boxAlpha', 'boxPad', 'boxRadius',
+] as const
 
 /** Вид настройки эффекта по имени группы: «fx.<id>.strength» → «<тип>.strength». */
 function effectOf(group: string): string {
@@ -2089,6 +2107,16 @@ export const useCompose = create<State>((set, get) => ({
     const donor = taken.find((clip) => clip.effects?.length || get().partnerOf(clip.id)?.effects?.length)
     if (donor) get().copyEffects(donor.id)
     else effectClipboard = null
+    // И вид надписи: «Вставить вид надписи» на других надписях — сразу.
+    const text = taken.find((clip) => clip.kind === 'text')
+    textStyleClipboard = text
+      ? {
+          fields: Object.fromEntries(
+            TEXT_STYLE_FIELDS.filter((field) => text[field] !== undefined).map((field) => [field, text[field]]),
+          ) as Partial<ComposeClip>,
+          highlight: text.highlights?.length ? styleOf(text.highlights[0]) : null,
+        }
+      : null
     return clipboard.length
   },
 
@@ -2548,6 +2576,35 @@ export const useCompose = create<State>((set, get) => ({
     }
     effectClipboard = effects.length ? { effects, keys } : null
     return effects.length
+  },
+
+  hasTextStyleCopy() {
+    return textStyleClipboard !== null
+  },
+
+  pasteTextStyle(ids) {
+    const copy = textStyleClipboard
+    if (!copy) return
+    get().mark()
+    set((state) => ({
+      tracks: state.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) =>
+          ids.includes(clip.id) && clip.kind === 'text'
+            ? {
+                ...clip,
+                ...copy.fields,
+                // Выделенные слова у надписи свои, вид у них — скопированный.
+                highlights:
+                  copy.highlight && clip.highlights?.length
+                    ? restyled(clip.highlights, copy.highlight)
+                    : clip.highlights,
+              }
+            : clip,
+        ),
+      })),
+    }))
+    save(get())
   },
 
   hasEffectCopy() {

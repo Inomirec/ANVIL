@@ -5,6 +5,7 @@ import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { moveAxis } from '../lib/moveAxis'
 import { highlightRects, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
+import { shownAt as valuesAt } from '../composeAnim'
 
 /**
  * Надпись прямо на экране просмотра: её печатают и двигают на месте.
@@ -252,6 +253,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // Видны только выделения, которые видны под иглой: слово за словом.
   const playhead = useCompose((state) => state.playhead)
   const highlights = shownAt(v.highlights ?? [], playhead - clip.start)
+  // Видимость — сразу в окне, с ключами. Надпись рисует окно, а не кадр
+  // программы, поэтому без этого ползунок «Видимость» откликался только
+  // после следующего кадра — с задержкой или после нажатия по таймлайну.
+  const opacity = Math.min(1, Math.max(0, valuesAt(v, playhead).opacity ?? 1))
   const [marks, setMarks] = useState<{ cuts: HighlightRect[]; boxes: HighlightRect[] }>({
     cuts: [],
     boxes: [],
@@ -421,6 +426,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         top: `${v.y * 100}%`,
         marginTop: lift,
         transform: `translate(${shiftX}, -50%)`,
+        opacity,
         // Рамка чуть шире букв: за неё надпись и таскают, когда в неё уже
         // пишут и нажатие внутри ставит курсор.
         padding: FRAME_PAD,

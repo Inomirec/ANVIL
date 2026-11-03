@@ -43,7 +43,7 @@ export function shownAt(list: TextHighlight[], moment: number): TextHighlight[] 
 export function wordByWord(
   text: string,
   duration: number,
-  style: Omit<TextHighlight, 'start' | 'end'>,
+  style: HighlightStyle,
 ): TextHighlight[] {
   // Тире и прочие знаки отдельно от слов — не слово: их не подсвечиваем.
   const words = [...text.matchAll(/\S+/g)]
@@ -65,13 +65,49 @@ export function wordByWord(
   })
 }
 
-export const HIGHLIGHT_DEFAULTS: Omit<TextHighlight, 'start' | 'end'> = {
+export type HighlightStyle = Pick<TextHighlight, 'color' | 'box' | 'boxColor' | 'boxAlpha' | 'boxPad' | 'boxRadius'>
+
+export const HIGHLIGHT_DEFAULTS: HighlightStyle = {
   color: '#ffd23f',
   box: false,
   boxColor: '#ffd23f',
   boxAlpha: 1,
   boxPad: 0.12,
   boxRadius: 0.15,
+}
+
+const STYLE_KEY = 'sgh.highlightStyle'
+
+/** Вид выделения без слова и времени. */
+export function styleOf(item: TextHighlight): HighlightStyle {
+  const { color, box, boxColor, boxAlpha, boxPad, boxRadius } = item
+  return { color, box, boxColor, boxAlpha, boxPad, boxRadius }
+}
+
+/** Все выделения надписи — одного вида: настраивают один раз на всю надпись. */
+export function restyled(list: TextHighlight[], style: HighlightStyle): TextHighlight[] {
+  return list.map((item) => ({ ...item, ...style }))
+}
+
+/**
+ * Вид, который человек выбрал последним: с ним начинается выделение в
+ * следующей надписи. Иначе в каждой новой надписи настраивать заново.
+ */
+export function savedStyle(): HighlightStyle {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STYLE_KEY) ?? 'null')
+    return saved && typeof saved === 'object' ? { ...HIGHLIGHT_DEFAULTS, ...saved } : HIGHLIGHT_DEFAULTS
+  } catch {
+    return HIGHLIGHT_DEFAULTS
+  }
+}
+
+export function rememberStyle(style: HighlightStyle) {
+  try {
+    localStorage.setItem(STYLE_KEY, JSON.stringify(style))
+  } catch {
+    // Без памяти вид проживёт до перезапуска — это не беда.
+  }
 }
 
 /** Кусок без пробелов по краям: выделяют слово, а не пробел за ним. */
