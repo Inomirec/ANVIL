@@ -71,6 +71,19 @@ class ExportSettings(BaseModel):
         return "".join(ch for ch in value if ch not in '<>:"/\\|?*' and ord(ch) >= 32).rstrip(". ")
 
 
+class SpeechSettings(BaseModel):
+    """Распознавание речи внешним Whisper (`core/speech.py`)."""
+
+    #: Путь к ``faster-whisper-xxl.exe``. Пусто — искать там, куда его ставит
+    #: Subtitle Edit.
+    engine: str | None = None
+    #: Модель — имя папки ``faster-whisper-<имя>`` в ``_models``. Пусто — лучшая из найденных.
+    model: str = ""
+    #: Как запускать на этом компьютере: обычный режим, ``float32`` или ``cpu``.
+    #: Подбирается сам при первой расшифровке и запоминается.
+    mode: str = ""
+
+
 class Settings(BaseModel):
     """Полный конфиг приложения (файл ``config.json``)."""
 
@@ -83,6 +96,7 @@ class Settings(BaseModel):
     download: DownloadSettings = Field(default_factory=DownloadSettings)
     export: ExportSettings = Field(default_factory=ExportSettings)
     binaries: BinaryOverrides = Field(default_factory=BinaryOverrides)
+    speech: SpeechSettings = Field(default_factory=SpeechSettings)
     #: Подсказки при наведении. Опытному человеку они только мешают.
     hints: bool = True
 

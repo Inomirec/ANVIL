@@ -7,6 +7,7 @@ import {
   AlignRight,
   Bold,
   ChevronDown,
+  AudioLines,
   Clock,
   Highlighter,
   MicVocal,
@@ -21,7 +22,8 @@ import {
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
-import { Dropdown } from './ui'
+import { Dropdown, Spinner } from './ui'
+import { timeBySpeech, useSpeech } from '../lib/speech'
 import {
   HIGHLIGHT_DEFAULTS,
   OVAL_LINE,
@@ -759,6 +761,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   const mark = useCompose((state) => state.mark)
   const playhead = useCompose((state) => state.playhead)
   const setPlayhead = useCompose((state) => state.setPlayhead)
+  const speech = useSpeech()
   const text = clip.text ?? ''
   const list = clip.highlights ?? []
   const range = picked ? trimmed(text, picked[0], picked[1]) : null
@@ -813,6 +816,22 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
         >
           <MicVocal size={14} />
         </IconToggle>
+        {/* Время по голосу — только когда Whisper подключён: без него
+            кнопка ничего бы не умела. */}
+        {speech.status?.model && (
+          <IconToggle
+            active={false}
+            disabled={!text.trim() || speech.busy}
+            title={
+              speech.busy
+                ? 'Распознаю речь… Первый раз ролик расшифровывается целиком, дальше — мгновенно'
+                : 'Время по речи: подсветить слова по очереди ровно тогда, когда их произносят (Whisper)'
+            }
+            onClick={() => void timeBySpeech([clip.id])}
+          >
+            {speech.busy ? <Spinner size={14} /> : <AudioLines size={14} />}
+          </IconToggle>
+        )}
         {list.length > 0 && (
           <IconToggle active={false} title="Убрать все выделения" onClick={() => save([])}>
             <Trash2 size={14} />

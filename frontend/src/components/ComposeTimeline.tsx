@@ -1,3 +1,4 @@
+import { timeBySpeech, useSpeech } from '../lib/speech'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -2335,6 +2336,7 @@ function ClipMenu({
   const { box, place } = useMenuPlace(at)
   const clip = state.tracks.flatMap((track) => track.clips).find((item) => item.id === clipId)
   const many = state.selected.length > 1
+  const speech = useSpeech()
 
   useEffect(() => {
     const close = () => onClose()
@@ -2394,6 +2396,14 @@ function ClipMenu({
           '',
           () => state.pasteTextStyle(state.selected.length ? state.selected : [clipId]),
           !state.hasTextStyleCopy(),
+        )}
+      {clip.kind === 'text' &&
+        speech.status?.model &&
+        item(
+          many ? `Время слов по речи (${state.selected.length})` : 'Время слов по речи',
+          '',
+          () => void timeBySpeech(state.selected.length ? state.selected : [clipId]),
+          speech.busy,
         )}
       {clip.kind === 'text' &&
         item(

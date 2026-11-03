@@ -241,6 +241,20 @@ export const api = {
   fontMissing: (name: string, bold: boolean, italic: boolean, text: string) =>
     post<{ missing: string }>('/api/compose/fonts/missing', { name, bold, italic, text }),
 
+  /** Подключён ли Whisper для «Времени по речи» и какие у него модели. */
+  speechStatus: () =>
+    request<{ engine: string | null; models: string[]; model: string | null }>('/api/compose/speech'),
+
+  /** Время слов надписей по речи под ними — секунды от начала каждой надписи. */
+  speechTiming: (
+    captions: { id: string; text: string; source: string; begin: number; end: number; speed: number; duration: number }[],
+    language = '',
+  ) =>
+    post<{ captions: { id: string; words?: { start: number; end: number; at: number }[]; error?: string }[] }>(
+      '/api/compose/speech/timing',
+      { captions, language },
+    ),
+
   /** Шрифты, установленные в системе: для надписей в монтаже. */
   fonts: () =>
     request<{ fonts: { name: string; bold: boolean; italic: boolean }[] }>('/api/compose/fonts'),

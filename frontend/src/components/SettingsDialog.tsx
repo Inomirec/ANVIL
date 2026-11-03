@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { ToolInfo } from '../lib/types'
+import { refreshSpeech, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Dropdown, Modal, NumberField, QuietHints, Section, Segmented, Select, Spinner, Toggle } from './ui'
 
@@ -381,6 +382,10 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
 
             <Section title="Микрофон">
               <MicPicker />
+            </Section>
+
+            <Section title="Распознавание речи">
+              <SpeechPicker onPatch={patch} />
             </Section>
 
             <Section title="Доп настройки">
@@ -771,6 +776,65 @@ function MicPicker() {
         шумоподавления.
       </p>
       {error && <p className="select-text text-[11.5px] leading-snug text-danger">{error}</p>}
+    </div>
+  )
+}
+
+/**
+ * Whisper для «Времени по речи». Программа его не носит с собой: находит
+ * Faster-Whisper-XXL сама (его ставит Subtitle Edit) или берёт указанный.
+ * Модели — те, что лежат у него в папке `_models`.
+ */
+function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) => Promise<void> }) {
+  const { status } = useSpeech()
+  const toast = useStore((state) => state.toast)
+
+  async function choose() {
+    try {
+      const picked = await api.pickFile(
+        status?.engine ? status.engine.replace(/[\\/][^\\/]+$/, '') : null,
+        ['Faster-Whisper-XXL (faster-whisper-xxl.exe)'],
+      )
+      if (!picked.path) return
+      await onPatch({ speech: { engine: picked.path, mode: '' } })
+      const fresh = await refreshSpeech()
+      if (!fresh?.engine) toast('Это не Faster-Whisper-XXL — нужен файл faster-whisper-xxl.exe', 'error')
+      else if (!fresh.models.length) toast('Рядом с программой нет моделей: папка _models пуста', 'error')
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      {status?.engine ? (
+        <p className="truncate font-mono text-[11px] text-ink-faint" title={status.engine}>
+          {status.engine}
+        </p>
+      ) : (
+        <p className="text-[11.5px] leading-snug text-ink-faint">
+          Не подключено. Нужен Faster-Whisper-XXL: его ставит Subtitle Edit, или его можно скачать
+          отдельно и указать здесь.
+        </p>
+      )}
+      {status?.models.length ? (
+        <Dropdown
+          value={status.model ?? ''}
+          options={status.models.map((name) => ({ value: name, label: name }))}
+          onChange={(value) => void onPatch({ speech: { model: value } }).then(() => refreshSpeech())}
+          className="field flex w-full items-center justify-between gap-2 text-left"
+        >
+          <span className="truncate">Модель: {status.model}</span>
+          <ChevronDown size={13} className="shrink-0 text-ink-faint" />
+        </Dropdown>
+      ) : null}
+      <Button onClick={() => void choose()} className="w-full">
+        Указать программу…
+      </Button>
+      <p className="text-[11.5px] leading-snug text-ink-faint">
+        Нужно для «Времени по речи» у надписей монтажа: слова подсвечиваются ровно тогда, когда их
+        произносят.
+      </p>
     </div>
   )
 }

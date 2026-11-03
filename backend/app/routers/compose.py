@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from .. import config, paths
-from ..core import binaries, compose, fonts, fsutil, pipeline, trash
+from ..core import binaries, compose, fonts, fsutil, pipeline, speech, trash
 from ..models import (
     ComposeBuildRequest,
     ComposeCheckRequest,
@@ -447,6 +447,64 @@ async def font_missing(request: GlyphCheck) -> dict[str, str]:
     if not path:
         return {"missing": ""}
     return {"missing": await asyncio.to_thread(fonts.missing_glyphs, path, request.text)}
+
+
+@router.get("/speech")
+async def speech_status() -> dict:
+    """Подключён ли Whisper и какие у него модели (`core/speech.py`)."""
+    return await asyncio.to_thread(speech.status)
+
+
+class SpeechCaption(BaseModel):
+    """Надпись и звук под ней: файл и отрезок файла, который звучит под надписью."""
+
+    id: str
+    text: str
+    source: str
+    #: Секунды файла, на которые приходятся начало и конец надписи.
+    begin: float
+    end: float
+    #: Скорость клипа со звуком: секунда надписи — ``speed`` секунд файла.
+    speed: float = 1.0
+    duration: float
+
+
+class SpeechTiming(BaseModel):
+    captions: list[SpeechCaption]
+    language: str = ""
+
+
+@router.post("/speech/timing")
+async def speech_timing(request: SpeechTiming) -> dict:
+    """Время каждого слова надписей по речи — секунды от начала надписи.
+
+    Файл расшифровывается целиком один раз (кэш в `speech.words`), дальше
+    каждая надпись только сопоставляется со словами речи. Надпись, слов
+    которой в речи нет, получает ``error`` — остальные от неё не страдают.
+    """
+    results = []
+    for caption in request.captions:
+        try:
+            spoken = await speech.words(caption.source, request.language)
+        except RuntimeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        placed = speech.align(caption.text, spoken, caption.begin, caption.end)
+        if placed is None:
+            results.append({"id": caption.id, "error": "Слов надписи нет в речи под ней"})
+            continue
+        speed = caption.speed or 1.0
+        results.append({
+            "id": caption.id,
+            "words": [
+                {
+                    "start": start,
+                    "end": stop,
+                    "at": round(min(caption.duration, max(0.0, (moment - caption.begin) / speed)), 3),
+                }
+                for start, stop, moment in placed
+            ],
+        })
+    return {"captions": results}
 
 
 @router.get("/fonts/file")
