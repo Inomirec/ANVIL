@@ -787,7 +787,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
       {/* Кнопки — значками, как остальные в панели: словами они не
           помещались в узкую колонку. Что делает каждая — в подсказке. */}
       <div className="flex items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink-dim">Выделение</span>
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">Выделение слов</span>
         <IconToggle
           active={false}
           disabled={!ready}
@@ -975,7 +975,6 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
         onPick={setPicked}
       />
       <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />
-      <HighlightList clip={clip} picked={picked} />
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
@@ -1144,6 +1143,12 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
           <ColorSquare value={v.boxColor} title="Цвет подложки" onChange={(value) => put({ boxColor: value })} />
         </div>
       </EffectSection>
+
+      {/* Выделение слов — последним: сначала задают шрифт и вид надписи,
+          а подсветку слов и её время — уже поверх готового вида. */}
+      <div className="border-t border-line-soft pt-3">
+        <HighlightList clip={clip} picked={picked} />
+      </div>
     </div>
   )
 }
