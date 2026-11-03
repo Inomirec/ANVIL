@@ -761,6 +761,9 @@ class ComposeDraftRequest(ComposeModel):
     at: float = Field(default=0.0, ge=0)
     #: Сколько секунд собрать за раз.
     span: float = Field(default=12.0, gt=0, le=60)
+    #: Длина всего монтажа. Окно присылает только клипы около куска, и по
+    #: ним одним длина вышла бы короче — кусок обрезался бы раньше времени.
+    total: float = Field(default=0.0, ge=0)
     #: Высота кадра черновика. Меньше — быстрее собирается.
     height: int = Field(default=360, ge=144, le=4320)
 

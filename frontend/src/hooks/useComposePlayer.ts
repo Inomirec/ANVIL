@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { useCompose } from '../composeStore'
+import { useCompose, type ComposeClip, type ComposeTrack } from '../composeStore'
 import type { MeterLevels } from '../components/MasterMeter'
 
 /**
@@ -48,6 +48,8 @@ const QUALITY_KEY = 'sgh.composeQuality'
 
 interface Chunk {
   url: string
+  /** Номер правки, при которой кусок просили: поправили там позже — он не годится. */
+  edit: number
   /** Звук куска, уже разобранный; ``null`` — в куске тишина. */
   sound: AudioBuffer | null
   at: number
@@ -76,20 +78,89 @@ const DRIFT_JUMP = 0.25
 export const usePreviewReady = create<{
   ranges: { at: number; span: number }[]
   version: number
-  add: (at: number, span: number, version: number) => void
+  /** Номер последней правки и где она была — куски, собранные до неё, там не годятся. */
+  edit: number
+  edits: { edit: number; from: number; to: number }[]
+  add: (at: number, span: number, version: number, edit: number) => void
   clear: () => void
+  /** Правка между ``from`` и ``to``: собранное там больше не годится, остальное — да. */
+  dirty: (spans: [number, number][]) => void
+  /** Поправили ли это место после правки номер ``edit``. */
+  touched: (at: number, span: number, edit: number) => boolean
 }>((set, get) => ({
   ranges: [],
   version: 0,
-  add(at, span, version) {
-    if (version !== get().version) return
-    if (get().ranges.some((range) => Math.abs(range.at - at) < 0.01)) return
+  edit: 0,
+  edits: [],
+  add(at, span, version, edit) {
+    if (version !== get().version || get().touched(at, span, edit)) return
+    if (get().ranges.some((range) => Math.abs(range.at - at) < 0.01 && Math.abs(range.span - span) < 0.01)) return
     set({ ranges: [...get().ranges, { at, span }] })
   },
   clear() {
-    set({ ranges: [], version: get().version + 1 })
+    set({ ranges: [], version: get().version + 1, edits: [] })
+  },
+  dirty(spans) {
+    const edit = get().edit + 1
+    const hit = (range: { at: number; span: number }) =>
+      spans.some(([from, to]) => range.at < to && range.at + range.span > from)
+    set({
+      edit,
+      ranges: get().ranges.filter((range) => !hit(range)),
+      // Хранить правки долго незачем: куски собираются за секунды.
+      edits: [...get().edits.slice(-200), ...spans.map(([from, to]) => ({ edit, from, to }))],
+    })
+  },
+  touched(at, span, edit) {
+    return get().edits.some((item) => item.edit > edit && at < item.to && at + span > item.from)
   },
 }))
+
+/**
+ * Где монтаж изменился: отрезки времени (с секундой запаса на переходы) или
+ * ``all`` — когда поменялся порядок дорожек. Клипы и дорожки меняются
+ * заменой, поэтому нетронутые совпадают с прежними по ссылке.
+ */
+function changedSpans(prev: ComposeTrack[], next: ComposeTrack[]): [number, number][] | 'all' {
+  const order = (tracks: ComposeTrack[]) =>
+    tracks
+      .filter((track) => track.clips.length)
+      .map((track) => track.id)
+      .join('|')
+  if (order(prev) !== order(next)) return 'all'
+  const spans: [number, number][] = []
+  const span = (clip: ComposeClip) => {
+    spans.push([clip.start - 1, clip.start + clip.duration + 1])
+  }
+  const before = new Map(prev.map((track) => [track.id, track]))
+  for (const track of next) {
+    const old = before.get(track.id)
+    before.delete(track.id)
+    if (old === track) continue
+    if (!old) {
+      track.clips.forEach(span)
+      continue
+    }
+    const { clips: oldClips, ...oldRest } = old
+    const { clips, ...rest } = track
+    if (JSON.stringify(oldRest) !== JSON.stringify(rest)) {
+      oldClips.forEach(span)
+      clips.forEach(span)
+      continue
+    }
+    const was = new Map(oldClips.map((clip) => [clip.id, clip]))
+    for (const clip of clips) {
+      const prior = was.get(clip.id)
+      was.delete(clip.id)
+      if (prior === clip) continue
+      span(clip)
+      if (prior) span(prior)
+    }
+    was.forEach(span)
+  }
+  before.forEach((track) => track.clips.forEach(span))
+  return spans
+}
 
 type VideoRef = React.RefObject<HTMLVideoElement | null>
 
@@ -200,7 +271,12 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     return audio.current
   }, [])
 
-  const snapshot = useCallback(() => {
+  /**
+   * Монтаж для куска с ``at`` длиной ``span``: только клипы около него (с
+   * секундой запаса на переходы). Весь монтаж с полутысячей субтитров —
+   * полмегабайта на каждый кусок, а нужны из них единицы.
+   */
+  const snapshot = useCallback((at: number, span: number) => {
     const state = useCompose.getState()
     return {
       width: state.width,
@@ -212,7 +288,12 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       // прыгала. Оно для готового файла; услышать выравнивание в просмотре —
       // эффекты выравнивания у клипа или дорожки.
       masterVolume: state.masterVolume,
-      tracks: state.tracks,
+      tracks: state.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.filter(
+          (clip) => clip.start < at + span + 1 && clip.start + clip.duration > at - 1,
+        ),
+      })),
     }
   }, [])
 
@@ -236,17 +317,19 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
 
   /** Просит у программы кусок монтажа с указанной секунды. */
   const fetchChunk = useCallback(
-    async (at: number, mine: number, from = at): Promise<Chunk | null> => {
+    async (at: number, mine: number, from = at, length = CHUNK_SECONDS): Promise<Chunk | null> => {
       const started = performance.now()
       const version = usePreviewReady.getState().version
+      const edit = usePreviewReady.getState().edit
       try {
         const asked = qualityRef.current
         const data = await api.composeDraft(
           {
-          project: snapshot(),
+          project: snapshot(at, Math.min(length, (loopRange(from)?.end ?? Infinity) - at)),
           at,
           // Кусок, на котором кончается круг повтора, — ровно до его конца.
-          span: Math.min(CHUNK_SECONDS, (loopRange(from)?.end ?? Infinity) - at),
+          span: Math.min(length, (loopRange(from)?.end ?? Infinity) - at),
+          total: useCompose.getState().duration(),
           height: previewHeight(asked === 'auto' ? height.current : asked),
           },
           aborter.current.signal,
@@ -268,10 +351,10 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
           // Следующие куски будут мельче — собранные крупные уже не пригодятся.
           usePreviewReady.getState().clear()
         } else {
-          usePreviewReady.getState().add(data.at, data.span, version)
+          usePreviewReady.getState().add(data.at, data.span, version, edit)
         }
         if (data.missing?.length) useCompose.getState().reportMissing(data.missing)
-        return { url: data.url, sound, at: data.at, span: data.span }
+        return { url: data.url, sound, at: data.at, span: data.span, edit }
       } catch (problem) {
         // Об ошибке говорим, только если её ещё ждут. Отозванный запрос —
         // не ошибка.
@@ -373,7 +456,12 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         const next = await fetchChunk(at, mine)
         if (!next || mine !== run.current || !alive.current) break
         // Пока кусок собирался, монтаж поправили — он показывает уже не то.
-        if (version !== usePreviewReady.getState().version) continue
+        if (
+          version !== usePreviewReady.getState().version ||
+          usePreviewReady.getState().touched(next.at, next.span, next.edit)
+        ) {
+          continue
+        }
         queue.current.push(next)
         schedule()
         preload()
@@ -474,7 +562,19 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     // то, что человек смотреть не собирался, — иногда десяток секунд пустоты.
     // Короткий первый кусок тоже пробовали: следующий не успевал собраться
     // за время его показа, и просмотр тут же вставал снова.
-    const first = await fetchChunk(at, mine, at)
+    //
+    // Но кончается он на ровной отметке сетки кусков (через 12–24 секунды):
+    // дальше куски идут по сетке и берутся из запаса, с какого бы места ни
+    // начать. Прежде сетка шла от иглы, и старт на секунду позже собирал всё
+    // заново — на линейке полоски собранного ложились одна поверх другой.
+    // Кусок сетки под иглой уже собран — его и берём, с нужного места.
+    const cell = Math.floor(at / CHUNK_SECONDS) * CHUNK_SECONDS
+    const ready = usePreviewReady
+      .getState()
+      .ranges.some((range) => Math.abs(range.at - cell) < 0.01 && Math.abs(range.span - CHUNK_SECONDS) < 0.01)
+    let edge = cell + CHUNK_SECONDS
+    if (edge - at < CHUNK_SECONDS) edge += CHUNK_SECONDS
+    const first = ready ? await fetchChunk(cell, mine, at) : await fetchChunk(at, mine, at, edge - at)
     if (!first || !alive.current || mine !== run.current) {
       if (mine === run.current) setPreparing(false)
       return
@@ -621,13 +721,35 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   useEffect(
     () =>
       useCompose.subscribe((state, prev) => {
-        if (
-          state.tracks !== prev.tracks ||
+        // Правка в одном месте сбрасывает собранное только там: остальные
+        // куски показывают то же, что и раньше, и берутся из запаса.
+        const spans =
           state.width !== prev.width ||
           state.height !== prev.height ||
           state.fps !== prev.fps ||
           state.masterVolume !== prev.masterVolume
-        ) {
+            ? 'all'
+            : state.tracks !== prev.tracks
+              ? changedSpans(prev.tracks, state.tracks)
+              : null
+        if (spans && spans !== 'all') {
+          if (!spans.length) return
+          usePreviewReady.getState().dirty(spans)
+          const hit = (chunk: Chunk) =>
+            spans.some(([from, to]) => chunk.at < to && chunk.at + chunk.span > from)
+          queue.current = queue.current.filter((chunk) => !hit(chunk))
+          if (upcoming.current && hit(upcoming.current.chunk)) {
+            // Собранное встык показывает уже не то — следующие куски заново.
+            queue.current = []
+            silence(upcoming.current)
+            upcoming.current = null
+            const spare = element(1 - shownRef.current)
+            if (spare) delete spare.dataset.chunk
+          }
+          if (current.current) void fillRef.current()
+          return
+        }
+        if (spans === 'all') {
           usePreviewReady.getState().clear()
           // Собранное впрок показывает уже не то — следующие куски заново,
           // и тот, что уже стоял встык, тоже.

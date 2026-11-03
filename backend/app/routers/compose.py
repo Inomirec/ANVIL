@@ -160,6 +160,28 @@ async def _draft_sound(video: Path, span: float) -> Path | None:
     return target
 
 
+def _draft_contents(project, at: float, span: float) -> str:
+    """Что лежит в куске просмотра — для его ключа в запасе.
+
+    Прежде ключом был весь монтаж: правка надписи на 20-й минуте выбрасывала
+    из запаса уже собранные куски с самого начала, и просмотр собирал их
+    заново. Теперь в ключ идёт только то, что попадает в кусок (с запасом в
+    секунду на переходы), и настройки дорожек и монтажа.
+    """
+    head = project.model_dump(mode="json", exclude={"tracks"})
+    tracks = []
+    for track in project.tracks:
+        tracks.append([
+            track.model_dump(mode="json", exclude={"clips"}),
+            [
+                clip.model_dump(mode="json")
+                for clip in track.clips
+                if clip.start < at + span + 1.0 and clip.end > at - 1.0
+            ],
+        ])
+    return json.dumps([head, tracks], sort_keys=True, default=str)
+
+
 @router.post("/draft")
 async def draft(request: ComposeDraftRequest, http: Request) -> dict:
     """Собирает кусок монтажа для просмотра и отдаёт ссылку на него.
@@ -170,7 +192,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
     """
     # Длина — по всем клипам, и по пропавшим тоже: иначе удалённый файл
     # «укорачивал» монтаж, и просмотр отвечал «дальше конца смотреть нечего».
-    total = request.project.duration
+    total = max(request.project.duration, request.total)
     lost: list[str] = []
     try:
         project = await compose.prepare(request.project, skip_missing=True, lost=lost)
@@ -191,7 +213,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
 
     # Номер версии сборки — в ключе: исправленная сборка не должна брать из
     # запаса куски, собранные прежней (с пропавшим кадром на стыке).
-    stamp = f"{_DRAFT_VERSION}|{project.model_dump_json()}|{at:.3f}|{span:.3f}|{request.height}"
+    stamp = f"{_DRAFT_VERSION}|{_draft_contents(project, at, span)}|{at:.3f}|{span:.3f}|{request.height}"
     key = hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:20]
     target = _draft_dir() / f"{key}.mp4"
 

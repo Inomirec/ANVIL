@@ -439,7 +439,16 @@ export function ComposeTab() {
       const shownTracks = view.tracks.map((track) => ({
         ...track,
         clips: track.clips
-          .filter((clip) => clip.id !== liveTextId)
+          // Кадру нужны только клипы около иглы (секунда запаса — на
+          // переходы). Прежде на каждый шаг иглы уходил весь монтаж: с
+          // полутысячей субтитров — полмегабайта, которые сервер разбирал
+          // заново на каждый кадр.
+          .filter(
+            (clip) =>
+              clip.id !== liveTextId &&
+              clip.start <= playhead + 1 &&
+              clip.start + clip.duration >= playhead - 1,
+          )
           .map((clip) =>
             clip.id === view.cropping
               ? {

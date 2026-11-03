@@ -297,6 +297,25 @@ export function ComposeTimeline({
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
   const canvas = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  // Видимая часть полотна — рисуем только клипы около неё. Игла двигается
+  // каждые 40 мс, и таймлайн каждый раз перерисовывался со всеми клипами:
+  // с полутысячей субтитров на дорожке он тормозил и при прокрутке, и при
+  // просмотре, а куски просмотра не успевали загрузиться.
+  const [view, setView] = useState({ left: 0, width: 4000 })
+  const syncView = useCallback(() => {
+    const element = scroller.current
+    if (!element) return
+    const left = element.scrollLeft
+    const width = element.clientWidth || 4000
+    setView((was) =>
+      Math.abs(was.left - left) < width / 4 && was.width === width ? was : { left, width },
+    )
+  }, [])
+  useEffect(() => {
+    syncView()
+    window.addEventListener('resize', syncView)
+    return () => window.removeEventListener('resize', syncView)
+  }, [syncView])
   /** Куда поставить прокрутку, когда масштаб сменится: игла и её место на экране. */
   const pendingScroll = useRef<{ playhead: number; keep: number } | null>(null)
   const vscroll = useRef<HTMLDivElement>(null)
@@ -1312,6 +1331,7 @@ export function ComposeTimeline({
           const left = event.currentTarget.scrollLeft
           if (hbar.current && hbar.current.scrollLeft !== left) hbar.current.scrollLeft = left
           if (rulerBox.current) rulerBox.current.scrollLeft = left
+          syncView()
         }}
       >
         {/* Полотно не уже видимой части: иначе справа остаётся пустое место,
@@ -1399,6 +1419,14 @@ export function ComposeTimeline({
               )}
 
               {[...track.clips]
+                // Только клипы около видимой части (с запасом в экран по
+                // бокам) и выбранные — их могут тащить за край.
+                .filter(
+                  (clip) =>
+                    selected.includes(clip.id) ||
+                    ((clip.start + clip.duration) * scale >= view.left - view.width &&
+                      clip.start * scale <= view.left + 2 * view.width),
+                )
                 .sort((a, b) => a.start - b.start)
                 .map((clip) => (
                 <ClipBox
