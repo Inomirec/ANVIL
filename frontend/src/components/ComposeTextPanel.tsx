@@ -9,11 +9,15 @@ import {
   ChevronDown,
   Italic,
   Search,
+  Square,
   Star,
+  Type,
+  X,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
+import { HIGHLIGHT_DEFAULTS, trimmed, type TextHighlight } from '../lib/highlights'
 import { useFace } from './ComposeTextOverlay'
 import { ColorButton } from './ColorPicker'
 import {
@@ -546,11 +550,14 @@ function TextBox({
   value,
   swaps,
   onChange,
+  onPick,
 }: {
   value: string
   /** Знаки, которых нет в шрифте, и их замены (`fitGlyphs`). */
   swaps?: Record<string, string>
   onChange: (value: string) => void
+  /** Что выделено мышью в поле — для «Выделить слово». */
+  onPick?: (range: [number, number]) => void
 }) {
   const area = useRef<HTMLTextAreaElement>(null)
   // Высоту подгоняем до отрисовки, иначе поле на миг мигало бы прежней.
@@ -577,10 +584,96 @@ function TextBox({
         onChange(fitted)
       }}
       onFocus={() => useCompose.getState().mark()}
+      onSelect={(event) => {
+        const node = event.currentTarget
+        onPick?.([node.selectionStart, node.selectionEnd])
+      }}
       placeholder="Что написать"
       className="field block w-full resize-none overflow-y-auto leading-snug"
       style={{ maxHeight: TEXT_MAX_HEIGHT }}
     />
+  )
+}
+
+/**
+ * Выделенные слова: своим цветом букв или подложкой (`lib/highlights.ts`).
+ *
+ * Слово выделяют мышью в поле текста и нажимают «Выделить». Каждое
+ * выделение — строкой: само слово, цвет букв, подложка, крестик. Отступ и
+ * скругление подложки растут вместе с буквами, поэтому настраивать их у
+ * каждого слова не нужно.
+ */
+function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, number] | null }) {
+  const updateClip = useCompose((state) => state.updateClip)
+  const mark = useCompose((state) => state.mark)
+  const text = clip.text ?? ''
+  const list = clip.highlights ?? []
+  const range = picked ? trimmed(text, picked[0], picked[1]) : null
+  const ready = Boolean(range && range[1] > range[0])
+  const moving = ['x', 'y', 'fontSize'].some((field) => (clip.anim?.[field]?.length ?? 0) > 1)
+
+  const save = (next: TextHighlight[]) => {
+    mark()
+    updateClip(clip.id, { highlights: next })
+  }
+  const change = (index: number, patch: Partial<TextHighlight>) =>
+    save(list.map((item, spot) => (spot === index ? { ...item, ...patch } : item)))
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-[12px] text-ink-dim">Выделение слов</span>
+        <button
+          type="button"
+          disabled={!ready}
+          title={ready ? 'Выделить выбранное в поле своим цветом' : 'Сначала выделите слово мышью в поле текста'}
+          onClick={() => {
+            if (!range) return
+            const [start, end] = range
+            if (list.some((item) => item.start === start && item.end === end)) return
+            save([...list, { ...HIGHLIGHT_DEFAULTS, start, end }])
+          }}
+          className="h-7 rounded-lg border border-line-soft px-2.5 text-[12px] text-ink-dim hover:text-ink disabled:opacity-40"
+        >
+          Выделить
+        </button>
+      </div>
+      {list.map((item, index) => (
+        <div key={`${item.start}-${item.end}-${index}`} className="flex items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={text.slice(item.start, item.end)}>
+            {text.slice(item.start, item.end) || '—'}
+          </span>
+          <IconToggle
+            active={Boolean(item.color)}
+            title="Цвет букв"
+            onClick={() => change(index, { color: item.color ? '' : HIGHLIGHT_DEFAULTS.color })}
+          >
+            <Type size={14} />
+          </IconToggle>
+          {item.color && (
+            <ColorSquare value={item.color} title="Цвет букв" onChange={(value) => change(index, { color: value })} />
+          )}
+          <IconToggle active={item.box} title="Подложка под словом" onClick={() => change(index, { box: !item.box })}>
+            <Square size={14} />
+          </IconToggle>
+          {item.box && (
+            <ColorSquare
+              value={item.boxColor}
+              title="Цвет подложки"
+              onChange={(value) => change(index, { boxColor: value })}
+            />
+          )}
+          <IconToggle active={false} title="Убрать выделение" onClick={() => save(list.filter((_, spot) => spot !== index))}>
+            <X size={14} />
+          </IconToggle>
+        </div>
+      ))}
+      {list.length > 0 && moving && (
+        <p className="text-[11px] leading-snug text-warn">
+          Надпись движется по ключам — выделение у неё не рисуется. Уберите ключи положения и размера.
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -617,6 +710,7 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
   const family = fonts?.find((item) => item.name === v.font)
   const face = useFace(v.font, v.bold, v.italic)
   const stock = effectDefaults(height)
+  const [picked, setPicked] = useState<[number, number] | null>(null)
 
   return (
     <div className="space-y-3.5">
@@ -629,8 +723,10 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
         value={v.text}
         swaps={face?.swaps}
         onChange={(text) => put({ text, name: text.split('\n')[0] || 'Текст' })}
+        onPick={setPicked}
       />
       <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />
+      <HighlightList clip={clip} picked={picked} />
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">

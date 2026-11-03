@@ -4,6 +4,7 @@ import { fitGlyphsInPlace } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { moveAxis } from '../lib/moveAxis'
+import { highlightRects, type HighlightRect, type TextHighlight } from '../lib/highlights'
 
 /**
  * Надпись прямо на экране просмотра: её печатают и двигают на месте.
@@ -179,6 +180,54 @@ export function inkBounds(
   return { shift: (line * lines.length) / 2 - (top + bottom) / 2, top, bottom, side }
 }
 
+/**
+ * Где в поле лежат выделенные слова (`lib/highlights.ts`): те же мерки, что
+ * у подложки (`inkBounds`), — середина букв, шаг строк, высота букв строки.
+ */
+function fieldHighlights(
+  element: HTMLElement,
+  text: string,
+  list: TextHighlight[],
+  align: 'left' | 'center' | 'right',
+  ink: { top: number; bottom: number },
+): { cuts: HighlightRect[]; boxes: HighlightRect[] } {
+  const empty = { cuts: [], boxes: [] }
+  if (!list.length || !ruler) return empty
+  const style = getComputedStyle(element)
+  const size = parseFloat(style.fontSize)
+  const line = parseFloat(style.lineHeight)
+  if (!size || !line) return empty
+  ruler.font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`
+  const count = text.split('\n').length
+  return highlightRects(ruler, text, list, align, {
+    middle: (ink.top + ink.bottom) / 2,
+    line,
+    band: Math.max(0, ink.bottom - ink.top - (count - 1) * line),
+    size,
+  })
+}
+
+/**
+ * Надпись по кускам: выделенные — своим цветом. Номера знаков у выделения
+ * те же, что в тексте, поэтому куски режутся прямо по ним.
+ */
+function coloured(text: string, list: TextHighlight[], base: string): { text: string; colour: string }[] {
+  const colours = Array.from({ length: text.length }, () => base)
+  for (const item of list) {
+    if (!item.color) continue
+    for (let spot = Math.max(0, item.start); spot < Math.min(text.length, item.end); spot += 1) {
+      colours[spot] = item.color
+    }
+  }
+  const parts: { text: string; colour: string }[] = []
+  for (let spot = 0; spot < text.length; spot += 1) {
+    const last = parts[parts.length - 1]
+    if (last && last.colour === colours[spot]) last.text += text[spot]
+    else parts.push({ text: text[spot], colour: colours[spot] })
+  }
+  return parts
+}
+
 export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: GridKind }) {
   const box = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLDivElement>(null)
@@ -200,6 +249,11 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // текста, шрифта и размера, а шрифт приходит не сразу.
   const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
   const lift = ink.shift
+  const highlights = v.highlights ?? []
+  const [marks, setMarks] = useState<{ cuts: HighlightRect[]; boxes: HighlightRect[] }>({
+    cuts: [],
+    boxes: [],
+  })
   useLayoutEffect(() => {
     if (!field.current) return
     const next = inkBounds(field.current, v.text)
@@ -211,6 +265,8 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     ) {
       setInk(next)
     }
+    const placed = fieldHighlights(field.current, v.text, highlights, v.align, next)
+    if (JSON.stringify(placed.boxes) !== JSON.stringify(marks.boxes)) setMarks(placed)
   })
 
   // Текст в поле ставим сами и только когда он пришёл снаружи: сменили клип,
@@ -318,6 +374,39 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
 
   const stroke = v.strokeOn && v.stroke > 0
   const shadow = v.shadowOn && v.shadowAlpha > 0
+  // Есть выделенные цветом слова — буквы рисует слой с кусками разного
+  // цвета, а само поле остаётся прозрачным: в нём только курсор и
+  // выделение мышью. Иначе под перекрашенным словом просвечивали бы края
+  // его белых букв.
+  const painted = highlights.some((item) => item.color)
+  // Пока файл шрифта не пришёл — по имени, как получится. Пришёл — ровно
+  // им. Жирность и наклон тогда уже в самом файле: добавлять их поверх
+  // значило бы нарисовать жирнее, чем в готовом видео.
+  const fontStyle = {
+    fontFamily: face ? `"${face.family}"` : `"${v.font}", Arial, sans-serif`,
+    fontWeight: face ? 400 : v.bold ? 700 : 400,
+    fontStyle: face ? 'normal' : v.italic ? 'italic' : 'normal',
+    fontSize: share(v.fontSize),
+    lineHeight: face?.lineHeight ?? 1.2,
+    textAlign: v.align,
+    padding: v.box ? share(v.boxPad) : undefined,
+  } as const
+  // Обводка и тень — одним списком теней: сначала кольцо обводки, под ним
+  // тень. Порядок важен, первая в списке лежит сверху.
+  const textShadow =
+    [
+      ...(stroke ? ringStroke(v.stroke, v.strokeColor) : []),
+      ...(shadow
+        ? [
+            // Размытие в CSS задаётся радиусом — это примерно две сигмы
+            // размытия, которым тень размывает сборка.
+            `${share(v.shadowX)} ${share(v.shadowY)} ${share(2 * (v.shadowBlur ?? 0))} ${withAlpha(v.shadowColor, v.shadowAlpha)}`,
+          ]
+        : []),
+    ].join(', ') || undefined
+  // Где начинаются строки поля в рамке: отступ рамки и, с подложкой, её отступ.
+  const inside = `calc(${FRAME_PAD}px + ${v.box ? v.boxPad : 0} * 100cqh)`
+  const sizePx = field.current ? parseFloat(getComputedStyle(field.current).fontSize) || 0 : 0
 
   return (
     <div
@@ -354,6 +443,39 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
           }}
         />
       )}
+      {/* Подложки под выделенными словами — под буквами. */}
+      {marks.boxes.map((rect, number) => {
+        const item = highlights[rect.index]
+        if (!item) return null
+        return (
+          <div
+            key={`hb${number}`}
+            aria-hidden
+            className="pointer-events-none absolute"
+            style={{
+              left: `calc(${inside} + ${rect.left}px)`,
+              top: `calc(${inside} + ${rect.top}px)`,
+              width: rect.width,
+              height: rect.height,
+              background: withAlpha(item.boxColor, item.boxAlpha),
+              borderRadius: Math.min(item.boxRadius * sizePx, rect.height / 2, rect.width / 2),
+            }}
+          />
+        )
+      })}
+      {painted && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute whitespace-pre"
+          style={{ ...fontStyle, left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD, textShadow }}
+        >
+          {coloured(v.text, highlights, v.textColor).map((part, number) => (
+            <span key={number} style={{ color: part.colour }}>
+              {part.text}
+            </span>
+          ))}
+        </div>
+      )}
       <div
         ref={field}
         contentEditable="plaintext-only"
@@ -361,30 +483,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         spellCheck={false}
         className={`relative min-w-[1ch] select-text whitespace-pre outline-none ${focused ? 'cursor-text' : 'cursor-move'}`}
         style={{
-          // Пока файл шрифта не пришёл — по имени, как получится. Пришёл —
-          // ровно им. Жирность и наклон тогда уже в самом файле: добавлять их
-          // поверх значило бы нарисовать жирнее, чем в готовом видео.
-          fontFamily: face ? `"${face.family}"` : `"${v.font}", Arial, sans-serif`,
-          fontWeight: face ? 400 : v.bold ? 700 : 400,
-          fontStyle: face ? 'normal' : v.italic ? 'italic' : 'normal',
-          fontSize: share(v.fontSize),
-          lineHeight: face?.lineHeight ?? 1.2,
-          color: v.textColor,
-          textAlign: v.align,
-          // Обводка и тень — одним списком теней: сначала кольцо обводки,
-          // под ним тень. Порядок важен, первая в списке лежит сверху.
-          textShadow:
-            [
-              ...(stroke ? ringStroke(v.stroke, v.strokeColor) : []),
-              ...(shadow
-                ? [
-                    // Размытие в CSS задаётся радиусом — это примерно две
-                    // сигмы размытия, которым тень размывает сборка.
-                    `${share(v.shadowX)} ${share(v.shadowY)} ${share(2 * (v.shadowBlur ?? 0))} ${withAlpha(v.shadowColor, v.shadowAlpha)}`,
-                  ]
-                : []),
-            ].join(', ') || undefined,
-          padding: v.box ? share(v.boxPad) : undefined,
+          ...fontStyle,
+          color: painted ? 'transparent' : v.textColor,
+          caretColor: v.textColor,
+          textShadow: painted ? undefined : textShadow,
         }}
         onMouseDown={(event) => {
           // В редактируемой надписи нажатие ставит курсор и выделяет слова,

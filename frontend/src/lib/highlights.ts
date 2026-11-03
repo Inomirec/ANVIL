@@ -1,0 +1,140 @@
+/**
+ * Выделенные слова надписи: свой цвет букв и подложка под словом.
+ *
+ * Выделение — номера знаков в тексте (`start`…`end`, конец не входит).
+ * Сборка рисует его так (`compose._highlight_marks`): буквы те же самые,
+ * только в полосе выделения — другим цветом, поэтому перекрашенное слово
+ * стоит ровно там, где стояло; полоса по бокам доходит до середины
+ * пробела. Подложка — по ширине слова с отступом, по высоте — по высоте
+ * букв строки. Окно считает то же самое теми же мерками шрифта.
+ */
+
+export interface TextHighlight {
+  start: number
+  end: number
+  /** Цвет букв выделенного куска; пусто — как у всей надписи. */
+  color: string
+  box: boolean
+  boxColor: string
+  boxAlpha: number
+  /** Отступ подложки от букв, в долях размера букв. */
+  boxPad: number
+  /** Скругление подложки, в долях размера букв. */
+  boxRadius: number
+}
+
+export const HIGHLIGHT_DEFAULTS: Omit<TextHighlight, 'start' | 'end'> = {
+  color: '#ffd23f',
+  box: false,
+  boxColor: '#ffd23f',
+  boxAlpha: 1,
+  boxPad: 0.12,
+  boxRadius: 0.15,
+}
+
+/** Кусок без пробелов по краям: выделяют слово, а не пробел за ним. */
+export function trimmed(text: string, start: number, end: number): [number, number] {
+  while (start < end && /\s/.test(text[start])) start += 1
+  while (end > start && /\s/.test(text[end - 1])) end -= 1
+  return [start, end]
+}
+
+/**
+ * Выделения после правки текста: всё, что стояло после правки, едет вместе
+ * с текстом, выделение, внутри которого печатают, растягивается, а
+ * стёртое целиком — пропадает.
+ */
+export function shiftHighlights(before: string, after: string, list: TextHighlight[]): TextHighlight[] {
+  if (before === after || !list.length) return list
+  let head = 0
+  while (head < before.length && head < after.length && before[head] === after[head]) head += 1
+  let tail = 0
+  while (
+    tail < before.length - head &&
+    tail < after.length - head &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1
+  }
+  const cutEnd = before.length - tail
+  const delta = after.length - before.length
+  const move = (spot: number, isEnd: boolean) => {
+    if (spot < head || (spot === head && !isEnd)) return spot
+    if (spot >= cutEnd) return spot + delta
+    // Внутри стёртого — к его краю.
+    return isEnd ? after.length - tail : head
+  }
+  return list
+    .map((item) => ({ ...item, start: move(item.start, false), end: move(item.end, true) }))
+    .filter((item) => item.end > item.start)
+}
+
+export interface HighlightRect {
+  index: number
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/**
+ * Где в поле надписи лежат выделения — в точках от начала строк.
+ *
+ * ``middle`` — середина букв всей надписи от верха строк поля, ``line`` —
+ * шаг строк, ``band`` — высота букв одной строки, ``size`` — размер букв,
+ * все в точках. Ширины кусков строк меряет холст тем же шрифтом.
+ */
+export function highlightRects(
+  ruler: CanvasRenderingContext2D,
+  text: string,
+  list: TextHighlight[],
+  align: 'left' | 'center' | 'right',
+  geometry: { middle: number; line: number; band: number; size: number },
+): { cuts: HighlightRect[]; boxes: HighlightRect[] } {
+  const cuts: HighlightRect[] = []
+  const boxes: HighlightRect[] = []
+  const lines = text.split('\n')
+  const widths = lines.map((line) => ruler.measureText(line).width)
+  const wide = Math.max(0, ...widths)
+  const advance = (line: string, spot: number) => ruler.measureText(line.slice(0, spot)).width
+  let first = 0
+  lines.forEach((line, number) => {
+    const full = widths[number]
+    const left = align === 'left' ? 0 : align === 'right' ? wide - full : (wide - full) / 2
+    const middle = geometry.middle + (number - (lines.length - 1) / 2) * geometry.line
+    list.forEach((item, index) => {
+      const [a, b] = trimmed(
+        line,
+        Math.max(item.start, first) - first,
+        Math.min(item.end, first + line.length) - first,
+      )
+      if (a >= b) return
+      if (item.color) {
+        const x0 =
+          a === 0
+            ? -1e4
+            : /\s/.test(line[a - 1])
+              ? left + (advance(line, a - 1) + advance(line, a)) / 2
+              : left + advance(line, a)
+        const x1 =
+          b === line.length
+            ? 1e4
+            : /\s/.test(line[b])
+              ? left + (advance(line, b) + advance(line, b + 1)) / 2
+              : left + advance(line, b)
+        const y0 = number === 0 ? -1e4 : middle - geometry.line / 2
+        const y1 = number === lines.length - 1 ? 1e4 : middle + geometry.line / 2
+        cuts.push({ index, left: x0, top: y0, width: x1 - x0, height: y1 - y0 })
+      }
+      if (item.box) {
+        const pad = item.boxPad * geometry.size
+        const x0 = left + advance(line, a) - pad
+        const x1 = left + advance(line, b) + pad
+        const half = geometry.band / 2 + pad
+        boxes.push({ index, left: x0, top: middle - half, width: x1 - x0, height: 2 * half })
+      }
+    })
+    first += line.length + 1
+  })
+  return { cuts, boxes }
+}

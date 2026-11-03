@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
+import { shiftHighlights, type TextHighlight } from './lib/highlights'
 import { effectKind } from './composeEffects'
 import {
   CROP_FIELDS,
@@ -197,6 +198,8 @@ export interface ComposeClip {
   /** Скругление углов подложки в долях высоты кадра. */
   boxRadius?: number
   align?: 'left' | 'center' | 'right'
+  /** Выделенные слова: свой цвет букв или подложка (`lib/highlights.ts`). */
+  highlights?: TextHighlight[]
 
   /* --- заливка: только у клипов вида color ---------------------------- */
   /** Скругление углов в долях высоты кадра. Рамка и тень — те же поля, что у надписи. */
@@ -226,6 +229,16 @@ export const EFFECT_PIXELS = {
  * выходили с ниточкой, а мелкие тонули в обводке. Поэтому вместе с
  * размером букв она меняется в той же пропорции — если её саму не задали.
  */
+/**
+ * Правка текста надписи двигает её выделения вместе с текстом: иначе
+ * выделение осталось бы на тех же номерах знаков и съехало бы на соседнее
+ * слово.
+ */
+function withHighlightsMoved(clip: ComposeClip, patch: Partial<ComposeClip>): Partial<ComposeClip> {
+  if (patch.text === undefined || patch.highlights !== undefined || !clip.highlights?.length) return patch
+  return { ...patch, highlights: shiftHighlights(clip.text ?? '', patch.text, clip.highlights) }
+}
+
 function withStrokeScaled(clip: ComposeClip, patch: Partial<ComposeClip>): ComposeClip {
   const next = { ...clip, ...patch }
   const before = clip.fontSize ?? 0
@@ -1627,7 +1640,7 @@ export const useCompose = create<State>((set, get) => ({
     set((state) => ({
       tracks: state.tracks.map((track) => ({
         ...track,
-        clips: track.clips.map((clip) => (clip.id === id ? withStrokeScaled(clip, patch) : clip)),
+        clips: track.clips.map((clip) => (clip.id === id ? withStrokeScaled(clip, withHighlightsMoved(clip, patch)) : clip)),
       })),
     }))
     save(get())

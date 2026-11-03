@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 from .. import paths
-from ..models import ComposeClip, ComposeProject
+from ..models import ComposeClip, ComposeProject, HighlightMark
 from . import anim, binaries, effects, encode, fades, fonts, fsutil, stabilize
 from .probe import moves as probe_moves
 from .probe import probe
@@ -474,8 +474,10 @@ def text_layered(clip: ComposeClip) -> bool:
     половине — углы скругляются, прямые края остаются на месте, у тени
     остаётся размытой. Без этих настроек — один проход, как раньше.
     """
-    return (clip.box and (clip.box_radius > 1e-6 or abs(clip.box_shift) > 1e-4)) or (
-        _shadow_on(clip) and clip.shadow_blur > 1e-6
+    return (
+        (clip.box and (clip.box_radius > 1e-6 or abs(clip.box_shift) > 1e-4))
+        or (_shadow_on(clip) and clip.shadow_blur > 1e-6)
+        or bool(clip.highlight_marks)
     )
 
 
@@ -538,7 +540,31 @@ def text_layers(clip: ComposeClip, width: int, height: int, skip: float = 0.0) -
             ))
         else:
             branches.append(("shadow", text_filter(clip, width, height, skip, role="shadow")))
-    branches.append(("text", text_filter(clip, width, height, skip, role="text")))
+    if clip.highlight_marks:
+        # Выделенные слова (`highlight_rects`): подложки под буквами, сами
+        # буквы — без выделенных кусков, поверх — те же буквы цветом
+        # выделения, только в своих полосах. Буквы одни и те же, поэтому
+        # перекрашенное слово стоит ровно там, где стояло.
+        cuts, boxes = highlight_rects(clip, width, height)
+        for number, (look, rects) in enumerate(boxes.items()):
+            branches.append((f"hb{number}", _highlight_boxes(look, rects)))
+        clear = "".join(
+            f",drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=black@0:t=fill:replace=1"
+            for rects in cuts.values()
+            for x0, y0, x1, y1 in rects
+        )
+        branches.append(("text", text_filter(clip, width, height, skip, role="text") + clear))
+        for number, (colour, rects) in enumerate(cuts.items()):
+            outside = "".join(
+                f",drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=black@0:t=fill:replace=1"
+                for x0, y0, x1, y1 in _outside(rects, width, height)
+            )
+            branches.append((
+                f"hc{number}",
+                text_filter(clip, width, height, skip, role="text", colour=colour) + outside,
+            ))
+    else:
+        branches.append(("text", text_filter(clip, width, height, skip, role="text")))
 
     names = [f"[{tag}{role}]" for role, _ in branches]
     graph = [f"split={len(branches)}" + "".join(f"[{tag}in{index}]" for index in range(len(branches)))]
@@ -555,12 +581,18 @@ def text_layers(clip: ComposeClip, width: int, height: int, skip: float = 0.0) -
 
 
 def text_filter(
-    clip: ComposeClip, width: int, height: int, skip: float = 0.0, role: str = "all"
+    clip: ComposeClip,
+    width: int,
+    height: int,
+    skip: float = 0.0,
+    role: str = "all",
+    colour: str | None = None,
 ) -> str:
     """Фильтр, рисующий надпись клипа на прозрачном слое.
 
     Размеры считаем от высоты кадра, а не в пикселях: тот же монтаж,
     переведённый с 720p на 1080p, должен выглядеть так же, а не втрое мельче.
+    ``colour`` — другой цвет букв: так рисуются выделенные слова.
     """
     # Слой надписи начинается с начала прочитанного куска, ``skip`` — сколько
     # клипа прошло до него: от этого считаются ключи.
@@ -586,7 +618,7 @@ def text_filter(
     elif role == "shadow":
         parts.append(f"fontcolor={_colour(clip.shadow_color, 1.0 if clip.shadow_blur > 1e-6 else clip.shadow_alpha)}")
     else:
-        parts.append(f"fontcolor={_colour(clip.text_color)}")
+        parts.append(f"fontcolor={_colour(colour or clip.text_color)}")
 
     # Строки между собой равняются по середине: у субтитров в две строки
     # разной длины это единственный вид, который не выглядит случайным.
@@ -937,6 +969,255 @@ async def _ink_shift(clip: ComposeClip) -> float:
     return shift
 
 
+#: Размер букв для замеров выделения: точности в сотую долю буквы хватает.
+_MEASURE_SIZE = 100
+_highlight_cache: dict[str, list[HighlightMark]] = {}
+
+
+async def _advances(where: str, pieces: list[str]) -> list[float] | None:
+    """Ширина каждого куска строки в долях размера букв — так, как её кладёт
+    `drawtext`, со всеми сближениями букв.
+
+    Один запуск на все куски: каждый рисуется своей строкой холста с
+    подложкой (`box`), подложка начинается там, где начинается строка, и
+    кончается там, где кончилась бы следующая буква. Сверху и снизу подложка
+    раздута, чтобы попасть в неё одной строкой точек при любом тексте:
+    холст потом сжимается до одной точки на кусок.
+    """
+    size = _MEASURE_SIZE
+    row = 3 * size
+    width = min(16000, max(len(piece) for piece in pieces) * size * 2 + size)
+    chain = [f"color=c=black:s={width}x{row * len(pieces)}:d=0.04"]
+    for number, piece in enumerate(pieces):
+        if not piece:
+            continue
+        chain.append(
+            f"drawtext=textfile={_escaped(str(text_file(piece)))}:fontfile={_escaped(where)}"
+            f":fontsize={size}:x=0:y={number * row + size}:fontcolor=black@0"
+            f":box=1:boxcolor=white:boxborderw={size}|0|{size}|0"
+        )
+    chain.append(f"scale={width}:{len(pieces)}:flags=neighbor,format=gray")
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", ",".join(chain),
+        "-frames:v", "1", "-f", "rawvideo", "-",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    out, _ = await process.communicate()
+    if process.returncode != 0 or len(out) < width * len(pieces):
+        return None
+    widths: list[float] = []
+    for number, piece in enumerate(pieces):
+        line = out[number * width : (number + 1) * width]
+        lit = [index for index, value in enumerate(line) if value > 127]
+        widths.append((lit[-1] + 1) / size if piece and lit else 0.0)
+    return widths
+
+
+async def _glyph_band(where: str, text: str) -> float | None:
+    """Высота букв одной строки в долях размера букв — так, как её видит
+    `drawtext` (от верха самой высокой буквы до низа самой низкой)."""
+    size = _MEASURE_SIZE
+    lines = text.split(LINE_FEED)
+    width = min(16000, max(len(line) for line in lines) * size * 2 + size)
+    height = (len(lines) + 2) * size * 2
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-v", "info", "-f", "lavfi", "-i",
+        f"color=c=black:s={width}x{height}:d=0.04",
+        "-vf",
+        f"drawtext=textfile={_escaped(str(text_file(text)))}:fontfile={_escaped(where)}"
+        f":fontsize={size}:x=0:y={size}:fontcolor=black@0:box=1:boxcolor=white:boxborderw=0,"
+        "bbox=min_val=40",
+        "-frames:v", "1", "-f", "null", "-",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    _, err = await process.communicate()
+    found = re.findall(r"y1:(-?\d+) y2:(-?\d+)", err.decode("utf-8", "replace"))
+    if process.returncode != 0 or not found:
+        return None
+    top, bottom = int(found[-1][0]), int(found[-1][1])
+    step = fonts.line_height(where)
+    return max(0.1, (bottom - top + 1) / size - (len(lines) - 1) * step)
+
+
+def _trimmed(line: str, start: int, end: int) -> tuple[int, int]:
+    """Кусок строки без пробелов по краям: выделяют слово, а не пробел за ним."""
+    while start < end and line[start].isspace():
+        start += 1
+    while end > start and line[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
+async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
+    """Где лежат выделенные слова надписи — в долях размера букв от её точки.
+
+    Ширины кусков строк меряет сам `drawtext` (`_advances`), поэтому
+    выделение встаёт ровно по его буквам. Строки идут с шагом из файла
+    шрифта, середина надписи — посередине букв (как ставит `text_filter`),
+    значит, середина строки i — на (i − (n − 1) / 2) шагов от неё.
+    Полоса перекраски по бокам доходит до середины пробела: на стыке со
+    словом рядом не режется ни одна буква. Окно считает то же
+    (`lib/highlights.ts`).
+    """
+    where = fonts.path_for(clip.font, clip.bold, clip.italic)
+    text = fonts.fit_glyphs(clip.text, fonts.glyph_swaps(where)) if where else clip.text
+    text = text.replace(CARRIAGE_RETURN + LINE_FEED, LINE_FEED).replace(CARRIAGE_RETURN, LINE_FEED)
+    if not where or not text.strip() or not clip.highlights:
+        return []
+    key = json.dumps(
+        [where, text, clip.align, [item.model_dump() for item in clip.highlights]], sort_keys=True
+    )
+    if key in _highlight_cache:
+        return _highlight_cache[key]
+
+    lines = text.split(LINE_FEED)
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    # Какие ширины понадобятся: начало строки до каждой границы выделения и
+    # до соседних с ней знаков — по ним ищется середина пробела.
+    wanted: set[tuple[int, int]] = set()
+    pieces_of: list[list[tuple[int, int, int]]] = []
+    for item in clip.highlights:
+        found: list[tuple[int, int, int]] = []
+        for number, (line, first) in enumerate(zip(lines, starts)):
+            a, b = _trimmed(line, max(item.start, first) - first, min(item.end, first + len(line)) - first)
+            if a >= b:
+                continue
+            found.append((number, a, b))
+            for spot in (a - 1, a, b, b + 1, len(line)):
+                if 0 <= spot <= len(line):
+                    wanted.add((number, spot))
+        pieces_of.append(found)
+    order = sorted(wanted)
+    widths = await _advances(where, [lines[number][:spot] for number, spot in order])
+    band = await _glyph_band(where, text)
+    if widths is None or band is None:
+        return []
+    advance = dict(zip(order, widths))
+    step = fonts.line_height(where)
+    count = len(lines)
+    far = 1000.0
+
+    marks: list[HighlightMark] = []
+    for index, (item, found) in enumerate(zip(clip.highlights, pieces_of)):
+        for number, a, b in found:
+            line = lines[number]
+            full = advance[(number, len(line))]
+            # Начало строки относительно точки надписи — как кладёт drawtext.
+            left = 0.0 if clip.align == "left" else -full if clip.align == "right" else -full / 2
+            middle = (number - (count - 1) / 2) * step
+            if item.color:
+                if a == 0:
+                    x0 = -far
+                elif line[a - 1].isspace():
+                    x0 = left + (advance[(number, a - 1)] + advance[(number, a)]) / 2
+                else:
+                    x0 = left + advance[(number, a)]
+                if b == len(line):
+                    x1 = far
+                elif line[b].isspace():
+                    x1 = left + (advance[(number, b)] + advance[(number, b + 1)]) / 2
+                else:
+                    x1 = left + advance[(number, b)]
+                marks.append(HighlightMark(
+                    kind="cut", index=index, x0=x0, x1=x1,
+                    y0=-far if number == 0 else middle - step / 2,
+                    y1=far if number == count - 1 else middle + step / 2,
+                ))
+            if item.box:
+                pad = item.box_pad
+                marks.append(HighlightMark(
+                    kind="box", index=index,
+                    x0=left + advance[(number, a)] - pad, x1=left + advance[(number, b)] + pad,
+                    y0=middle - band / 2 - pad, y1=middle + band / 2 + pad,
+                ))
+    _highlight_cache[key] = marks
+    return marks
+
+
+def highlight_rects(
+    clip: ComposeClip, width: int, height: int
+) -> tuple[dict[str, list[tuple[int, int, int, int]]], dict[tuple, list[tuple[int, int, int, int]]]]:
+    """Выделения в точках кадра: полосы перекраски по цветам и подложки по виду.
+
+    У подложки вид — цвет, прозрачность и скругление в точках: одинаковые
+    рисуются одним слоем.
+    """
+    size = max(1, round(height * clip.font_size))
+    anchor_x, anchor_y = clip.x * width, clip.y * height
+    cuts: dict[str, list[tuple[int, int, int, int]]] = {}
+    boxes: dict[tuple, list[tuple[int, int, int, int]]] = {}
+    for mark in clip.highlight_marks:
+        if mark.index >= len(clip.highlights):
+            continue
+        item = clip.highlights[mark.index]
+        x0 = max(0, min(width, round(anchor_x + mark.x0 * size)))
+        x1 = max(0, min(width, round(anchor_x + mark.x1 * size)))
+        y0 = max(0, min(height, round(anchor_y + mark.y0 * size)))
+        y1 = max(0, min(height, round(anchor_y + mark.y1 * size)))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        if mark.kind == "cut":
+            cuts.setdefault(item.color, []).append((x0, y0, x1, y1))
+        else:
+            radius = min(item.box_radius * size, (y1 - y0) / 2, (x1 - x0) / 2)
+            look = (item.box_color, round(item.box_alpha, 3), round(radius, 1))
+            boxes.setdefault(look, []).append((x0, y0, x1, y1))
+    return cuts, boxes
+
+
+def _outside(rects: list[tuple[int, int, int, int]], width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """Всё, что вне прямоугольников, — тоже прямоугольниками (полосами по высоте)."""
+    edges = sorted({0, height} | {y for rect in rects for y in (rect[1], rect[3])})
+    out: list[tuple[int, int, int, int]] = []
+    for top, bottom in zip(edges, edges[1:]):
+        if bottom <= top:
+            continue
+        x = 0
+        for left, right in sorted((r[0], r[2]) for r in rects if r[1] <= top and r[3] >= bottom):
+            if left > x:
+                out.append((x, top, left, bottom))
+            x = max(x, right)
+        if x < width:
+            out.append((x, top, width, bottom))
+    return out
+
+
+def _highlight_boxes(look: tuple, rects: list[tuple[int, int, int, int]]) -> str:
+    """Подложки под выделенными словами — тем же способом, что у надписи.
+
+    Рисуем в RGB, а не в YUV: `drawbox` в YUV кладёт цвет в телевизионный
+    диапазон, и жёлтый выходил бледнее. Скругление — размытой прозрачностью
+    с плавной обрезкой по половине, как у подложки надписи (`text_layers`).
+    """
+    colour, alpha, radius = look
+    shapes = "".join(
+        f",drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=white:t=fill:replace=1"
+        for x0, y0, x1, y1 in rects
+    )
+    red, green, blue = _rgb(colour)
+    if radius <= 0.5:
+        return (
+            f"format=rgba{shapes},format=gbrap,lut=c0={red}:c1={green}:c2={blue}:c3='val*{alpha:.4f}'"
+        )
+    sigma = max(0.5, 0.537 * radius)
+    steep = 2.5 * sigma
+    return (
+        f"format=rgba{shapes},format=gbrap16le,"
+        f"lut=c0={red * 257}:c1={green * 257}:c2={blue * 257},"
+        f"gblur=sigma={sigma:.2f}:steps=4:planes=8,"
+        f"lut=c3='clip((val-32767.5)*{steep:.3f}+32767.5,0,65535)*{alpha:.4f}',"
+        "format=gbrap"
+    )
+
+
 def _image_size(path: str) -> tuple[int, int]:
     """Ширина и высота PNG — из его заголовка, без ffprobe."""
     with open(path, "rb") as handle:
@@ -1038,7 +1319,12 @@ async def prepare_fills(
             if clip.kind == "text" and clip.box:
                 clip.box_shift = await _ink_shift(clip)
             if clip.kind == "text" and text_still(clip):
+                # Выделение слов — только у неподвижной надписи: она рисуется
+                # картинкой один раз, и полосы выделения стоят на месте.
+                clip.highlight_marks = await _highlight_marks(clip)
                 clip.text_image = str(await _render_text(clip, frame_w, frame_h))
+            elif clip.kind == "text":
+                clip.highlight_marks = []
             # Маски — тоже картинки, рисуются здесь же и по той же причине.
             # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
             # её размеру маска и считается.

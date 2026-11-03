@@ -447,6 +447,41 @@ class ClipMask(ComposeModel):
     on: bool = True
 
 
+class TextHighlight(ComposeModel):
+    """Выделенный кусок надписи: свой цвет букв и/или подложка под ним.
+
+    ``start``/``end`` — номера знаков в тексте надписи (конец не входит).
+    Отступ и скругление подложки — в долях размера букв: выделение растёт
+    вместе с надписью.
+    """
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    #: Цвет букв выделенного куска. Пусто — как у всей надписи.
+    color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
+    box: bool = False
+    box_color: str = Field(default="#ffd23f", pattern=r"^#[0-9a-fA-F]{6}$")
+    box_alpha: float = Field(default=1.0, ge=0.0, le=1.0)
+    box_pad: float = Field(default=0.12, ge=0.0, le=2.0)
+    box_radius: float = Field(default=0.15, ge=0.0, le=2.0)
+
+
+class HighlightMark(ComposeModel):
+    """Где на кадре лежит кусок выделения — считает сервер (`compose`).
+
+    Доли размера букв от точки, где стоит надпись (`x`, `y` клипа):
+    ``cut`` — полоса, в которой буквы перекрашиваются (по середине пробелов
+    и между строками), ``box`` — сама подложка.
+    """
+
+    kind: Literal["cut", "box"]
+    index: int
+    x0: float
+    x1: float
+    y0: float
+    y1: float
+
+
 class ComposeClip(ComposeModel):
     """Один кусок на дорожке монтажа.
 
@@ -594,6 +629,11 @@ class ComposeClip(ComposeModel):
     box_radius: float = Field(default=0.0, ge=0.0, le=0.5)
     #: Выравнивание строк между собой, когда их несколько.
     align: Literal["left", "center", "right"] = "center"
+    #: Выделенные слова: свой цвет букв или подложка под словом.
+    highlights: list[TextHighlight] = Field(default_factory=list, max_length=200)
+    #: Где лежат выделения. Считает сервер перед сборкой
+    #: (``compose.prepare_fills``), интерфейс их не шлёт.
+    highlight_marks: list[HighlightMark] = Field(default_factory=list)
 
     # --- заливка (только у клипов вида ``color``) ------------------------
     #: Скругление углов в долях высоты кадра. Обводка и тень у заливки общие
