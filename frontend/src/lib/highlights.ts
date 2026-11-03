@@ -21,6 +21,8 @@ export interface TextHighlight {
   boxPad: number
   /** Скругление подложки, в долях размера букв. */
   boxRadius: number
+  /** Форма подложки (`PLATE_SHAPES`). */
+  boxShape?: PlateShape
   /** Когда выделение видно: секунды от начала надписи; нет — с начала (до конца). */
   shownFrom?: number | null
   shownTo?: number | null
@@ -65,7 +67,81 @@ export function wordByWord(
   })
 }
 
-export type HighlightStyle = Pick<TextHighlight, 'color' | 'box' | 'boxColor' | 'boxAlpha' | 'boxPad' | 'boxRadius'>
+export type PlateShape = 'rect' | 'slant' | 'pill' | 'marker' | 'underline' | 'oval'
+
+/** Формы подложки — в том порядке, в каком их предлагает список. */
+export const PLATE_SHAPES: { value: PlateShape; label: string }[] = [
+  { value: 'rect', label: 'Прямоугольник' },
+  { value: 'slant', label: 'С наклоном' },
+  { value: 'pill', label: 'Таблетка' },
+  { value: 'marker', label: 'Маркер' },
+  { value: 'underline', label: 'Подчёркивание' },
+  { value: 'oval', label: 'Овал' },
+]
+
+/**
+ * Наклон и поворот подложки «с наклоном», поворот и толщина линии овала —
+ * те же, что у сборки (`compose.SLANT_SKEW` и соседние).
+ */
+export const PLATE_SLANT = { skew: -10, turn: -3 }
+export const OVAL_TURN = -4
+export const OVAL_LINE = 0.08
+
+/** CSS-поворот и наклон фигуры подложки — как кладёт их сборка. */
+export function plateTransform(shape: PlateShape | undefined): string | undefined {
+  if (shape === 'slant') return `skewX(${PLATE_SLANT.skew}deg) rotate(${PLATE_SLANT.turn}deg)`
+  if (shape === 'oval') return `rotate(${OVAL_TURN}deg)`
+  return undefined
+}
+
+/**
+ * Прямоугольник подложки по форме, в точках: ``x0``/``x1`` — края букв с
+ * отступом, ``middle`` — середина букв строки, ``band`` — их высота. У
+ * овала — рамка самой линии по её середине, у наклонной — до наклона.
+ * То же считает сборка (`compose.plate_geometry`, там в долях размера букв).
+ */
+export function plateGeometry(
+  shape: PlateShape | undefined,
+  x0: number,
+  x1: number,
+  middle: number,
+  band: number,
+  pad: number,
+  size: number,
+): { left: number; top: number; width: number; height: number } {
+  let y0 = middle - band / 2 - pad
+  let y1 = middle + band / 2 + pad
+  if (shape === 'pill') {
+    const grow = (y1 - y0) * 0.25
+    x0 -= grow
+    x1 += grow
+  } else if (shape === 'slant') {
+    const grow = Math.abs(Math.tan((PLATE_SLANT.skew * Math.PI) / 180)) * ((y1 - y0) / 2) * 0.7 + 0.02 * size
+    x0 -= grow
+    x1 += grow
+  } else if (shape === 'marker') {
+    y0 = middle
+  } else if (shape === 'underline') {
+    x0 += pad
+    x1 -= pad
+    y0 = middle + band / 2 + 0.06 * size
+    y1 = y0 + 0.1 * size
+  } else if (shape === 'oval') {
+    const halfW = ((x1 - x0) / 2) * 1.1 + 0.12 * size
+    const halfH = ((y1 - y0) / 2) * 1.35
+    const centre = (x0 + x1) / 2
+    x0 = centre - halfW
+    x1 = centre + halfW
+    y0 = middle - halfH
+    y1 = middle + halfH
+  }
+  return { left: x0, top: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+export type HighlightStyle = Pick<
+  TextHighlight,
+  'color' | 'box' | 'boxColor' | 'boxAlpha' | 'boxPad' | 'boxRadius' | 'boxShape'
+>
 
 export const HIGHLIGHT_DEFAULTS: HighlightStyle = {
   color: '#ffd23f',
@@ -74,14 +150,15 @@ export const HIGHLIGHT_DEFAULTS: HighlightStyle = {
   boxAlpha: 1,
   boxPad: 0.12,
   boxRadius: 0.15,
+  boxShape: 'rect',
 }
 
 const STYLE_KEY = 'sgh.highlightStyle'
 
 /** Вид выделения без слова и времени. */
 export function styleOf(item: TextHighlight): HighlightStyle {
-  const { color, box, boxColor, boxAlpha, boxPad, boxRadius } = item
-  return { color, box, boxColor, boxAlpha, boxPad, boxRadius }
+  const { color, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape = 'rect' } = item
+  return { color, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape }
 }
 
 /** Все выделения надписи — одного вида: настраивают один раз на всю надпись. */
@@ -210,10 +287,18 @@ export function highlightRects(
         const pad = item.boxPad * geometry.size
         const start = left + advance(line, a)
         const word = ruler.measureText(line.slice(a, b))
-        const x0 = start - word.actualBoundingBoxLeft - pad
-        const x1 = start + word.actualBoundingBoxRight + pad
-        const half = geometry.band / 2 + pad
-        boxes.push({ index, left: x0, top: middle - half, width: x1 - x0, height: 2 * half })
+        boxes.push({
+          index,
+          ...plateGeometry(
+            item.boxShape,
+            start - word.actualBoundingBoxLeft - pad,
+            start + word.actualBoundingBoxRight + pad,
+            middle,
+            geometry.band,
+            pad,
+            geometry.size,
+          ),
+        })
       }
     })
     first += line.length + 1

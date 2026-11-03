@@ -464,6 +464,9 @@ class TextHighlight(ComposeModel):
     box_alpha: float = Field(default=1.0, ge=0.0, le=1.0)
     box_pad: float = Field(default=0.12, ge=0.0, le=2.0)
     box_radius: float = Field(default=0.15, ge=0.0, le=2.0)
+    #: Форма подложки (`compose.plate_geometry`): прямоугольник, с наклоном,
+    #: таблетка, маркер по нижней половине, линия под словом, овал контуром.
+    box_shape: Literal["rect", "slant", "pill", "marker", "underline", "oval"] = "rect"
     #: Когда выделение видно: секунды от начала надписи. ``None`` — с начала
     #: (до конца). Так слово за словом подсвечивается одной надписью.
     shown_from: float | None = Field(default=None, ge=0.0)

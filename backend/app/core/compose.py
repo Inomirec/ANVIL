@@ -1191,14 +1191,54 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
                 # По бокам — по самим буквам слова, а не по их ячейкам.
                 pad = item.box_pad
                 ink_left, ink_right = ink[line[a:b]]
-                marks.append(HighlightMark(
-                    kind="box", index=index,
-                    x0=left + advance[(number, a)] + ink_left - pad,
-                    x1=left + advance[(number, a)] + ink_right + pad,
-                    y0=middle - band / 2 - pad, y1=middle + band / 2 + pad,
-                ))
+                x0, x1, y0, y1 = plate_geometry(
+                    item.box_shape,
+                    left + advance[(number, a)] + ink_left - pad,
+                    left + advance[(number, a)] + ink_right + pad,
+                    middle, band, pad,
+                )
+                marks.append(HighlightMark(kind="box", index=index, x0=x0, x1=x1, y0=y0, y1=y1))
     _highlight_cache[key] = marks
     return marks
+
+
+#: Наклон и поворот подложки «с наклоном» и поворот овала, в градусах. Окно
+#: рисует то же самое (`lib/highlights.ts`, `PLATE_SLANT`).
+SLANT_SKEW = -10.0
+SLANT_TURN = -3.0
+OVAL_TURN = -4.0
+#: Толщина линии овала, в долях размера букв.
+OVAL_LINE = 0.08
+
+
+def plate_geometry(
+    shape: str, x0: float, x1: float, middle: float, band: float, pad: float
+) -> tuple[float, float, float, float]:
+    """Прямоугольник подложки по форме — в долях размера букв от точки надписи.
+
+    ``x0``/``x1`` — края букв слова с отступом, ``middle`` — середина букв
+    строки, ``band`` — их высота. У овала это рамка самой линии (по её
+    середине), у наклонной подложки — до наклона: наклон и поворот кладёт
+    рисование. Окно считает то же (`plateGeometry`).
+    """
+    y0, y1 = middle - band / 2 - pad, middle + band / 2 + pad
+    if shape == "pill":
+        # Круглые бока не должны срезать крайние буквы.
+        grow = (y1 - y0) * 0.25
+        return x0 - grow, x1 + grow, y0, y1
+    if shape == "slant":
+        grow = abs(math.tan(math.radians(SLANT_SKEW))) * (y1 - y0) / 2 * 0.7 + 0.02
+        return x0 - grow, x1 + grow, y0, y1
+    if shape == "marker":
+        return x0, x1, middle, y1
+    if shape == "underline":
+        top = middle + band / 2 + 0.06
+        return x0 + pad, x1 - pad, top, top + 0.1
+    if shape == "oval":
+        half_w, half_h = (x1 - x0) / 2 * 1.1 + 0.12, (y1 - y0) / 2 * 1.35
+        centre_x = (x0 + x1) / 2
+        return centre_x - half_w, centre_x + half_w, middle - half_h, middle + half_h
+    return x0, x1, y0, y1
 
 
 def highlight_rects(
@@ -1226,8 +1266,9 @@ def highlight_rects(
         if mark.kind == "cut":
             cuts.setdefault(item.color, []).append((x0, y0, x1, y1))
         else:
-            radius = min(item.box_radius * size, (y1 - y0) / 2, (x1 - x0) / 2)
-            look = (item.box_color, round(item.box_alpha, 3), round(radius, 1))
+            half = min((y1 - y0) / 2, (x1 - x0) / 2)
+            radius = half if item.box_shape in ("pill", "underline") else min(item.box_radius * size, half)
+            look = (item.box_color, round(item.box_alpha, 3), round(radius, 1), item.box_shape, size)
             boxes.setdefault(look, []).append((x0, y0, x1, y1))
     return cuts, boxes
 
@@ -1256,7 +1297,9 @@ def _highlight_boxes(look: tuple, rects: list[tuple[int, int, int, int]]) -> str
     диапазон, и жёлтый выходил бледнее. Скругление — размытой прозрачностью
     с плавной обрезкой по половине, как у подложки надписи (`text_layers`).
     """
-    colour, alpha, radius = look
+    colour, alpha, radius, shape, size = look
+    if shape in ("slant", "oval"):
+        return _drawn_plates(colour, alpha, radius, shape, size, rects)
     shapes = "".join(
         f",drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=white:t=fill:replace=1"
         for x0, y0, x1, y1 in rects
@@ -1275,6 +1318,60 @@ def _highlight_boxes(look: tuple, rects: list[tuple[int, int, int, int]]) -> str
         f"lut=c3='clip((val-32767.5)*{steep:.3f}+32767.5,0,65535)*{alpha:.4f}',"
         "format=gbrap"
     )
+
+
+def _drawn_plates(
+    colour: str, alpha: float, radius: float, shape: str, size: int,
+    rects: list[tuple[int, int, int, int]],
+) -> str:
+    """Наклонные подложки и овалы — формулой по каждой точке (`geq`).
+
+    `drawbox` умеет только прямые прямоугольники. Здесь для каждой точки
+    считается расстояние до края фигуры в её собственных осях (обратно
+    наклону и повороту, как `transform: skewX() rotate()` в окне), и край
+    сглажен на точку. Считается только внутри рамки фигуры: остальной кадр
+    отсекается первым же сравнением, поэтому на кадре 1080×1920 это доли
+    секунды, а картинка надписи рисуется один раз.
+    """
+    red, green, blue = _rgb(colour)
+    parts = []
+    for x0, y0, x1, y1 in rects:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        hw, hh = (x1 - x0) / 2, (y1 - y0) / 2
+        if shape == "slant":
+            skew = math.tan(math.radians(SLANT_SKEW))
+            turn = math.radians(SLANT_TURN)
+            cos, sin = math.cos(turn), math.sin(turn)
+            corner = min(radius, hw, hh)
+            reach = (hw + abs(skew) * hh + hh) * 1.1 + 2
+            # В оси фигуры: снять наклон, потом поворот.
+            body = (
+                f"st(2,ld(0)-{skew:.5f}*ld(1));"
+                f"st(3,abs(ld(2)*{cos:.5f}+ld(1)*{sin:.5f})-{hw - corner:.2f});"
+                f"st(4,abs(ld(1)*{cos:.5f}-ld(2)*{sin:.5f})-{hh - corner:.2f});"
+                f"st(5,hypot(max(ld(3),0),max(ld(4),0))+min(max(ld(3),ld(4)),0)-{corner:.2f});"
+                "clip(0.5-ld(5),0,1)"
+            )
+        else:
+            turn = math.radians(OVAL_TURN)
+            cos, sin = math.cos(turn), math.sin(turn)
+            line = max(1.5, OVAL_LINE * size)
+            reach = max(hw, hh) + line + 2
+            # Расстояние до эллипса — по его уравнению, делённому на наклон
+            # (градиент): линия выходит одной толщины по всему кругу.
+            body = (
+                f"st(2,ld(0)*{cos:.5f}+ld(1)*{sin:.5f});"
+                f"st(3,ld(1)*{cos:.5f}-ld(0)*{sin:.5f});"
+                f"st(4,hypot(ld(2)/{hw:.2f},ld(3)/{hh:.2f}));"
+                f"st(5,(ld(4)-1)*ld(4)/max(hypot(ld(2)/{hw * hw:.2f},ld(3)/{hh * hh:.2f}),1e-6));"
+                f"clip({line / 2 + 0.5:.2f}-abs(ld(5)),0,1)"
+            )
+        parts.append(
+            f"if(between(X,{cx - reach:.1f},{cx + reach:.1f})*between(Y,{cy - reach:.1f},{cy + reach:.1f}),"
+            f"st(0,X+0.5-{cx:.2f});st(1,Y+0.5-{cy:.2f});st(9,max(ld(9),{body})))"
+        )
+    formula = "st(9,0);" + ";".join(parts) + f";ld(9)*{255 * alpha:.2f}"
+    return f"format=rgba,geq=r={red}:g={green}:b={blue}:a='{formula}'"
 
 
 def timed_highlights(clip: ComposeClip) -> bool:

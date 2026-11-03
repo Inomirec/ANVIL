@@ -525,7 +525,8 @@ export function Dropdown<T extends string>({
   value: T
   /** ``title`` — пояснение пункта при наведении. */
   /** ``disabled`` — пункт виден, но выбрать его нельзя. */
-  options: { value: T; label: string; hint?: string; title?: string; disabled?: boolean }[]
+  /** ``preview`` — образец перед названием: что получится, видно сразу. */
+  options: { value: T; label: string; hint?: string; title?: string; disabled?: boolean; preview?: ReactNode }[]
   onChange: (value: T) => void
   /** Кнопка, по которой список открывается. */
   children: ReactNode
@@ -613,6 +614,7 @@ export function Dropdown<T extends string>({
               <span className="w-3 shrink-0">
                 {item.value === value && <Check size={12} />}
               </span>
+              {item.preview}
               <span className="flex-1 truncate">{item.label}</span>
               {item.hint && (
                 <span className="shrink-0 font-mono text-[10px] text-ink-faint">{item.hint}</span>

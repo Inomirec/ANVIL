@@ -8,6 +8,8 @@ import {
   Bold,
   ChevronDown,
   Clock,
+  Highlighter,
+  MicVocal,
   Italic,
   Search,
   Square,
@@ -19,8 +21,13 @@ import {
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
+import { Dropdown } from './ui'
 import {
   HIGHLIGHT_DEFAULTS,
+  OVAL_LINE,
+  PLATE_SHAPES,
+  plateGeometry,
+  plateTransform,
   rememberStyle,
   restyled,
   savedStyle,
@@ -29,6 +36,7 @@ import {
   trimmed,
   wordByWord,
   type HighlightStyle,
+  type PlateShape,
   type TextHighlight,
 } from '../lib/highlights'
 import { useFace } from './ComposeTextOverlay'
@@ -669,6 +677,70 @@ function RowButton({
 }
 
 /**
+ * Образец подложки: слово на тёмной плашке, подложка той формы и того
+ * цвета, что выйдут в кадре, — чтобы выбирать по виду, а не по названию.
+ * Геометрия та же, что у надписи (`plateGeometry`), в масштабе образца.
+ */
+let sampleWidth = 0
+
+/** Ширина слова образца — мерим один раз тем же шрифтом, что у окна. */
+function sampleWord(size: number): number {
+  if (!sampleWidth) {
+    const ruler = document.createElement('canvas').getContext('2d')
+    if (!ruler) return size * 3.2
+    ruler.font = `700 ${size}px ${getComputedStyle(document.body).fontFamily}`
+    sampleWidth = ruler.measureText('Слово').width
+  }
+  return sampleWidth
+}
+
+function PlateSample({ shape, colour, letters }: { shape: PlateShape; colour: string; letters: string }) {
+  const size = 15
+  const band = size * 0.72
+  const pad = size * 0.12
+  const word = sampleWord(size)
+  const rect = plateGeometry(shape, 0, word + 2 * pad, 0, band, pad, size)
+  const line = shape === 'oval' ? Math.max(1.2, OVAL_LINE * size) : 0
+  const half = Math.min(rect.height / 2, rect.width / 2)
+  return (
+    <span className="relative flex h-9 w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#1b1b1b]">
+      <span className="relative" style={{ width: word + 2 * pad, height: band }}>
+        <span
+          className="absolute"
+          style={{
+            left: rect.left - line / 2,
+            top: rect.top + band / 2 - line / 2,
+            width: rect.width + line,
+            height: rect.height + line,
+            background: line ? undefined : colour,
+            border: line ? `${line}px solid ${colour}` : undefined,
+            borderRadius: line
+              ? '50%'
+              : shape === 'pill' || shape === 'underline'
+                ? half
+                : Math.min(0.15 * size, half),
+            transform: plateTransform(shape),
+          }}
+        />
+        <span
+          className="absolute inset-0 flex items-center justify-center font-bold"
+          style={{
+            fontSize: size,
+            lineHeight: 1,
+            color: letters,
+            // Обводка, как у субтитров: жёлтые буквы на жёлтой подложке иначе пропадают.
+            WebkitTextStroke: '1.5px #000',
+            paintOrder: 'stroke fill',
+          }}
+        >
+          Слово
+        </span>
+      </span>
+    </span>
+  )
+}
+
+/**
  * Выделенные слова: своим цветом букв или подложкой (`lib/highlights.ts`).
  *
  * Вид — один на все выделения надписи: цвет букв и подложку настраивают
@@ -709,45 +781,48 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
     rememberStyle(next)
     save(restyled(list, next))
   }
-  const smallButton =
-    'h-7 shrink-0 rounded-lg border border-line-soft px-2 text-[12px] text-ink-dim hover:text-ink disabled:opacity-40'
 
   return (
     <div className="space-y-1.5">
-      {/* Подпись не сжимается: в узкой колонке кнопки уходят строкой ниже,
-          а не наезжают на неё. */}
-      <div className="flex flex-wrap items-center justify-end gap-1">
-        <span className="mr-auto shrink-0 text-[12px] text-ink-dim">Выделение</span>
-        <div className="flex shrink-0 gap-1">
-          <button
-            type="button"
-            disabled={!ready}
-            title={ready ? 'Выделить выбранное в поле своим цветом' : 'Сначала выделите слово мышью в поле текста'}
-            onClick={() => {
-              if (!range) return
-              const [start, end] = range
-              if (list.some((item) => item.start === start && item.end === end)) return
-              save([...list, { ...style, start, end }])
-            }}
-            className={smallButton}
-          >
-            Выделить
-          </button>
-          <button
-            type="button"
-            disabled={!text.trim()}
-            title="Подсветить слова по очереди на всю длину надписи. Время делится по числу букв — это черновик, подгоните его под речь"
-            onClick={() => save(wordByWord(text, clip.duration, style))}
-            className={smallButton}
-          >
-            Слово за словом
-          </button>
-        </div>
+      {/* Кнопки — значками, как остальные в панели: словами они не
+          помещались в узкую колонку. Что делает каждая — в подсказке. */}
+      <div className="flex items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate text-[12px] text-ink-dim">Выделение</span>
+        <IconToggle
+          active={false}
+          disabled={!ready}
+          title={
+            ready
+              ? 'Выделить: выбранное в поле — своим цветом или подложкой'
+              : 'Выделить: сначала выделите слово мышью в поле текста'
+          }
+          onClick={() => {
+            if (!range) return
+            const [start, end] = range
+            if (list.some((item) => item.start === start && item.end === end)) return
+            save([...list, { ...style, start, end }])
+          }}
+        >
+          <Highlighter size={14} />
+        </IconToggle>
+        <IconToggle
+          active={false}
+          disabled={!text.trim()}
+          title="Слово за словом: подсветить слова по очереди на всю длину надписи. Время делится по числу букв — это черновик, подгоните его под речь"
+          onClick={() => save(wordByWord(text, clip.duration, style))}
+        >
+          <MicVocal size={14} />
+        </IconToggle>
+        {list.length > 0 && (
+          <IconToggle active={false} title="Убрать все выделения" onClick={() => save([])}>
+            <Trash2 size={14} />
+          </IconToggle>
+        )}
       </div>
       {list.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-line-soft">
           {/* Вид всех выделений — шапкой списка. */}
-          <div className="flex items-center gap-1 border-b border-line-soft bg-surface-2/60 px-1.5 py-1">
+          <div className="flex flex-wrap items-center gap-1 border-b border-line-soft bg-surface-2/60 px-1.5 py-1">
             <IconToggle
               active={Boolean(style.color)}
               title="Цвет букв выделенных слов"
@@ -762,16 +837,26 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
             {style.box && (
               <ColorSquare value={style.boxColor} title="Цвет подложки" onChange={(value) => restyle({ boxColor: value })} />
             )}
-            <span className="flex-1" />
-            <button
-              type="button"
-              title="Убрать все выделения"
-              onClick={() => save([])}
-              className="flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11px] text-ink-faint hover:bg-surface-3 hover:text-ink"
-            >
-              <Trash2 size={13} />
-              Все
-            </button>
+            {style.box && (
+              <Dropdown
+                value={style.boxShape ?? 'rect'}
+                title="Форма подложки"
+                options={PLATE_SHAPES.map((item) => ({
+                  ...item,
+                  preview: (
+                    <PlateSample shape={item.value} colour={style.boxColor} letters={style.color || clip.textColor || '#ffffff'} />
+                  ),
+                }))}
+                onChange={(value) => restyle({ boxShape: value })}
+                className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-line-soft hover:border-line [&>span]:h-full [&>span]:rounded-none"
+              >
+                <PlateSample
+                  shape={style.boxShape ?? 'rect'}
+                  colour={style.boxColor}
+                  letters={style.color || clip.textColor || '#ffffff'}
+                />
+              </Dropdown>
+            )}
           </div>
           <div className="max-h-56 overflow-y-auto py-0.5">
             {list.map((item, index) => {

@@ -4,7 +4,7 @@ import { fitGlyphsInPlace } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { moveAxis } from '../lib/moveAxis'
-import { highlightRects, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
+import { highlightRects, OVAL_LINE, plateTransform, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
 import { shownAt as valuesAt } from '../composeAnim'
 
 /**
@@ -455,18 +455,28 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       {marks.boxes.map((rect, number) => {
         const item = highlights[rect.index]
         if (!item) return null
+        const colour = withAlpha(item.boxColor, item.boxAlpha)
+        const half = Math.min(rect.height / 2, rect.width / 2)
+        // Овал — линией по середине своей рамки: рамка шире на полтолщины.
+        const line = item.boxShape === 'oval' ? Math.max(1.5, OVAL_LINE * sizePx) : 0
         return (
           <div
             key={`hb${number}`}
             aria-hidden
             className="pointer-events-none absolute"
             style={{
-              left: `calc(${inside} + ${rect.left}px)`,
-              top: `calc(${inside} + ${rect.top}px)`,
-              width: rect.width,
-              height: rect.height,
-              background: withAlpha(item.boxColor, item.boxAlpha),
-              borderRadius: Math.min(item.boxRadius * sizePx, rect.height / 2, rect.width / 2),
+              left: `calc(${inside} + ${rect.left - line / 2}px)`,
+              top: `calc(${inside} + ${rect.top - line / 2}px)`,
+              width: rect.width + line,
+              height: rect.height + line,
+              background: line ? undefined : colour,
+              border: line ? `${line}px solid ${colour}` : undefined,
+              borderRadius: line
+                ? '50%'
+                : item.boxShape === 'pill' || item.boxShape === 'underline'
+                  ? half
+                  : Math.min(item.boxRadius * sizePx, half),
+              transform: plateTransform(item.boxShape),
             }}
           />
         )
