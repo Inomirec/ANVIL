@@ -704,6 +704,8 @@ interface Saved {
   loudnorm: boolean
   /** Куда сохранять записи голоса этого проекта. Пусто — ещё не спрашивали. */
   recordFolder: string
+  /** Язык речи этого монтажа для распознавания: код Whisper или ``auto``. */
+  speechLanguage: string
 }
 
 interface State extends Saved {
@@ -785,6 +787,7 @@ interface State extends Saved {
   setMasterVolume: (value: number) => void
   setLoudnorm: (value: boolean) => void
   setRecordFolder: (folder: string) => void
+  setSpeechLanguage: (language: string) => void
   markIn: () => void
   markOut: () => void
   clearMarks: () => void
@@ -866,7 +869,7 @@ interface State extends Saved {
   /** Кладёт надпись под иглу: свой инструмент, файла ей не нужно. */
   addText: (trackId?: string, at?: number) => string
   /** Надписи субтитров по речи — новой дорожкой сверху (`lib/speech.ts`). */
-  addCaptions: (items: Partial<ComposeClip>[]) => void
+  addCaptions: (items: Partial<ComposeClip>[]) => string[]
   addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
@@ -932,6 +935,7 @@ function emptyProject(): Saved {
     masterVolume: 1,
     loudnorm: false,
     recordFolder: '',
+    speechLanguage: 'auto',
   }
 }
 
@@ -1027,11 +1031,11 @@ function loadSaved(): Saved {
 function toSaved(state: State): Saved {
   const {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder,
+    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage,
   } = state
   return {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder,
+    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage,
   }
 }
 
@@ -1488,6 +1492,11 @@ export const useCompose = create<State>((set, get) => ({
     save(get())
   },
 
+  setSpeechLanguage(language) {
+    set({ speechLanguage: language })
+    save(get())
+  },
+
   setMasterVolume(value) {
     set({ masterVolume: Math.min(MAX_GAIN, Math.max(0, value)) })
     save(get())
@@ -1592,7 +1601,7 @@ export const useCompose = create<State>((set, get) => ({
   },
 
   addCaptions(items) {
-    if (!items.length) return
+    if (!items.length) return []
     get().mark()
     const state = get()
     // Своя дорожка сверху: на чужой надписи легли бы поверх клипов, а
@@ -1635,6 +1644,7 @@ export const useCompose = create<State>((set, get) => ({
       }
     })
     save(get())
+    return clips.map((clip) => clip.id)
   },
 
   addColor(color, trackId, at) {

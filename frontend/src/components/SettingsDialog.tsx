@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { ToolInfo } from '../lib/types'
-import { refreshSpeech, useSpeech, type SpeechPart } from '../lib/speech'
+import { refreshSpeech, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Dropdown, Modal, NumberField, QuietHints, Section, Segmented, Select, Spinner, Toggle } from './ui'
 
@@ -58,7 +58,38 @@ function MeasuredTable({
   )
 }
 
-export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+type SettingsTab = 'main' | 'download' | 'speed' | 'neural'
+
+const SETTINGS_TABS: { value: SettingsTab; label: string }[] = [
+  { value: 'main', label: 'Основные' },
+  { value: 'download', label: 'Скачивание' },
+  { value: 'speed', label: 'Быстродействие' },
+  { value: 'neural', label: 'Нейросети' },
+]
+
+function savedTab(): SettingsTab {
+  try {
+    const saved = localStorage.getItem('sgh.settingsTab')
+    return SETTINGS_TABS.some((item) => item.value === saved) ? (saved as SettingsTab) : 'main'
+  } catch {
+    return 'main'
+  }
+}
+
+export function SettingsDialog({
+  open,
+  onClose,
+  tab: asked,
+}: {
+  open: boolean
+  onClose: () => void
+  /** Какую вкладку открыть — когда настройки открывают ради чего-то одного. */
+  tab?: SettingsTab | null
+}) {
+  const [tab, setTab] = useState<SettingsTab>(savedTab)
+  useEffect(() => {
+    if (open && asked) setTab(asked)
+  }, [open, asked])
   const settings = useStore((state) => state.settings)
   const status = useStore((state) => state.status)
   const toast = useStore((state) => state.toast)
@@ -195,8 +226,72 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   return (
     <>
       <Modal open={open} onClose={onClose} title="Настройки" wide steady>
-        <div className="grid gap-7 md:grid-cols-2">
-          <div className="space-y-7">
+        {/* Вкладки: в одном списке было намешано всё подряд, и найти нужное
+            было трудно. Открытая вкладка запоминается. */}
+        <Segmented
+          value={tab}
+          onChange={(value) => {
+            setTab(value)
+            try {
+              localStorage.setItem('sgh.settingsTab', value)
+            } catch {
+              // Без памяти откроется первая вкладка — не беда.
+            }
+          }}
+          options={SETTINGS_TABS}
+          className="mb-5"
+        />
+        {tab === 'main' && (
+          <div className="grid gap-7 md:grid-cols-2">
+            <div className="space-y-7">
+            <Section title="Название создаваемой подпапки">
+              <input
+                className="field font-mono text-[12px]"
+                value={settings.export.output_folder}
+                onChange={(event) => void patch({ export: { output_folder: event.target.value } })}
+              />
+            </Section>
+
+            {/* Пусто — по пресету: «_anvil_баланс», без пресета «_anvil».
+                Заданная приписка одна на всё: видео, звук и картинки. */}
+            <Section title="Приписка для обработанных файлов">
+              <input
+                className="field font-mono text-[12px]"
+                value={suffixDraft ?? settings.export.file_suffix ?? ''}
+                placeholder="По пресету: _anvil_баланс, _anvil_экономия…"
+                onChange={(event) => setSuffixDraft(event.target.value)}
+                onBlur={() => {
+                  if (suffixDraft === null) return
+                  void patch({ export: { file_suffix: suffixDraft } })
+                  setSuffixDraft(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
+                }}
+              />
+            </Section>
+
+            </div>
+            <div className="space-y-7">
+            <Section title="Микрофон">
+              <MicPicker />
+            </Section>
+
+            <Section title="Доп настройки">
+              <Toggle
+                checked={settings.hints ?? true}
+                onChange={(value) => void patch({ hints: value })}
+                label="Подсказки"
+                hint="Включает или отключает отображение всплывающих подсказок при наведении на объект интерфейса."
+              />
+            </Section>
+
+            </div>
+          </div>
+        )}
+        {tab === 'download' && (
+          <div className="grid gap-7 md:grid-cols-2">
+            <div className="space-y-7">
             <Section title="Инструменты">
               <div className="space-y-1.5">
                 {/* Только то, что обновлять нужно: загрузчики ломаются вместе
@@ -221,6 +316,34 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
               </Button>
             </Section>
 
+            </div>
+            <div className="space-y-7">
+            <Section title="Загрузка">
+              <CookiesField />
+
+              <QuietHints>
+                <Toggle
+                  checked={settings.download.proxy_enabled}
+                  onChange={(value) => void patch({ download: { proxy_enabled: value } })}
+                  label="Качать через прокси"
+                  hint="Адрес сохраняется, даже когда переключатель выключен — стирать его не нужно."
+                />
+              </QuietHints>
+              <input
+                className="field font-mono text-[12px]"
+                value={settings.download.proxy ?? ''}
+                placeholder="Пример: socks5://127.0.0.1:1080"
+                disabled={!settings.download.proxy_enabled}
+                onChange={(event) => void patch({ download: { proxy: event.target.value || null } })}
+              />
+            </Section>
+
+            </div>
+          </div>
+        )}
+        {tab === 'speed' && (
+          <div className="grid gap-7 md:grid-cols-2">
+            <div className="space-y-7">
             <Section title="Обработка">
               <NumberField
                 label="Видео одновременно"
@@ -326,79 +449,23 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
                 )}
               </div>
             </Section>
-          </div>
-
-          <div className="space-y-7">
-            <Section title="Загрузка">
-              <CookiesField />
-
-              <QuietHints>
-                <Toggle
-                  checked={settings.download.proxy_enabled}
-                  onChange={(value) => void patch({ download: { proxy_enabled: value } })}
-                  label="Качать через прокси"
-                  hint="Адрес сохраняется, даже когда переключатель выключен — стирать его не нужно."
-                />
-              </QuietHints>
-              <input
-                className="field font-mono text-[12px]"
-                value={settings.download.proxy ?? ''}
-                placeholder="Пример: socks5://127.0.0.1:1080"
-                disabled={!settings.download.proxy_enabled}
-                onChange={(event) => void patch({ download: { proxy: event.target.value || null } })}
-              />
-            </Section>
-
-            <Section title="Название создаваемой подпапки">
-              <input
-                className="field font-mono text-[12px]"
-                value={settings.export.output_folder}
-                onChange={(event) => void patch({ export: { output_folder: event.target.value } })}
-              />
-            </Section>
-
-            {/* Пусто — по пресету: «_anvil_баланс», без пресета «_anvil».
-                Заданная приписка одна на всё: видео, звук и картинки. */}
-            <Section title="Приписка для обработанных файлов">
-              <input
-                className="field font-mono text-[12px]"
-                value={suffixDraft ?? settings.export.file_suffix ?? ''}
-                placeholder="По пресету: _anvil_баланс, _anvil_экономия…"
-                onChange={(event) => setSuffixDraft(event.target.value)}
-                onBlur={() => {
-                  if (suffixDraft === null) return
-                  void patch({ export: { file_suffix: suffixDraft } })
-                  setSuffixDraft(null)
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
-                }}
-              />
-            </Section>
-
+            </div>
+            <div className="space-y-7">
             <Section title="Кадры на таймлайне">
               <TimelineFrames />
             </Section>
 
-            <Section title="Микрофон">
-              <MicPicker />
-            </Section>
-
-            <Section title="Распознавание речи">
+            </div>
+          </div>
+        )}
+        {tab === 'neural' && (
+          <div className="max-w-xl space-y-7">
+            <Section title="Распознавание речи · Whisper">
               <SpeechPicker onPatch={patch} />
             </Section>
 
-            <Section title="Доп настройки">
-              <Toggle
-                checked={settings.hints ?? true}
-                onChange={(value) => void patch({ hints: value })}
-                label="Подсказки"
-                hint="Включает или отключает отображение всплывающих подсказок при наведении на объект интерфейса."
-              />
-            </Section>
-
           </div>
-        </div>
+        )}
       </Modal>
 
     </>
@@ -781,17 +848,16 @@ function MicPicker() {
 }
 
 /**
- * Распознавание речи: программа и модели ставятся кнопками в папку
- * программы (`bin\whisper`), из своего проверенного списка — чужой файл не
- * того формата сюда не попадёт. Установка идёт обычной задачей очереди.
- * Сборка для видеокарты предлагается, только если видеокарта NVIDIA есть.
+ * Распознавание речи: модель выбирают из своего проверенного списка, а
+ * скачивается она кнопкой рядом — вместе с программой распознавания, если
+ * её ещё нет (для видеокарты NVIDIA, если она есть). Всё ложится в папку
+ * программы (`bin\whisper`), установка идёт обычной задачей очереди.
  */
 function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) => Promise<void> }) {
   const { status } = useSpeech()
   const jobs = useStore((state) => state.jobs)
   const toast = useStore((state) => state.toast)
-  const revealQueue = useStore((state) => state.revealQueue)
-  const [doomed, setDoomed] = useState<string | null>(null)
+  const [doomed, setDoomed] = useState(false)
 
   // Установка закончилась — список надо перечитать.
   const finished = jobs.filter((job) => job.meta?.speechId && job.status === 'done').length
@@ -801,120 +867,109 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
 
   if (!status) return <p className="text-[11.5px] text-ink-faint">Узнаю, что установлено…</p>
 
-  const running = (kind: string, id: string) =>
-    jobs.find(
-      (job) =>
-        job.meta?.speech === kind &&
-        job.meta?.speechId === id &&
-        (job.status === 'queued' || job.status === 'running'),
-    )
+  const running = (id: string) =>
+    jobs.find((job) => job.meta?.speechId === id && (job.status === 'queued' || job.status === 'running'))
+  const chosen = status.models.find((item) => item.id === status.chosen) ?? status.models[0]
+  const engine = status.engines.find((item) => item.id === (status.nvidia ? 'cuda' : 'cpu'))
+  const job = running(chosen.id)
+  const gpuJob = running('cuda')
 
   async function install(kind: 'engine' | 'model', id: string) {
     try {
       await api.speechInstall(kind, id)
-      revealQueue()
     } catch (error) {
       toast((error as Error).message, 'error')
     }
   }
 
-  async function remove(kind: 'engine' | 'model', id: string) {
-    if (doomed !== `${kind}:${id}`) {
-      setDoomed(`${kind}:${id}`)
+  async function remove() {
+    if (!doomed) {
+      setDoomed(true)
       return
     }
-    setDoomed(null)
+    setDoomed(false)
     try {
-      await api.speechRemove(kind, id)
+      await api.speechRemove('model', chosen.id)
       await refreshSpeech()
     } catch (error) {
       toast((error as Error).message, 'error')
     }
   }
 
-  const row = (kind: 'engine' | 'model', item: SpeechPart, chosen: boolean | null) => {
-    const job = running(kind, item.id)
-    const key = `${kind}:${item.id}`
-    return (
-      <div
-        key={key}
-        className={`flex items-start gap-2 rounded-lg px-2 py-1.5 ${chosen ? 'bg-accent/10 ring-1 ring-accent/30' : ''}`}
-      >
-        {chosen !== null && (
-          <button
-            type="button"
-            disabled={!item.installed}
-            title={item.installed ? 'Распознавать этой моделью' : 'Сначала установите'}
-            onClick={() => void onPatch({ speech: { model: item.id } }).then(() => refreshSpeech())}
-            className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border disabled:opacity-30 ${
-              chosen ? 'border-accent' : 'border-line'
-            }`}
-          >
-            {chosen && <span className="h-2 w-2 rounded-full bg-accent" />}
-          </button>
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="text-[12.5px] text-ink">
-            {item.label}
-            <span className="ml-1.5 text-[11px] text-ink-faint">{humanSize(item.size)}</span>
-          </p>
-          <p className="text-[11px] leading-snug text-ink-faint">{item.hint}</p>
-        </div>
-        {job ? (
-          <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-ink-dim">
-            <Spinner size={12} />
-            {Math.round((job.progress ?? 0) * 100)}%
-          </span>
-        ) : item.installed ? (
-          <Button onClick={() => void remove(kind, item.id)} className="shrink-0 !h-7 !px-2 text-[11.5px]">
-            {doomed === key ? 'Точно удалить?' : 'Удалить'}
-          </Button>
-        ) : (
-          <Button
-            tone={kind === 'model' && item.id === 'turbo-q5' ? 'primary' : undefined}
-            onClick={() => void install(kind, item.id)}
-            className="shrink-0 !h-7 !px-2 text-[11.5px]"
-          >
-            Установить
-          </Button>
-        )}
-      </div>
-    )
-  }
-
-  const engines = status.engines.filter((item) => item.id === 'cpu' || status.nvidia || item.installed)
   return (
     <div className="space-y-3">
       <p className="text-[11.5px] leading-snug text-ink-faint">
-        Нужно для субтитров по речи, поиска по словам и «Времени по речи» у надписей монтажа.
-        Ставится по желанию: программа и модели скачиваются в папку программы.
+        Whisper — нейросеть, которая слышит речь: субтитры, поиск по словам и время слов у надписей
+        монтажа. Ставится по желанию и ложится в папку программы.
       </p>
-      <div className="space-y-1">
-        <span className="label">Программа распознавания</span>
-        {engines.map((item) => row('engine', item, null))}
-      </div>
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <span className="label">Модель</span>
-        {status.models.map((item) => row('model', item, item.installed ? status.model === item.id : false))}
-      </div>
-      <div className="space-y-1">
-        <span className="label">Язык речи</span>
         <Dropdown
-          value={status.language}
-          options={status.languages}
-          onChange={(value) => void onPatch({ speech: { language: value } }).then(() => refreshSpeech())}
+          value={chosen.id}
+          options={status.models.map((item) => ({
+            value: item.id,
+            label: item.label,
+            hint: item.installed ? 'скачана' : humanSize(item.size),
+            title: item.hint,
+          }))}
+          onChange={(value) => {
+            setDoomed(false)
+            void onPatch({ speech: { model: value } }).then(() => refreshSpeech())
+          }}
           className="field flex w-full items-center justify-between gap-2 text-left"
         >
-          <span className="truncate">
-            {status.languages.find((item) => item.value === status.language)?.label ?? status.language}
-          </span>
+          <span className="truncate">{chosen.label}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
         </Dropdown>
         <p className="text-[11px] leading-snug text-ink-faint">
-          «Определить сам» ошибается на коротких кусках и на музыке — если речь на одном языке, лучше
-          указать его.
+          {chosen.hint}
+          {!chosen.translates && ' Не переводит на английский.'}
         </p>
+        {job ? (
+          <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
+            <Spinner size={12} />
+            {job.message || 'Скачиваю'} · {Math.round((job.progress ?? 0) * 100)}%
+          </p>
+        ) : chosen.installed ? (
+          <div className="flex items-center gap-2">
+            <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
+              <CheckCircle2 size={13} />
+              Скачана и готова
+            </span>
+            <Button onClick={() => void remove()} className="!h-7 !px-2 text-[11.5px]">
+              {doomed ? 'Точно удалить?' : 'Удалить'}
+            </Button>
+          </div>
+        ) : (
+          <Button tone="primary" onClick={() => void install('model', chosen.id)} className="w-full">
+            Скачать · {humanSize(chosen.size + (status.engine ? 0 : (engine?.size ?? 0)))}
+          </Button>
+        )}
+        {!job && !chosen.installed && !status.engine && (
+          <p className="text-[11px] leading-snug text-ink-faint">
+            Вместе с моделью скачается программа распознавания —{' '}
+            {status.nvidia ? 'для видеокарты NVIDIA' : 'для процессора'}.
+          </p>
+        )}
       </div>
+      {status.engine && (
+        <div className="space-y-1.5">
+          <p className="text-[11.5px] text-ink-dim">
+            Распознаёт на {status.engine === 'cuda' ? 'видеокарте NVIDIA' : 'процессоре'}.
+          </p>
+          {status.nvidia && status.engine === 'cpu' &&
+            (gpuJob ? (
+              <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
+                <Spinner size={12} />
+                {Math.round((gpuJob.progress ?? 0) * 100)}%
+              </p>
+            ) : (
+              <Button onClick={() => void install('engine', 'cuda')} className="w-full">
+                Распознавать на видеокарте · {humanSize(status.engines.find((item) => item.id === 'cuda')?.size ?? 0)}
+              </Button>
+            ))}
+        </div>
+      )}
     </div>
   )
 }

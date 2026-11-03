@@ -285,7 +285,7 @@ export const api = {
     language: string
     translate: boolean
     words: boolean
-    output_dir?: string | null
+    beside: boolean
   }) => post<{ jobs: Job[] }>('/api/media/subtitles', payload),
 
   /** Шрифты, установленные в системе: для надписей в монтаже. */

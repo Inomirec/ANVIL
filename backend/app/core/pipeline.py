@@ -789,7 +789,7 @@ def submit_subtitles(source: Path, language: str, translate: bool, by_words: boo
         item = speech.model()
         if item is None or speech.engine() is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
-        wanted = language or config.load().speech.language or "auto"
+        wanted = language or "auto"
         translated = translate and item.translates
         folder = output or fsutil.default_output_dir(source)
         folder.mkdir(parents=True, exist_ok=True)

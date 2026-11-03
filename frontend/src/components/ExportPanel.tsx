@@ -1,3 +1,4 @@
+import { MediaSubtitles } from './MediaSubtitles'
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeftRight, AudioLines, ChevronDown, FileX2, FolderInput, Headphones, Play, Speaker, Sun, Terminal, Zap } from 'lucide-react'
 import { api } from '../lib/api'
@@ -779,7 +780,8 @@ export function ExportPanel({
           )}
         </Section>
 
-
+        {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
+        {!gif && <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />}
       </div>
 
       {/* Нижняя панель действий */}

@@ -753,9 +753,13 @@ export function ComposeTimeline({
         }
       }
 
-      // Ctrl+↑ — волна крупнее (видны тихие места), Ctrl+↓ — мельче (видны
-      // только громкие). Шаг — 6 дБ, вдвое по громкости.
-      if ((event.ctrlKey || event.metaKey) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      // Ctrl+↑ (или Shift+↑) — волна крупнее (видны тихие места), ↓ — мельче
+      // (видны только громкие). Шаг — 6 дБ, вдвое по громкости. Shift — потому
+      // что так же Shift+←/→ ходят по склейкам: его и пробуют первым.
+      if (
+        (event.ctrlKey || event.metaKey || event.shiftKey) &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
         event.preventDefault()
         const state = useCompose.getState()
         const next = state.waveFloor + (event.key === 'ArrowUp' ? -6 : 6)

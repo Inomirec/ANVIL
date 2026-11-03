@@ -186,7 +186,8 @@ class SubtitlesRequest(BaseModel):
     translate: bool = False
     #: По слову на субтитр, а не по фразам.
     words: bool = False
-    output_dir: str | None = None
+    #: Рядом с исходником, а не в подпапке обработанного — как у обработки.
+    beside: bool = False
 
 
 @router.post("/subtitles")
@@ -198,7 +199,7 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
             source = fsutil.safe_path(raw)
         except (PermissionError, FileNotFoundError, ValueError) as exc:
             raise HTTPException(404, str(exc)) from exc
-        output = Path(request.output_dir).expanduser() if request.output_dir else None
+        output = source.parent if request.beside else None
         jobs.append(
             pipeline.submit_subtitles(
                 source, request.language or "auto", request.translate, request.words, output

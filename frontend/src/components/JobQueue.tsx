@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useMemo, memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -38,7 +38,13 @@ const EMPTY_HEIGHT = 56
 const FULL_HEIGHT = 290
 
 export function JobQueue() {
-  const jobs = useStore((state) => state.jobs)
+  const everything = useStore((state) => state.jobs)
+  // Законченное распознавание речи из списка убираем: открыть его нечего,
+  // результат уже в субтитрах или надписях. Пока идёт — виден ход.
+  const jobs = useMemo(
+    () => everything.filter((job) => !(job.meta?.speech === 'transcribe' && job.status === 'done')),
+    [everything],
+  )
   const open = useStore((state) => state.queueOpen)
   const queueAuto = useStore((state) => state.queueAuto)
   const setQueueAuto = useStore((state) => state.setQueueAuto)
@@ -410,6 +416,7 @@ const JobRow = memo(function JobRow({
           </span>
         )}
 
+        {running && job.status === 'running' && <TimeLeft job={job} />}
         {running && (
           <span className="w-24 shrink-0">
             <span className="block h-1 overflow-hidden rounded-full bg-surface-3">
@@ -461,6 +468,24 @@ const JobRow = memo(function JobRow({
     </li>
   )
 })
+
+/**
+ * Сколько ещё ждать: по тому, как быстро шла задача до сих пор. Первые
+ * секунды и первые проценты молчим — оценка по ним скачет.
+ */
+function TimeLeft({ job }: { job: Job }) {
+  if (!job.startedAt || job.progress < 0.03 || job.progress >= 0.995) return null
+  const spent = Date.now() / 1000 - job.startedAt
+  if (spent < 5) return null
+  const left = (spent * (1 - job.progress)) / job.progress
+  const text =
+    left < 60 ? `${Math.max(1, Math.round(left / 5) * 5)} с` : left < 3600 ? `${Math.round(left / 60)} мин` : `${(left / 3600).toFixed(1)} ч`
+  return (
+    <span className="shrink-0 text-[11px] tabular-nums text-ink-faint" title="Примерно, по скорости до сих пор">
+      ≈ {text}
+    </span>
+  )
+}
 
 /**
  * Разбор ошибок пачки.

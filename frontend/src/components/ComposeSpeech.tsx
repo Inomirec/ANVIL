@@ -1,11 +1,9 @@
 import { useState } from 'react'
 import { ChevronDown, Captions, FileText, Search } from 'lucide-react'
-import { api } from '../lib/api'
 import {
   canTranslate,
   captionsFromSpeech,
   openSettings,
-  refreshSpeech,
   searchSpeech,
   srtFromSpeech,
   useSpeech,
@@ -16,6 +14,7 @@ import { Button, Dropdown, Section, Segmented, Spinner, Toggle } from './ui'
 
 const WORDS_KEY = 'sgh.speechWords'
 const TRANSLATE_KEY = 'sgh.speechTranslate'
+const TIMED_KEY = 'sgh.speechTimed'
 
 function remembered(key: string): boolean {
   try {
@@ -47,11 +46,14 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const marked = useCompose((state) => state.renderIn !== null || state.renderOut !== null)
   const [words, setWords] = useState(() => remembered(WORDS_KEY))
   const [translate, setTranslate] = useState(() => remembered(TRANSLATE_KEY))
+  const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
+  const languageCode = useCompose((state) => state.speechLanguage)
+  const setLanguage = useCompose((state) => state.setSpeechLanguage)
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<{ time: number; text: string }[] | null>(null)
 
   const translating = translate && canTranslate(status)
-  const language = status?.languages.find((item) => item.value === status.language)
+  const language = status?.languages.find((item) => item.value === languageCode)
 
   async function find() {
     if (!query.trim()) return
@@ -59,12 +61,16 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   }
 
   return (
-    <Section title="Речь" id="compose.speech" summary={status?.ready ? language?.label : 'не установлено'}>
+    <Section
+      title="Субтитры · Whisper"
+      id="compose.speech"
+      summary={status?.ready ? language?.label : 'не установлено'}
+    >
       {!status?.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
-            Субтитры по речи, поиск по словам и время слов у надписей. Нужна программа распознавания
-            и модель — ставятся по желанию, в настройках.
+            Субтитры по речи, поиск по словам и время слов у надписей — нейросетью Whisper. Она
+            ставится по желанию, в настройках на вкладке «Нейросети».
           </p>
           <Button onClick={openSettings} className="w-full">
             Установить распознавание
@@ -75,14 +81,12 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
           <div className="flex items-center gap-2">
             <span className="shrink-0 text-[12px] text-ink-dim">Язык</span>
             <Dropdown
-              value={status.language}
+              value={languageCode}
               options={status.languages}
-              onChange={(value) =>
-                void api.patchSettings({ speech: { language: value } }).then(() => refreshSpeech())
-              }
+              onChange={setLanguage}
               className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
             >
-              <span className="truncate">{language?.label ?? status.language}</span>
+              <span className="truncate">{language?.label ?? languageCode}</span>
               <ChevronDown size={13} className="shrink-0 text-ink-faint" />
             </Dropdown>
           </div>
@@ -93,10 +97,22 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               remember(WORDS_KEY, value === 'words')
             }}
             options={[
-              { value: 'phrases', label: 'Фразами' },
-              { value: 'words', label: 'По слову' },
+              { value: 'phrases', label: 'Фразами', title: 'Субтитр — фраза: до конца предложения, паузы или двух строк' },
+              { value: 'words', label: 'По одному слову', title: 'Субтитр — одно слово, как в коротких роликах' },
             ]}
           />
+          {!words && (
+            <Toggle
+              checked={timed && !translating}
+              disabled={translating}
+              onChange={(value) => {
+                setTimed(value)
+                remember(TIMED_KEY, value)
+              }}
+              label="Сразу подсветить слова по речи"
+              hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
+            />
+          )}
           <Toggle
             checked={translating}
             disabled={!canTranslate(status)}
@@ -115,7 +131,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             <Button
               disabled={busy}
               title={`Надписи по ${words ? 'словам' : 'фразам'} речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`}
-              onClick={() => void captionsFromSpeech({ translate: translating, words })}
+              onClick={() => void captionsFromSpeech({ translate: translating, words, timed })}
             >
               {busy ? <Spinner size={13} /> : <Captions size={13} />}
               На таймлайн

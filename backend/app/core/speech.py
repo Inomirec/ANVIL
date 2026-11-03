@@ -109,7 +109,7 @@ MODELS = (
 #: Языки, которые предлагаем. Whisper знает их больше; этот список — чтобы
 #: выбирать, а не вспоминать коды.
 LANGUAGES = (
-    ("auto", "Определить сам"), ("ru", "Русский"), ("en", "Английский"), ("ja", "Японский"),
+    ("auto", "Автоматически"), ("ru", "Русский"), ("en", "Английский"), ("ja", "Японский"),
     ("uk", "Украинский"), ("de", "Немецкий"), ("fr", "Французский"), ("es", "Испанский"),
     ("it", "Итальянский"), ("ko", "Корейский"), ("zh", "Китайский"),
 )
@@ -168,8 +168,13 @@ def ready() -> bool:
 def status() -> dict[str, Any]:
     settings = config.load().speech
     chosen = model()
+    working = engine()
     return {
         "ready": ready(),
+        # Что выбрано в настройках, даже если ещё не скачано: рядом с выбором
+        # тогда кнопка «Скачать». Не выбрано ничего — рекомендуемая.
+        "chosen": settings.model or MODELS[0].id,
+        "engine": working.parent.name if working else None,
         "nvidia": nvidia(),
         "engines": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
@@ -183,7 +188,6 @@ def status() -> dict[str, Any]:
         ],
         "model": chosen.id if chosen else None,
         "languages": [{"value": code, "label": label} for code, label in LANGUAGES],
-        "language": settings.language,
         "folder": str(root()),
     }
 
@@ -242,25 +246,33 @@ async def install(kind: str, ident: str, report: Report) -> str:
         if asyncio.iscoroutine(result):
             await result
 
-    def progress(share: float, label: str) -> Callable[[int, int], None]:
+    def progress(share: float, label: str, base: float = 0.0, scale: float = 1.0) -> Callable[[int, int], None]:
         def on_chunk(done: int, total: int) -> None:
             if not total:
                 return
             text = f"{label} · {done / 1048576:.0f} из {total / 1048576:.0f} МБ"
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(say(done / total * share, text)))
+            value = base + scale * done / total * share
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(say(value, text)))
         return on_chunk
 
     if kind == "model":
         item = next((one for one in MODELS if one.id == ident), None)
         if item is None:
             raise RuntimeError("Такой модели нет в списке")
+        if engine() is None:
+            # Программа распознавания приезжает вместе с первой моделью:
+            # отдельно её ставить незачем. Для видеокарты — если она есть.
+            await install("engine", "cuda" if nvidia() else "cpu", lambda value, text: say(value * 0.5, text))
+            base, scale = 0.5, 0.5
+        else:
+            base, scale = 0.0, 1.0
         target = _model_path(item)
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_suffix(".part")
         try:
-            await say(0.0, "Подключение к серверу загрузок")
+            await say(base, "Подключение к серверу загрузок")
             await loop.run_in_executor(None, _download, _MODELS_URL + item.file, part,
-                                       progress(0.99, f"Модель {item.label}"), item.sha256)
+                                       progress(0.99, f"Модель {item.label}", base, scale), item.sha256)
             part.replace(target)
         finally:
             part.unlink(missing_ok=True)
@@ -315,7 +327,7 @@ def remove(kind: str, ident: str) -> None:
 def _cache_file(source: Path, item: Model, language: str, translate: bool) -> Path:
     stat = source.stat()
     stamp = json.dumps(
-        ["cpp1", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
+        ["cpp2", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
     )
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
@@ -337,7 +349,7 @@ async def transcript(source: str, language: str = "", translate: bool = False) -
     path = Path(source)
     if not path.is_file():
         raise RuntimeError(f"Файл не найден: {source}")
-    language = language or config.load().speech.language or "auto"
+    language = language or "auto"
     translate = translate and item.translates
     target = _cache_file(path, item, language, translate)
     if target.exists():
@@ -461,7 +473,10 @@ def _read(path: Path) -> dict[str, Any]:
             dtw = token.get("t_dtw", -1)
             start = max(0.0, dtw / 100 - _DTW_LAG) if dtw is not None and dtw >= 0 else token["offsets"]["from"] / 1000
             end = token["offsets"]["to"] / 1000
-            if piece.startswith(" ") or not words:
+            # Новое слово — с пробела. В японском и китайском пробелов нет:
+            # там слово — каждый кусок речи, иначе вся речь склеивалась в одно
+            # «слово» и выходила одним субтитром на весь ролик.
+            if piece.startswith(" ") or not words or _cjk(piece.strip()[:1]) or _cjk(words[-1]["word"][-1:]):
                 words.append({"word": piece.strip(), "start": start, "end": max(end, start)})
             else:
                 words[-1]["word"] += piece
@@ -478,6 +493,29 @@ def _read(path: Path) -> dict[str, Any]:
 
 _WORD = re.compile(r"\S+")
 
+
+def _cjk(text: str) -> bool:
+    """Знак письма без пробелов между словами: японский, китайский, их знаки."""
+    return any(
+        "　" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "＀" <= ch <= "￯"
+        for ch in text
+    )
+
+
+def _join(parts: list[str]) -> str:
+    """Слова — в строку: между японскими пробел не нужен."""
+    out = ""
+    for part in parts:
+        if out and not (_cjk(out[-1]) or _cjk(part[:1])):
+            out += " "
+        out += part
+    return out
+
+
+def _width(text: str) -> int:
+    """Ширина в «латинских» знаках: японский знак вдвое шире."""
+    return sum(2 if _cjk(ch) else 1 for ch in text)
+
 #: Сколько секунд в среднем звучит буква — для слов, которых нет в речи по краям.
 _PER_LETTER = 0.07
 
@@ -488,12 +526,50 @@ def _norm(text: str) -> str:
 
 
 def caption_words(text: str) -> list[tuple[int, int]]:
-    """Слова надписи номерами знаков — как `wordByWord` в окне: знаки без букв не слова."""
-    return [
-        (found.start(), found.end())
-        for found in _WORD.finditer(text)
-        if any(ch.isalnum() for ch in found.group())
-    ]
+    """Слова надписи номерами знаков — как `wordByWord` в окне: знаки без букв не слова.
+
+    Японский и китайский текст пробелами не делится — там «слово» — каждый
+    знак: подсветка идёт по знакам, как в караоке.
+    """
+    marks = []
+    for found in _WORD.finditer(text):
+        piece = found.group()
+        if not any(ch.isalnum() for ch in piece):
+            continue
+        if not _cjk(piece):
+            marks.append((found.start(), found.end()))
+            continue
+        latin = None
+        for index, ch in enumerate(piece, found.start()):
+            if _cjk(ch) and ch.isalnum():
+                if latin is not None:
+                    marks.append((latin, index))
+                    latin = None
+                marks.append((index, index + 1))
+            elif ch.isalnum():
+                latin = index if latin is None else latin
+            elif latin is not None:
+                marks.append((latin, index))
+                latin = None
+        if latin is not None:
+            marks.append((latin, found.end()))
+    return marks
+
+
+def _by_letters(spoken: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Японские слова речи — по знакам, время делится внутри слова поровну."""
+    out = []
+    for item in spoken:
+        word = item["word"]
+        if not _cjk(word):
+            out.append(item)
+            continue
+        letters = [ch for ch in word if ch.isalnum()]
+        span = max(0.0, item["end"] - item["start"])
+        for index, ch in enumerate(letters):
+            moment = item["start"] + span * index / max(1, len(letters))
+            out.append({"word": ch, "start": moment, "end": moment + span / max(1, len(letters))})
+    return out
 
 
 def align(text: str, spoken: list[dict[str, Any]], begin: float, end: float) -> list[tuple[int, int, float]] | None:
@@ -508,6 +584,8 @@ def align(text: str, spoken: list[dict[str, Any]], begin: float, end: float) -> 
     if not marks:
         return []
     near = [item for item in spoken if item["end"] > begin - 1.5 and item["start"] < end + 1.5]
+    if _cjk(text):
+        near = _by_letters(near)
     mine = [_norm(text[a:b]) for a, b in marks]
     theirs = [_norm(item["word"]) for item in near]
     matcher = difflib.SequenceMatcher(None, mine, theirs, autojunk=False)
@@ -542,7 +620,7 @@ def align(text: str, spoken: list[dict[str, Any]], begin: float, end: float) -> 
 PHRASE_CHARS = 80
 #: Пауза, после которой начинается новая фраза.
 PHRASE_GAP = 0.7
-_SENTENCE_END = re.compile(r"[.!?…]+[»\"')]*$")
+_SENTENCE_END = re.compile(r"[.!?…。！？]+[»\"')」』）]*$")
 
 
 def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[str, Any]]:
@@ -568,7 +646,7 @@ def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[st
             out.append({
                 "start": part[0]["start"],
                 "end": max(part[-1]["end"], part[0]["start"] + 0.3),
-                "text": " ".join(item["word"] for item in part),
+                "text": _join([item["word"] for item in part]),
             })
 
     for item in words:
@@ -578,10 +656,39 @@ def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[st
         if _SENTENCE_END.search(item["word"]):
             close(len(current))
             continue
-        if sum(len(one["word"]) + 1 for one in current) > PHRASE_CHARS:
-            commas = [index for index, one in enumerate(current[:-1]) if one["word"].endswith((",", ";", ":", "—"))]
+        if _width(_join([one["word"] for one in current])) > PHRASE_CHARS:
+            commas = [
+                index for index, one in enumerate(current[:-1])
+                if one["word"].endswith((",", ";", ":", "—", "、", "，"))
+            ]
             close((commas[-1] + 1) if commas and commas[-1] >= 2 else len(current) - 1)
     close(len(current))
+    # Обрывки в пару знаков — к соседней фразе: в песне тянут звук, и пауза
+    # рвала слово пополам («困» / «っていない»). Субтитр из одного слога не
+    # прочитать, а склеенный — длиннее на пару знаков.
+    # Клеим к той соседней, что ближе по времени: «困» звучит вплотную к
+    # «っていない», а от предыдущей фразы его отделяет вдох.
+    out = [dict(line) for line in out]
+    index = 0
+    while index < len(out):
+        line = out[index]
+        if _width(line["text"]) >= 8 or len(out) == 1:
+            index += 1
+            continue
+        before = line["start"] - out[index - 1]["end"] if index else float("inf")
+        after = out[index + 1]["start"] - line["end"] if index + 1 < len(out) else float("inf")
+        if min(before, after) >= 1.5:
+            index += 1
+            continue
+        if after <= before:
+            following = out.pop(index + 1)
+            out[index] = {"start": line["start"], "end": following["end"],
+                          "text": _join([line["text"], following["text"]])}
+        else:
+            previous = out[index - 1]
+            out[index - 1] = {"start": previous["start"], "end": line["end"],
+                              "text": _join([previous["text"], line["text"]])}
+            out.pop(index)
     # Субтитр держится до начала следующего, если пауза между ними короткая:
     # мигающая пустота между фразами читается хуже.
     for before, after in zip(out, out[1:]):

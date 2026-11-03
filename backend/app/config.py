@@ -76,8 +76,6 @@ class SpeechSettings(BaseModel):
 
     #: Модель из списка `speech.MODELS`. Пусто — первая установленная.
     model: str = ""
-    #: Язык речи: код Whisper или ``auto`` — определять самому.
-    language: str = "auto"
 
 
 class Settings(BaseModel):

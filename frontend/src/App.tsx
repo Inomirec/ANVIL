@@ -58,10 +58,14 @@ export default function App() {
   const tabRef = useRef(tab)
   tabRef.current = tab
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // Настройки просят открыть и из глубины вкладок — например, «Установить
-  // распознавание» в разделе «Речь» монтажа (`lib/speech.ts`).
+  const [settingsTab, setSettingsTab] = useState<'neural' | null>(null)
+  // Настройки просят открыть и из глубины вкладок — например, «Установить»
+  // в разделе субтитров монтажа (`lib/speech.ts`): сразу на «Нейросетях».
   useEffect(() => {
-    const open = () => setSettingsOpen(true)
+    const open = () => {
+      setSettingsTab('neural')
+      setSettingsOpen(true)
+    }
     window.addEventListener('anvil:settings', open)
     return () => window.removeEventListener('anvil:settings', open)
   }, [])
@@ -328,7 +332,14 @@ export default function App() {
 
       <TextContextMenu />
 
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsDialog
+        open={settingsOpen}
+        tab={settingsTab}
+        onClose={() => {
+          setSettingsOpen(false)
+          setSettingsTab(null)
+        }}
+      />
       <FolderPicker
         open={workspacePicker}
         onClose={() => setWorkspacePicker(false)}

@@ -56,7 +56,7 @@ THRESHOLD = 0.3
 MIN_SCENE = 0.2
 
 #: Метка версии в имени кэша: сменили способ поиска — старые ответы не берём.
-VERSION = "v1"
+VERSION = "v2"
 
 #: Поиск читает ролик целиком — несколько сразу загрузили бы машину.
 _gate = asyncio.Semaphore(2)
@@ -167,6 +167,11 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
         tile_width = max(2, int(round(tile_height * video.width / video.height / 2)) * 2)
         # Кадр внутри сцены — каждые несколько секунд, реже для длинных роликов.
         step = min(10.0, max(0.5, duration / (100 if large else 200)))
+        # Склейки — не чаще, чем позволяет предел кадров на весь ролик. Без
+        # этого у длинного ролика с частыми склейками кадры кончались на
+        # двух третях: 33 минуты аниме упирались в 1500 кадров к 22-й минуте,
+        # и дальше дорожка тянула последний кадр.
+        gap = max(MIN_SCENE, duration / (limit * 0.85))
 
         work = cache_dir() / f"{sprite.stem}-frames"
         shutil.rmtree(work, ignore_errors=True)
@@ -174,7 +179,8 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
         try:
             chain = (
                 f"scale={tile_width}:{tile_height}:flags=fast_bilinear,"
-                f"select='eq(n\\,0)+gt(scene\\,{THRESHOLD})+gte(t-prev_selected_t\\,{step:.3f})',"
+                f"select='eq(n\\,0)+gt(scene\\,{THRESHOLD})*gte(t-prev_selected_t\\,{gap:.3f})"
+                f"+gte(t-prev_selected_t\\,{step:.3f})',"
                 "metadata=print:key=lavfi.scene_score,showinfo"
             )
             async with _gate:

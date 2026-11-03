@@ -28,8 +28,11 @@ export interface SpeechStatus {
   engines: SpeechPart[]
   models: SpeechPart[]
   model: string | null
+  /** Что выбрано в настройках, даже если ещё не скачано. */
+  chosen: string
+  /** Чем распознаёт: ``cuda``, ``cpu`` или ничем. */
+  engine: string | null
   languages: { value: string; label: string }[]
-  language: string
   folder: string
 }
 
@@ -190,7 +193,7 @@ export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
     toast('Под надписью нет звука — расставлять время не по чему', 'error', 'speech')
     return
   }
-  const answer = await working(() => api.speechTiming(asks, status?.language ?? ''))
+  const answer = await working(() => api.speechTiming(asks, useCompose.getState().speechLanguage))
   if (!answer) return
   const now = useCompose.getState()
   now.mark()
@@ -221,7 +224,7 @@ export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
  * дорожке сверху. Вид — у скопированной надписи, если её копировали, иначе
  * обычный, внизу кадра: дальше его переносят «Вставить вид надписи».
  */
-export async function captionsFromSpeech(options: { translate: boolean; words: boolean }) {
+export async function captionsFromSpeech(options: { translate: boolean; words: boolean; timed?: boolean }) {
   const toast = useStore.getState().toast
   const pieces = soundPieces()
   if (!pieces.length) {
@@ -229,16 +232,20 @@ export async function captionsFromSpeech(options: { translate: boolean; words: b
     return
   }
   const answer = await working(() =>
-    api.speechLines({ pieces, language: status?.language ?? '', ...options }),
+    api.speechLines({ pieces, language: useCompose.getState().speechLanguage, ...options }),
   )
   if (!answer) return
   if (!answer.lines.length) {
     toast('В звуке монтажа не нашлось речи', 'error', 'speech')
     return
   }
-  useCompose.getState().addCaptions(
+  // У Arial нет японских и китайских знаков — в кадре было бы пусто.
+  // Yu Gothic есть в каждой Windows 10 и 11 и пишет и их, и латиницу.
+  const cjk = answer.lines.some((line) => /[぀-ヿ㐀-鿿]/.test(line.text))
+  const ids = useCompose.getState().addCaptions(
     answer.lines.map((line) => ({
       ...TEXT_DEFAULTS,
+      ...(cjk ? { font: 'Yu Gothic' } : {}),
       text: line.text,
       name: line.text,
       start: line.start,
@@ -246,6 +253,9 @@ export async function captionsFromSpeech(options: { translate: boolean; words: b
       y: 0.82,
     })),
   )
+  // Подсветка слов по речи — сразу: расшифровка уже есть, это мгновенно.
+  // Переводу она не нужна: английских слов в речи нет.
+  if (options.timed && !options.translate && !options.words) await timeBySpeech(ids)
   toast(`Субтитров на таймлайне: ${answer.lines.length}`, 'ok', 'speech')
 }
 
@@ -263,15 +273,18 @@ export async function srtFromSpeech(options: {
     return
   }
   const answer = await working(() =>
-    api.speechSrt({ pieces, language: status?.language ?? '', ...options }),
+    api.speechSrt({ pieces, language: useCompose.getState().speechLanguage, ...options }),
   )
-  if (answer) toast(`Субтитры сохранены: ${answer.path}`, 'ok', 'speech')
+  if (!answer) return
+  toast(`Субтитры сохранены: ${answer.path}`, 'ok', 'speech')
+  // Файл показываем сразу в проводнике: иначе непонятно, куда он лёг.
+  void api.reveal(answer.path).catch(() => undefined)
 }
 
 /** Где в монтаже звучат слова ``query``. */
 export async function searchSpeech(query: string) {
   const pieces = soundPieces()
   if (!pieces.length || !query.trim()) return []
-  const answer = await working(() => api.speechSearch({ pieces, query, language: status?.language ?? '' }))
+  const answer = await working(() => api.speechSearch({ pieces, query, language: useCompose.getState().speechLanguage }))
   return answer?.hits ?? []
 }
