@@ -7,6 +7,7 @@ import {
   AlignRight,
   Bold,
   ChevronDown,
+  Clock,
   Italic,
   Search,
   Square,
@@ -17,7 +18,7 @@ import {
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
-import { HIGHLIGHT_DEFAULTS, trimmed, type TextHighlight } from '../lib/highlights'
+import { HIGHLIGHT_DEFAULTS, trimmed, wordByWord, type TextHighlight } from '../lib/highlights'
 import { useFace } from './ComposeTextOverlay'
 import { ColorButton } from './ColorPicker'
 import {
@@ -599,14 +600,53 @@ function TextBox({
  * Выделенные слова: своим цветом букв или подложкой (`lib/highlights.ts`).
  *
  * Слово выделяют мышью в поле текста и нажимают «Выделить». Каждое
- * выделение — строкой: само слово, цвет букв, подложка, крестик. Отступ и
- * скругление подложки растут вместе с буквами, поэтому настраивать их у
- * каждого слова не нужно.
+ * выделение — строкой: само слово, цвет букв, подложка, время, крестик.
+ * Отступ и скругление подложки растут вместе с буквами, поэтому настраивать
+ * их у каждого слова не нужно. Часики — выделение видно не всю надпись, а
+ * с секунды по секунду: так слово за словом идёт одной надписью; «Слово за
+ * словом» раскладывает так все слова сразу, по числу букв.
  */
+/** Секунды внутри надписи: число с двумя знаками, двойное нажатие — по игле. */
+function TimeBox({
+  value,
+  title,
+  onChange,
+  onPlayhead,
+}: {
+  value: number
+  title: string
+  onChange: (value: number) => void
+  onPlayhead: () => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const done = () => {
+    if (draft === null) return
+    const number = Number(draft.replace(',', '.'))
+    if (Number.isFinite(number) && number >= 0) onChange(Math.round(number * 100) / 100)
+    setDraft(null)
+  }
+  return (
+    <input
+      value={draft ?? value.toFixed(2)}
+      title={title}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={done}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
+      }}
+      onDoubleClick={onPlayhead}
+      className="field h-6 w-14 px-1.5 text-center font-mono text-[11px]"
+    />
+  )
+}
+
 function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, number] | null }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
+  const playhead = useCompose((state) => state.playhead)
   const text = clip.text ?? ''
+  // Где игла внутри надписи — для «от иглы» и «до иглы».
+  const local = Math.round(Math.min(clip.duration, Math.max(0, playhead - clip.start)) * 100) / 100
   const list = clip.highlights ?? []
   const range = picked ? trimmed(text, picked[0], picked[1]) : null
   const ready = Boolean(range && range[1] > range[0])
@@ -622,7 +662,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 text-[12px] text-ink-dim">Выделение слов</span>
+        <span className="min-w-0 flex-1 text-[12px] text-ink-dim">Выделение</span>
         <button
           type="button"
           disabled={!ready}
@@ -637,9 +677,24 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
         >
           Выделить
         </button>
+        <button
+          type="button"
+          disabled={!text.trim()}
+          title="Подсветить слова по очереди на всю длину надписи — время делится по числу букв. Вид — как у первого выделения"
+          onClick={() => {
+            const first = list[0]
+            const style = first ? { ...first, shownFrom: null, shownTo: null } : HIGHLIGHT_DEFAULTS
+            const { start: _start, end: _end, ...look } = { start: 0, end: 0, ...style }
+            save(wordByWord(text, clip.duration, look))
+          }}
+          className="h-7 rounded-lg border border-line-soft px-2.5 text-[12px] text-ink-dim hover:text-ink disabled:opacity-40"
+        >
+          Слово за словом
+        </button>
       </div>
       {list.map((item, index) => (
-        <div key={`${item.start}-${item.end}-${index}`} className="flex items-center gap-1.5">
+        <div key={`${item.start}-${item.end}-${index}`} className="space-y-1">
+        <div className="flex items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={text.slice(item.start, item.end)}>
             {text.slice(item.start, item.end) || '—'}
           </span>
@@ -663,9 +718,43 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
               onChange={(value) => change(index, { boxColor: value })}
             />
           )}
+          <IconToggle
+            active={item.shownFrom != null || item.shownTo != null}
+            title="Выделение видно не всё время, а с секунды по секунду"
+            onClick={() =>
+              change(
+                index,
+                item.shownFrom != null || item.shownTo != null
+                  ? { shownFrom: null, shownTo: null }
+                  : { shownFrom: local, shownTo: Math.min(clip.duration, Math.round((local + 1) * 100) / 100) },
+              )
+            }
+          >
+            <Clock size={14} />
+          </IconToggle>
           <IconToggle active={false} title="Убрать выделение" onClick={() => save(list.filter((_, spot) => spot !== index))}>
             <X size={14} />
           </IconToggle>
+        </div>
+        {(item.shownFrom != null || item.shownTo != null) && (
+          <div className="flex items-center gap-1.5 pl-1 text-[11px] text-ink-dim">
+            <span>с</span>
+            <TimeBox
+              value={item.shownFrom ?? 0}
+              title="С какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
+              onChange={(value) => change(index, { shownFrom: value })}
+              onPlayhead={() => change(index, { shownFrom: local })}
+            />
+            <span>по</span>
+            <TimeBox
+              value={item.shownTo ?? clip.duration}
+              title="До какой секунды надписи видно выделение. Двойное нажатие — поставить по игле"
+              onChange={(value) => change(index, { shownTo: value })}
+              onPlayhead={() => change(index, { shownTo: local })}
+            />
+            <span>с</span>
+          </div>
+        )}
         </div>
       ))}
       {list.length > 0 && moving && (

@@ -1016,6 +1016,54 @@ async def _advances(where: str, pieces: list[str]) -> list[float] | None:
     return widths
 
 
+async def _ink_edges(where: str, pieces: list[str]) -> list[tuple[float, float]] | None:
+    """Где у каждого куска начинаются и кончаются сами буквы — в долях размера
+    букв от начала куска.
+
+    Подложка по ячейкам букв выходит кривой: у «?» справа большой пустой
+    запас, у «С» буква начинается раньше своей ячейки. Поэтому подложка
+    слова встаёт по самим буквам. Куски рисуются строками одного холста, и
+    по каждой полосе ищутся крайние закрашенные точки.
+    """
+    size = _MEASURE_SIZE
+    row = 3 * size
+    width = min(16000, max(len(piece) for piece in pieces) * size * 2 + 2 * size)
+    chain = [f"color=c=black:s={width}x{row * len(pieces)}:d=0.04"]
+    for number, piece in enumerate(pieces):
+        chain.append(
+            f"drawtext=textfile={_escaped(str(text_file(piece)))}:fontfile={_escaped(where)}"
+            f":fontsize={size}:x={size}:y={number * row + size}:fontcolor=white"
+        )
+    chain.append("format=gray")
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", ",".join(chain),
+        "-frames:v", "1", "-f", "rawvideo", "-",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    out, _ = await process.communicate()
+    if process.returncode != 0 or len(out) < width * row * len(pieces):
+        return None
+    # Закрашенным считаем то же, что фильтр `bbox` у подложки надписи (40).
+    lit = bytes(1 if value > 40 else 0 for value in range(256))
+    edges: list[tuple[float, float]] = []
+    for number in range(len(pieces)):
+        left, right = width, -1
+        for line in range(number * row, (number + 1) * row):
+            scan = out[line * width : (line + 1) * width].translate(lit)
+            first = scan.find(1)
+            if first >= 0:
+                left = min(left, first)
+                right = max(right, scan.rfind(1))
+        if right < 0:
+            edges.append((0.0, 0.0))
+        else:
+            edges.append(((left - size) / size, (right + 1 - size) / size))
+    return edges
+
+
 async def _glyph_band(where: str, text: str) -> float | None:
     """Высота букв одной строки в долях размера букв — так, как её видит
     `drawtext` (от верха самой высокой буквы до низа самой низкой)."""
@@ -1098,9 +1146,17 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
     order = sorted(wanted)
     widths = await _advances(where, [lines[number][:spot] for number, spot in order])
     band = await _glyph_band(where, text)
-    if widths is None or band is None:
+    words = sorted({
+        lines[number][a:b]
+        for item, found in zip(clip.highlights, pieces_of)
+        if item.box
+        for number, a, b in found
+    })
+    edges = await _ink_edges(where, words) if words else []
+    if widths is None or band is None or edges is None:
         return []
     advance = dict(zip(order, widths))
+    ink = dict(zip(words, edges))
     step = fonts.line_height(where)
     count = len(lines)
     far = 1000.0
@@ -1132,10 +1188,13 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
                     y1=far if number == count - 1 else middle + step / 2,
                 ))
             if item.box:
+                # По бокам — по самим буквам слова, а не по их ячейкам.
                 pad = item.box_pad
+                ink_left, ink_right = ink[line[a:b]]
                 marks.append(HighlightMark(
                     kind="box", index=index,
-                    x0=left + advance[(number, a)] - pad, x1=left + advance[(number, b)] + pad,
+                    x0=left + advance[(number, a)] + ink_left - pad,
+                    x1=left + advance[(number, a)] + ink_right + pad,
                     y0=middle - band / 2 - pad, y1=middle + band / 2 + pad,
                 ))
     _highlight_cache[key] = marks
@@ -1216,6 +1275,81 @@ def _highlight_boxes(look: tuple, rects: list[tuple[int, int, int, int]]) -> str
         f"lut=c3='clip((val-32767.5)*{steep:.3f}+32767.5,0,65535)*{alpha:.4f}',"
         "format=gbrap"
     )
+
+
+def timed_highlights(clip: ComposeClip) -> bool:
+    """У надписи есть выделения, которые видны не всё время."""
+    return any(item.shown_from is not None or item.shown_to is not None for item in clip.highlights)
+
+
+def _shown(item, first: int, last: int, fps: float) -> bool:
+    """Видно ли выделение с кадра ``first`` по кадр ``last`` надписи.
+
+    Сравниваем кадрами, округлёнными так же, как границы отрезков: в секундах
+    слово, у которого конец округлился вверх, выпадало из своего отрезка
+    целиком и оставалось без подложки.
+    """
+    return (item.shown_from is None or round(item.shown_from * fps) <= first) and (
+        item.shown_to is None or round(item.shown_to * fps) >= last
+    )
+
+
+async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: float) -> Path:
+    """Надпись с выделениями по времени — коротким прозрачным роликом.
+
+    Каждое состояние (какие слова сейчас выделены) рисуется картинкой тем же
+    способом, что и неподвижная надпись (`_render_text`), а картинки
+    склеиваются по кадрам монтажа в ролик без сжатия с прозрачностью. Сборка
+    читает его как обычный ролик с нужного места — так же быстро, как
+    картинку, и слово переключается ровно на своём кадре.
+    """
+    total = max(1, round(clip.duration * fps))
+    cuts = {0, total}
+    for item in clip.highlights:
+        for moment in (item.shown_from, item.shown_to):
+            if moment is not None and 0 < round(moment * fps) < total:
+                cuts.add(round(moment * fps))
+    edges = sorted(cuts)
+    states: list[tuple[Path, int]] = []
+    for first, last in zip(edges, edges[1:]):
+        state = clip.model_copy(deep=True)
+        state.highlights = [
+            item for item in clip.highlights if _shown(item, first, last, fps)
+        ]
+        state.highlight_marks = await _highlight_marks(state)
+        states.append((await _render_text(state, width, height), last - first))
+
+    stamp = json.dumps(["v1", rate(fps), [(str(path), count) for path, count in states]])
+    folder = paths.data_dir() / "texts"
+    target = folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.mkv"
+    if target.exists():
+        with contextlib.suppress(OSError):
+            os.utime(target)
+        return target
+    args: list[str] = []
+    chain: list[str] = []
+    for number, (path, count) in enumerate(states):
+        args += ["-loop", "1", "-framerate", rate(fps), "-i", str(path)]
+        chain.append(f"[{number}:v]trim=end_frame={count},setpts=PTS-STARTPTS[s{number}]")
+    chain.append(
+        "".join(f"[s{number}]" for number in range(len(states)))
+        + f"concat=n={len(states)}:v=1:a=0,format=bgra[o]"
+    )
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", *args,
+        "-filter_complex", ";".join(chain), "-map", "[o]",
+        "-frames:v", str(total), "-c:v", "ffv1", str(target),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    _, err = await process.communicate()
+    if process.returncode != 0 or not target.exists():
+        target.unlink(missing_ok=True)
+        detail = err.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
+    return target
 
 
 def _image_size(path: str) -> tuple[int, int]:
@@ -1321,8 +1455,12 @@ async def prepare_fills(
             if clip.kind == "text" and text_still(clip):
                 # Выделение слов — только у неподвижной надписи: она рисуется
                 # картинкой один раз, и полосы выделения стоят на месте.
-                clip.highlight_marks = await _highlight_marks(clip)
-                clip.text_image = str(await _render_text(clip, frame_w, frame_h))
+                if timed_highlights(clip):
+                    clip.highlight_marks = []
+                    clip.text_image = str(await _render_text_states(clip, frame_w, frame_h, project.fps))
+                else:
+                    clip.highlight_marks = await _highlight_marks(clip)
+                    clip.text_image = str(await _render_text(clip, frame_w, frame_h))
             elif clip.kind == "text":
                 clip.highlight_marks = []
             # Маски — тоже картинки, рисуются здесь же и по той же причине.
@@ -1637,7 +1775,11 @@ def build_segment(
         if audio_only and not sound:
             continue
 
-        if clip.kind == "text" and clip.text_image:
+        if clip.kind == "text" and clip.text_image.endswith(".mkv"):
+            # Надпись с выделениями по времени — ролик (`_render_text_states`),
+            # читаем с того места надписи, с которого начинается кусок.
+            inputs += ["-ss", f"{seek:.4f}", "-t", _frames_span(take, fps), "-i", clip.text_image]
+        elif clip.kind == "text" and clip.text_image:
             # Неподвижную надпись нарисовали заранее — повторяем картинку.
             # С частотой кадров монтажа: по умолчанию картинка повторяется
             # 25 раз в секунду, и в монтаже на 30 её последний кадр

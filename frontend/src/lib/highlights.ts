@@ -21,6 +21,48 @@ export interface TextHighlight {
   boxPad: number
   /** Скругление подложки, в долях размера букв. */
   boxRadius: number
+  /** Когда выделение видно: секунды от начала надписи; нет — с начала (до конца). */
+  shownFrom?: number | null
+  shownTo?: number | null
+}
+
+/** Выделения, видные в момент ``moment`` (секунды от начала надписи). */
+export function shownAt(list: TextHighlight[], moment: number): TextHighlight[] {
+  return list.filter(
+    (item) =>
+      (item.shownFrom == null || moment >= item.shownFrom - 1e-6) &&
+      (item.shownTo == null || moment < item.shownTo - 1e-6),
+  )
+}
+
+/**
+ * Слово за словом: каждое слово надписи — своим выделением, по очереди на
+ * всю длину надписи. Время делится по числу букв: длинное слово произносят
+ * дольше короткого. Вид берётся у ``style``.
+ */
+export function wordByWord(
+  text: string,
+  duration: number,
+  style: Omit<TextHighlight, 'start' | 'end'>,
+): TextHighlight[] {
+  // Тире и прочие знаки отдельно от слов — не слово: их не подсвечиваем.
+  const words = [...text.matchAll(/\S+/g)]
+    .filter((found) => /[\p{L}\p{N}]/u.test(found[0]))
+    .map((found) => ({ start: found.index ?? 0, end: (found.index ?? 0) + found[0].length }))
+  const letters = words.reduce((sum, word) => sum + (word.end - word.start), 0)
+  if (!letters) return []
+  let passed = 0
+  return words.map((word, number) => {
+    const from = (passed / letters) * duration
+    passed += word.end - word.start
+    const to = number === words.length - 1 ? null : (passed / letters) * duration
+    return {
+      ...style,
+      ...word,
+      shownFrom: Math.round(from * 100) / 100,
+      shownTo: to === null ? null : Math.round(to * 100) / 100,
+    }
+  })
 }
 
 export const HIGHLIGHT_DEFAULTS: Omit<TextHighlight, 'start' | 'end'> = {
@@ -127,9 +169,13 @@ export function highlightRects(
         cuts.push({ index, left: x0, top: y0, width: x1 - x0, height: y1 - y0 })
       }
       if (item.box) {
+        // По бокам — по самим буквам слова, а не по их ячейкам: у «?» справа
+        // большой пустой запас, и подложка выходила кривой.
         const pad = item.boxPad * geometry.size
-        const x0 = left + advance(line, a) - pad
-        const x1 = left + advance(line, b) + pad
+        const start = left + advance(line, a)
+        const word = ruler.measureText(line.slice(a, b))
+        const x0 = start - word.actualBoundingBoxLeft - pad
+        const x1 = start + word.actualBoundingBoxRight + pad
         const half = geometry.band / 2 + pad
         boxes.push({ index, left: x0, top: middle - half, width: x1 - x0, height: 2 * half })
       }

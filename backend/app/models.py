@@ -464,6 +464,10 @@ class TextHighlight(ComposeModel):
     box_alpha: float = Field(default=1.0, ge=0.0, le=1.0)
     box_pad: float = Field(default=0.12, ge=0.0, le=2.0)
     box_radius: float = Field(default=0.15, ge=0.0, le=2.0)
+    #: Когда выделение видно: секунды от начала надписи. ``None`` — с начала
+    #: (до конца). Так слово за словом подсвечивается одной надписью.
+    shown_from: float | None = Field(default=None, ge=0.0)
+    shown_to: float | None = Field(default=None, ge=0.0)
 
 
 class HighlightMark(ComposeModel):

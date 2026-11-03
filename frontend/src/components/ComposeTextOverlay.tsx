@@ -4,7 +4,7 @@ import { fitGlyphsInPlace } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { moveAxis } from '../lib/moveAxis'
-import { highlightRects, type HighlightRect, type TextHighlight } from '../lib/highlights'
+import { highlightRects, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
 
 /**
  * Надпись прямо на экране просмотра: её печатают и двигают на месте.
@@ -249,7 +249,9 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // текста, шрифта и размера, а шрифт приходит не сразу.
   const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
   const lift = ink.shift
-  const highlights = v.highlights ?? []
+  // Видны только выделения, которые видны под иглой: слово за словом.
+  const playhead = useCompose((state) => state.playhead)
+  const highlights = shownAt(v.highlights ?? [], playhead - clip.start)
   const [marks, setMarks] = useState<{ cuts: HighlightRect[]; boxes: HighlightRect[] }>({
     cuts: [],
     boxes: [],
