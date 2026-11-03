@@ -87,6 +87,7 @@ export function SettingsDialog({
   tab?: SettingsTab | null
 }) {
   const [tab, setTab] = useState<SettingsTab>(savedTab)
+  const panel = (name: SettingsTab) => (tab === name ? '' : 'invisible pointer-events-none')
   useEffect(() => {
     if (open && asked) setTab(asked)
   }, [open, asked])
@@ -225,7 +226,7 @@ export function SettingsDialog({
 
   return (
     <>
-      <Modal open={open} onClose={onClose} title="Настройки" wide steady>
+      <Modal open={open} onClose={onClose} title="Настройки" wide>
         {/* Вкладки: в одном списке было намешано всё подряд, и найти нужное
             было трудно. Открытая вкладка запоминается. */}
         <Segmented
@@ -241,8 +242,12 @@ export function SettingsDialog({
           options={SETTINGS_TABS}
           className="mb-5"
         />
-        {tab === 'main' && (
-          <div className="grid gap-7 md:grid-cols-2">
+        {/* Все вкладки лежат в одной клетке сетки, видна одна: окно берёт
+            высоту самой большой и не прыгает при переключении, а пустоты
+            под короткой вкладкой не больше, чем нужно. Добавится настроек —
+            окно вырастет само, до предела в 86% экрана. */}
+        <div className="grid">
+          <div className={`grid gap-7 md:grid-cols-2 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
             <Section title="Название создаваемой подпапки">
               <input
@@ -288,9 +293,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-        )}
-        {tab === 'download' && (
-          <div className="grid gap-7 md:grid-cols-2">
+          <div className={`grid gap-7 md:grid-cols-2 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
             <div className="space-y-7">
             <Section title="Инструменты">
               <div className="space-y-1.5">
@@ -340,9 +343,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-        )}
-        {tab === 'speed' && (
-          <div className="grid gap-7 md:grid-cols-2">
+          <div className={`grid gap-7 md:grid-cols-2 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
             <div className="space-y-7">
             <Section title="Обработка">
               <NumberField
@@ -457,15 +458,13 @@ export function SettingsDialog({
 
             </div>
           </div>
-        )}
-        {tab === 'neural' && (
-          <div className="max-w-xl space-y-7">
+          <div className={`max-w-xl space-y-7 ${panel('neural')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'neural'}>
             <Section title="Распознавание речи · Whisper">
               <SpeechPicker onPatch={patch} />
             </Section>
 
           </div>
-        )}
+        </div>
       </Modal>
 
     </>
@@ -771,9 +770,20 @@ function CookiesField() {
  * мгновение включает микрофон и узнаёт их. Сама по себе настройка микрофон
  * не трогает: иначе он загорался бы при каждом открытии настроек.
  */
+/**
+ * Список микрофонов, узнанный в прошлый раз. Windows отдаёт его не сразу, и
+ * строка сначала показывала кнопку «Показать микрофоны», а через миг —
+ * список: при каждом открытии настроек она дёргалась.
+ */
+let knownMics: { value: string; label: string }[] | null = null
+
 function MicPicker() {
   const [device, setDevice] = useState(() => loadPrefs().micDevice ?? '')
-  const [list, setList] = useState<{ value: string; label: string }[] | null>(null)
+  const [list, setShownList] = useState<{ value: string; label: string }[] | null>(knownMics)
+  const setList = (value: { value: string; label: string }[]) => {
+    knownMics = value
+    setShownList(value)
+  }
   const [error, setError] = useState<string | null>(null)
 
   const read = async () => {

@@ -706,6 +706,8 @@ interface Saved {
   recordFolder: string
   /** Язык речи этого монтажа для распознавания: код Whisper или ``auto``. */
   speechLanguage: string
+  /** Дорожка, которую слушает Whisper; пусто — первая звуковая со звуком. */
+  speechTrack: string
 }
 
 interface State extends Saved {
@@ -788,6 +790,7 @@ interface State extends Saved {
   setLoudnorm: (value: boolean) => void
   setRecordFolder: (folder: string) => void
   setSpeechLanguage: (language: string) => void
+  setSpeechTrack: (id: string) => void
   markIn: () => void
   markOut: () => void
   clearMarks: () => void
@@ -936,6 +939,7 @@ function emptyProject(): Saved {
     loudnorm: false,
     recordFolder: '',
     speechLanguage: 'auto',
+    speechTrack: '',
   }
 }
 
@@ -1031,11 +1035,11 @@ function loadSaved(): Saved {
 function toSaved(state: State): Saved {
   const {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage,
+    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
   } = state
   return {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage,
+    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
   }
 }
 
@@ -1494,6 +1498,11 @@ export const useCompose = create<State>((set, get) => ({
 
   setSpeechLanguage(language) {
     set({ speechLanguage: language })
+    save(get())
+  },
+
+  setSpeechTrack(id) {
+    set({ speechTrack: id })
     save(get())
   },
 

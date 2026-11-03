@@ -5,6 +5,8 @@ import {
   captionsFromSpeech,
   openSettings,
   searchSpeech,
+  soundTracks,
+  speechTrackId,
   srtFromSpeech,
   useSpeech,
 } from '../lib/speech'
@@ -49,6 +51,19 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
   const languageCode = useCompose((state) => state.speechLanguage)
   const setLanguage = useCompose((state) => state.setSpeechLanguage)
+  // Дорожки перечитываем при каждой правке монтажа: могли добавить звук.
+  useCompose((state) => state.tracks)
+  useCompose((state) => state.speechTrack)
+  const setTrack = useCompose((state) => state.setSpeechTrack)
+  const tracks = soundTracks()
+  const listened = speechTrackId()
+  // Подпись — как у дорожки на таймлайне: её номер и имя.
+  const trackOptions = tracks.map(({ track, number }) => ({
+    value: track.id,
+    label: `${number} · ${track.name || (track.kind === 'audio' ? 'Звук' : 'Видео')}`,
+  }))
+  const listenedLabel =
+    trackOptions.find((item) => item.value === listened)?.label ?? 'В монтаже нет звука'
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<{ time: number; text: string }[] | null>(null)
 
@@ -87,6 +102,20 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
             >
               <span className="truncate">{language?.label ?? languageCode}</span>
+              <ChevronDown size={13} className="shrink-0 text-ink-faint" />
+            </Dropdown>
+          </div>
+          {/* Какую дорожку слушать: в сложном монтаже звук разный — озвучка,
+              музыка, звуки, вставки на другом языке. */}
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 text-[12px] text-ink-dim">Слушать</span>
+            <Dropdown
+              value={listened ?? ''}
+              options={trackOptions}
+              onChange={setTrack}
+              className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+            >
+              <span className="truncate">{listenedLabel}</span>
               <ChevronDown size={13} className="shrink-0 text-ink-faint" />
             </Dropdown>
           </div>
@@ -185,10 +214,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               )}
             </div>
           )}
-          <p className="text-[11px] leading-snug text-ink-faint">
-            {marked ? 'Между флажками' : 'По всему монтажу'}. Первый раз ролик распознаётся целиком —
-            это видно в очереди; дальше всё мгновенно.
-          </p>
         </div>
       )}
     </Section>

@@ -80,6 +80,9 @@ export function JobQueue() {
   const overall = total
     ? (behind + active.reduce((sum, job) => sum + job.progress, 0)) / total
     : 0
+  // Когда началась нынешняя пачка — по ней и оставшееся время всей очереди.
+  const waveBegan = useRef(Date.now())
+  if (!working) waveBegan.current = Date.now()
 
   // Счётчик готовых мигает на каждом новом файле. Раньше о том же говорила
   // всплывающая плашка, но она закрывала собой кнопки этой же строки, а при
@@ -167,6 +170,7 @@ export function JobQueue() {
               </div>
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
                 {Math.round(overall * 100)}%
+                {timeLeft((Date.now() - waveBegan.current) / 1000, overall)}
               </span>
             </>
           )}
@@ -367,6 +371,9 @@ const JobRow = memo(function JobRow({
                 // объяснения, а весь вывод лежит в списке ошибок и в журнале.
                 (job.hint ?? job.error ?? '').split('\n')[0]
               : job.message}
+            {job.status === 'running' && job.startedAt
+              ? timeLeft(Date.now() / 1000 - job.startedAt, job.progress)
+              : ''}
             {job.meta?.preset ? ` · ${job.meta.preset}` : ''}
           </p>
         </div>
@@ -416,7 +423,6 @@ const JobRow = memo(function JobRow({
           </span>
         )}
 
-        {running && job.status === 'running' && <TimeLeft job={job} />}
         {running && (
           <span className="w-24 shrink-0">
             <span className="block h-1 overflow-hidden rounded-full bg-surface-3">
@@ -470,21 +476,19 @@ const JobRow = memo(function JobRow({
 })
 
 /**
- * Сколько ещё ждать: по тому, как быстро шла задача до сих пор. Первые
- * секунды и первые проценты молчим — оценка по ним скачет.
+ * Сколько ещё ждать — « · ещё ≈ 2 мин»: по тому, как быстро шло до сих пор.
+ * Первые секунды и первые проценты молчим — оценка по ним скачет.
  */
-function TimeLeft({ job }: { job: Job }) {
-  if (!job.startedAt || job.progress < 0.03 || job.progress >= 0.995) return null
-  const spent = Date.now() / 1000 - job.startedAt
-  if (spent < 5) return null
-  const left = (spent * (1 - job.progress)) / job.progress
+function timeLeft(spent: number, progress: number): string {
+  if (progress < 0.03 || progress >= 0.995 || spent < 5) return ''
+  const left = (spent * (1 - progress)) / progress
   const text =
-    left < 60 ? `${Math.max(1, Math.round(left / 5) * 5)} с` : left < 3600 ? `${Math.round(left / 60)} мин` : `${(left / 3600).toFixed(1)} ч`
-  return (
-    <span className="shrink-0 text-[11px] tabular-nums text-ink-faint" title="Примерно, по скорости до сих пор">
-      ≈ {text}
-    </span>
-  )
+    left < 60
+      ? `${Math.max(5, Math.round(left / 5) * 5)} с`
+      : left < 3600
+        ? `${Math.round(left / 60)} мин`
+        : `${(left / 3600).toFixed(1)} ч`
+  return ` · ещё ≈ ${text}`
 }
 
 /**

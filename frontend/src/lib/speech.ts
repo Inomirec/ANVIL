@@ -92,6 +92,32 @@ export function openSettings() {
   window.dispatchEvent(new CustomEvent('anvil:settings'))
 }
 
+/** Есть ли у клипа звук, который можно распознать. */
+function audible(clip: ComposeClip): boolean {
+  return clip.hasAudio && !clip.muted && (clip.kind === 'video' || clip.kind === 'audio')
+}
+
+/** Дорожки, где есть звук: их предлагают Whisper на выбор. */
+export function soundTracks() {
+  const { tracks } = useCompose.getState()
+  return tracks
+    .map((track, index) => ({ track, number: index + 1 }))
+    .filter(({ track }) => !track.muted && track.clips.some(audible))
+}
+
+/**
+ * Какую дорожку слушает Whisper. В сложном монтаже звук разный — озвучка,
+ * музыка, звуки, вставки на другом языке, — и распознавать всё вместе
+ * значило бы смешать в субтитрах песни с речью. Не выбрано — первая
+ * звуковая дорожка со звуком (ролик кладёт свой звук именно туда).
+ */
+export function speechTrackId(): string | null {
+  const chosen = useCompose.getState().speechTrack
+  const tracks = soundTracks()
+  if (tracks.some(({ track }) => track.id === chosen)) return chosen
+  return (tracks.find(({ track }) => track.kind === 'audio') ?? tracks[0])?.track.id ?? null
+}
+
 /**
  * Какой звук звучит под надписью: клип со звуком, который дольше всех
  * пересекается с ней (заглушённые клипы и дорожки не в счёт). Отрезок —
@@ -99,11 +125,12 @@ export function openSettings() {
  */
 function soundUnder(caption: ComposeClip) {
   const { tracks } = useCompose.getState()
+  const listened = speechTrackId()
   let best: { clip: ComposeClip; overlap: number } | null = null
   for (const track of tracks) {
-    if (track.muted) continue
+    if (track.muted || track.id !== listened) continue
     for (const clip of track.clips) {
-      if (!clip.hasAudio || clip.muted || (clip.kind !== 'video' && clip.kind !== 'audio')) continue
+      if (!audible(clip)) continue
       const overlap =
         Math.min(clip.start + clip.duration, caption.start + caption.duration) - Math.max(clip.start, caption.start)
       if (overlap > 0.05 && (!best || overlap > best.overlap)) best = { clip, overlap }
@@ -121,20 +148,21 @@ function soundUnder(caption: ComposeClip) {
 }
 
 /**
- * Весь звук монтажа между флажками (без флажков — весь): куски файлов и
- * где они звучат. Ролик со звуком лежит и на дорожке картинки, и на дорожке
- * звука одной группой — один и тот же кусок берём один раз.
+ * Звук выбранной дорожки (`speechTrackId`) между флажками (без флажков —
+ * весь): куски файлов и где они звучат. Один и тот же кусок файла берём
+ * один раз.
  */
 export function soundPieces() {
   const { tracks, renderIn, renderOut } = useCompose.getState()
   const from = renderIn ?? 0
   const to = renderOut ?? Infinity
+  const listened = speechTrackId()
   const seen = new Set<string>()
   const pieces = []
   for (const track of tracks) {
-    if (track.muted) continue
+    if (track.muted || track.id !== listened) continue
     for (const clip of track.clips) {
-      if (!clip.hasAudio || clip.muted || (clip.kind !== 'video' && clip.kind !== 'audio')) continue
+      if (!audible(clip)) continue
       const start = Math.max(clip.start, from)
       const end = Math.min(clip.start + clip.duration, to)
       if (end - start < 0.05) continue

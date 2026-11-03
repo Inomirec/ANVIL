@@ -110,7 +110,7 @@ export default function App() {
       setTab('library')
       void openExternal(paths[0])
       if (paths.length > 1) {
-        toast(`Открыт первый файл из ${paths.length} — остальные ищите в медиатеке`, 'info')
+        toast(`Открыт первый файл из ${paths.length} — остальные ищите во вкладке «Обработка»`, 'info')
       }
     }
     // Пока окно не сказало «беру», Windows рисует перечёркнутый курсор и
@@ -197,7 +197,7 @@ export default function App() {
             active={tab === 'library'}
             onClick={() => setTab('library')}
             icon={<FolderTree size={14} />}
-            label="Медиатека"
+            label="Обработка"
           />
           <TabButton
             active={tab === 'download'}

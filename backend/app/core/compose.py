@@ -1391,6 +1391,10 @@ def _shown(item, first: int, last: int, fps: float) -> bool:
     )
 
 
+#: Сколько надписей рисовать разом: каждая — свой ffmpeg на одно ядро.
+_text_gate = asyncio.Semaphore(max(2, (os.cpu_count() or 4) // 2))
+
+
 async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: float) -> Path:
     """Надпись с выделениями по времени — коротким прозрачным роликом.
 
@@ -1407,14 +1411,26 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
             if moment is not None and 0 < round(moment * fps) < total:
                 cuts.add(round(moment * fps))
     edges = sorted(cuts)
-    states: list[tuple[Path, int]] = []
-    for first, last in zip(edges, edges[1:]):
+    # Где лежат слова, меряем один раз на всю надпись: место слова не
+    # зависит от того, какие ещё слова подсвечены. Прежде мерили заново для
+    # каждого состояния — три запуска ffmpeg на каждое слово, и кусок
+    # просмотра с тремя субтитрами готовился 13 секунд.
+    marks = await _highlight_marks(clip)
+
+    async def state_image(first: int, last: int) -> Path:
         state = clip.model_copy(deep=True)
-        state.highlights = [
-            item for item in clip.highlights if _shown(item, first, last, fps)
-        ]
-        state.highlight_marks = await _highlight_marks(state)
-        states.append((await _render_text(state, width, height), last - first))
+        shown = {
+            index for index, item in enumerate(clip.highlights) if _shown(item, first, last, fps)
+        }
+        state.highlight_marks = [mark for mark in marks if mark.index in shown]
+        async with _text_gate:
+            return await _render_text(state, width, height)
+
+    # Состояния рисуются разом, по числу ядер: каждое — отдельный ffmpeg.
+    images = await asyncio.gather(*(state_image(first, last) for first, last in zip(edges, edges[1:])))
+    states: list[tuple[Path, int]] = [
+        (image, last - first) for image, (first, last) in zip(images, zip(edges, edges[1:]))
+    ]
 
     stamp = json.dumps(["v1", rate(fps), [(str(path), count) for path, count in states]])
     folder = paths.data_dir() / "texts"
@@ -1541,40 +1557,48 @@ async def prepare_fills(
     """
     frame_w = _even(width or project.width)
     frame_h = _even(height or project.height)
-    for track in project.tracks:
-        for clip in track.clips:
-            if span is not None and (clip.end <= at or clip.start >= at + span):
-                continue
-            if is_decorated_fill(clip):
-                clip.fill_image = str(await _render_fill(clip, frame_w, frame_h))
-            if clip.kind == "text" and clip.box:
-                clip.box_shift = await _ink_shift(clip)
-            if clip.kind == "text" and text_still(clip):
-                # Выделение слов — только у неподвижной надписи: она рисуется
-                # картинкой один раз, и полосы выделения стоят на месте.
-                if timed_highlights(clip):
-                    clip.highlight_marks = []
-                    clip.text_image = str(await _render_text_states(clip, frame_w, frame_h, project.fps))
-                else:
-                    clip.highlight_marks = await _highlight_marks(clip)
-                    clip.text_image = str(await _render_text(clip, frame_w, frame_h))
-            elif clip.kind == "text":
-                clip.highlight_marks = []
-            # Маски — тоже картинки, рисуются здесь же и по той же причине.
-            # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
-            # её размеру маска и считается.
-            if clip.kind == "color" and effects.has_mask(clip):
-                if clip.fill_image:
-                    clip.source_width, clip.source_height = _image_size(clip.fill_image)
-                else:
-                    clip.source_width, clip.source_height = (
-                        clip_box(clip, frame_w, frame_h) if is_placed(clip) else (frame_w, frame_h)
-                    )
-            if effects.has_mask(clip) and clip.source_width:
-                if effects.points_animated(clip):
-                    clip.mask_image = str(await _render_mask_sequence(clip, project.fps))
-                else:
-                    clip.mask_image = str(await _render_mask(clip))
+    # Клипы готовятся разом: у куска с несколькими субтитрами они ждали
+    # друг друга по очереди.
+    await asyncio.gather(*(
+        _prepare_clip(project, clip, frame_w, frame_h)
+        for track in project.tracks
+        for clip in track.clips
+        if span is None or not (clip.end <= at or clip.start >= at + span)
+    ))
+
+
+async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int, frame_h: int) -> None:
+    """Картинки одного клипа для `prepare_fills`."""
+    if is_decorated_fill(clip):
+        clip.fill_image = str(await _render_fill(clip, frame_w, frame_h))
+    if clip.kind == "text" and clip.box:
+        clip.box_shift = await _ink_shift(clip)
+    if clip.kind == "text" and text_still(clip):
+        # Выделение слов — только у неподвижной надписи: она рисуется
+        # картинкой один раз, и полосы выделения стоят на месте.
+        if timed_highlights(clip):
+            clip.highlight_marks = []
+            clip.text_image = str(await _render_text_states(clip, frame_w, frame_h, project.fps))
+        else:
+            clip.highlight_marks = await _highlight_marks(clip)
+            clip.text_image = str(await _render_text(clip, frame_w, frame_h))
+    elif clip.kind == "text":
+        clip.highlight_marks = []
+    # Маски — тоже картинки, рисуются здесь же и по той же причине.
+    # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
+    # её размеру маска и считается.
+    if clip.kind == "color" and effects.has_mask(clip):
+        if clip.fill_image:
+            clip.source_width, clip.source_height = _image_size(clip.fill_image)
+        else:
+            clip.source_width, clip.source_height = (
+                clip_box(clip, frame_w, frame_h) if is_placed(clip) else (frame_w, frame_h)
+            )
+    if effects.has_mask(clip) and clip.source_width:
+        if effects.points_animated(clip):
+            clip.mask_image = str(await _render_mask_sequence(clip, project.fps))
+        else:
+            clip.mask_image = str(await _render_mask(clip))
 
 
 def frame_alpha(clip: ComposeClip, moment: float) -> float:

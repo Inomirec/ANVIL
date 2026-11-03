@@ -902,16 +902,10 @@ function ManualSection({
     </button>
   )
 
-  // У заголовка — коротко, иначе он переносится на вторую строку.
-  const audioSummary = sound.value === 'none' ? 'без звука' : `${sound.label}${sound.max > 0 ? ` ${audio.bitrate_kbps}` : ''}`
-
+  // Подписи с кодеками у заголовка нет: с пресетом они видны на самом
+  // пресете, а настраивая вручную, раздел и так держат открытым.
   return (
-    <Section
-      title="Ручные настройки"
-      id="export.manual"
-      defaultFolded
-      summary={`${known?.label ?? codec} · ${audioSummary}`}
-    >
+    <Section title="Ручные настройки" id="export.manual" defaultFolded>
       <span className="label">Видео</span>
       <Segmented
         columns={3}

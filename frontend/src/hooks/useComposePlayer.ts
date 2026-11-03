@@ -563,7 +563,8 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     // Короткий первый кусок тоже пробовали: следующий не успевал собраться
     // за время его показа, и просмотр тут же вставал снова.
     //
-    // Но кончается он на ровной отметке сетки кусков (через 12–24 секунды):
+    // Но кончается он на ближайшей ровной отметке сетки кусков (через 6–18
+    // секунд — совсем короткий кусок не успевал бы смениться следующим):
     // дальше куски идут по сетке и берутся из запаса, с какого бы места ни
     // начать. Прежде сетка шла от иглы, и старт на секунду позже собирал всё
     // заново — на линейке полоски собранного ложились одна поверх другой.
@@ -573,7 +574,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       .getState()
       .ranges.some((range) => Math.abs(range.at - cell) < 0.01 && Math.abs(range.span - CHUNK_SECONDS) < 0.01)
     let edge = cell + CHUNK_SECONDS
-    if (edge - at < CHUNK_SECONDS) edge += CHUNK_SECONDS
+    if (edge - at < CHUNK_SECONDS / 2) edge += CHUNK_SECONDS
     const first = ready ? await fetchChunk(cell, mine, at) : await fetchChunk(at, mine, at, edge - at)
     if (!first || !alive.current || mine !== run.current) {
       if (mine === run.current) setPreparing(false)

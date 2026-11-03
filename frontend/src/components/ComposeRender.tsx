@@ -499,9 +499,6 @@ export function ComposeRenderPanel({
     <Section
       title="Ручные настройки"
       id="compose.codecs"
-      summary={`${
-        value.audioOnly ? 'без видео' : VIDEO_CODECS.find((item) => item.value === value.videoCodec)?.label ?? value.videoCodec
-      } · ${sound.value === 'none' ? 'без звука' : sound.label}`}
     >
       <span className="label">Видео</span>
       {/* «Нет» — собрать один звук: так же, как «Нет» у звука. */}

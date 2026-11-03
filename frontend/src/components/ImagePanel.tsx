@@ -434,7 +434,6 @@ export function ImagePanel({
         <Section
           title="Настроить вручную"
           id="image.manual"
-          summary={`${formatLabel}${lossless ? '' : ` · ${options.quality}`}${sizeLabel ? ` · ${sizeLabel}` : ''}`}
         >
           <Segmented<Format>
             value={options.format as Format}

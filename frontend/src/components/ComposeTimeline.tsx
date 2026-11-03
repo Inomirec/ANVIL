@@ -869,7 +869,9 @@ export function ComposeTimeline({
         setCompact(!useCompose.getState().compact)
       } else if (event.key === ' ') {
         event.preventDefault()
-        if (player.playing) player.stop()
+        // Пока кусок готовится, пробел тоже останавливает: передумали
+        // смотреть — ждать сборки незачем.
+        if (player.playing || player.preparing) player.stop()
         else player.start()
       } else if (key === 'k' || key === 'л') {
         // K — ключ под иглой у настройки с включёнными часиками, Shift+K —
@@ -1116,8 +1118,14 @@ export function ComposeTimeline({
             <SkipBack size={14} />
           </IconButton>
           <IconButton className={TOOL}
-            title={player.playing ? 'Пауза' : 'Смотреть с иглы (пробел)'}
-            onClick={() => (player.playing ? player.stop() : player.start())}
+            title={
+              player.preparing
+                ? 'Готовлю просмотр… Нажмите, чтобы отменить'
+                : player.playing
+                  ? 'Пауза'
+                  : 'Смотреть с иглы (пробел)'
+            }
+            onClick={() => (player.playing || player.preparing ? player.stop() : player.start())}
             active={player.playing}
           >
             {player.preparing ? (
