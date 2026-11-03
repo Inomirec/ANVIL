@@ -131,7 +131,7 @@ async def _run(args: list[str]) -> tuple[int, str]:
         *args,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=binaries.CREATE_NO_WINDOW,
+        creationflags=binaries.BACKGROUND,
         env=binaries.subprocess_env(),
     )
     _, err = await process.communicate()

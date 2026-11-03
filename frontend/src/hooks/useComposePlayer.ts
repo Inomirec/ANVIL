@@ -34,8 +34,11 @@ const AHEAD_SECONDS = 60
 /** С какого качества начинаем. На слабой машине программа понизит сама. */
 const START_HEIGHT = 540
 const MIN_HEIGHT = 288
-/** Дольше этого ждать первый кадр нельзя — берём качество помельче. */
-const SLOW_SECONDS = 2.5
+/**
+ * Какую долю длины куска можно собирать, чтобы просмотр успевал. Дольше —
+ * машина не успевает, и дальше берём кадр помельче.
+ */
+const SLOW_SHARE = 0.8
 
 /**
  * Качество просмотра. «Авто» начинает с середины и понижает само, если
@@ -83,6 +86,11 @@ export const usePreviewReady = create<{
   edits: { edit: number; from: number; to: number }[]
   add: (at: number, span: number, version: number, edit: number) => void
   clear: () => void
+  /**
+   * Забыть, что собрано, не отвергая куски, которые уже собираются: так
+   * меняется качество просмотра «на ходу» — собранное мельче не пропадает.
+   */
+  forget: () => void
   /** Правка между ``from`` и ``to``: собранное там больше не годится, остальное — да. */
   dirty: (spans: [number, number][]) => void
   /** Поправили ли это место после правки номер ``edit``. */
@@ -99,6 +107,9 @@ export const usePreviewReady = create<{
   },
   clear() {
     set({ ranges: [], version: get().version + 1, edits: [] })
+  },
+  forget() {
+    set({ ranges: [] })
   },
   dirty(spans) {
     const edit = get().edit + 1
@@ -345,11 +356,18 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         // Собиралось долго — дальше берём кадр помельче. Человек этого не
         // видит, зато просмотр перестаёт спотыкаться на слабой машине. Если
         // качество выбрано руками, ничего не подбираем: выбор есть выбор.
+        //
+        // Медленно — это когда кусок собирается почти так же долго, как
+        // играет: тогда просмотр неизбежно встанет. Прежде порогом были
+        // 2.5 секунды, и монтаж с надписями «слово за словом» (кусок — 5–8 с)
+        // понижал качество на каждом куске. Хуже того, понижение сбрасывало
+        // всё собранное, включая только что пришедший кусок: его собирали
+        // заново, уже мельче, а просмотр всё это время стоял на чёрном.
         const spent = (performance.now() - started) / 1000
-        if (asked === 'auto' && spent > SLOW_SECONDS && height.current > MIN_HEIGHT) {
+        if (asked === 'auto' && spent > data.span * SLOW_SHARE && height.current > MIN_HEIGHT) {
           height.current = Math.max(MIN_HEIGHT, Math.round(height.current / 1.5))
-          // Следующие куски будут мельче — собранные крупные уже не пригодятся.
-          usePreviewReady.getState().clear()
+          // Следующие куски будут мельче; этот — играет как есть.
+          usePreviewReady.getState().forget()
         } else {
           usePreviewReady.getState().add(data.at, data.span, version, edit)
         }
@@ -535,8 +553,10 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     if (!target || target.readyState >= 2) show()
     else {
       target.addEventListener('loadeddata', show, { once: true })
-      // Не ждать вечно, если событие не придёт.
-      setTimeout(show, 400)
+      // Не ждать вечно, если событие не придёт. Но и не открывать пустое
+      // видео через миг: за 0.4 с кусок не всегда успевал загрузиться, и на
+      // стыке вместо последнего кадра прежнего куска был чёрный экран.
+      setTimeout(show, 3000)
     }
   }, [element, reveal, schedule, preload, fill])
 

@@ -117,7 +117,7 @@ async def _decode(source: Path, rate: int, buckets: int, *, normalize: bool = Tr
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=1024 * 1024,
-        creationflags=binaries.CREATE_NO_WINDOW,
+        creationflags=binaries.BACKGROUND,
         env=binaries.subprocess_env(),
     )
     assert process.stdout is not None

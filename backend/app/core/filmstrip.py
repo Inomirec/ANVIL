@@ -109,7 +109,7 @@ async def build(source: Path, frames: int = DEFAULT_FRAMES, height: int = TILE_H
             *args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
-            creationflags=binaries.CREATE_NO_WINDOW,
+            creationflags=binaries.BACKGROUND,
             env=binaries.subprocess_env(),
         )
         _, err = await process.communicate()

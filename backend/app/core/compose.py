@@ -31,6 +31,7 @@ import math
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 
 from .. import paths
@@ -372,6 +373,13 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
     """
     if clip.kind == "text":
         # Слой уже размером с кадр — подгонять нечего, остаётся написать.
+        if clip.text_image.endswith(".mkv"):
+            # Кадр на состояние: размножаем по частоте монтажа и вырезаем
+            # кусок, начиная с ``skip`` секунды надписи.
+            return (
+                f"fps={rate(fps)},trim=start={skip:.4f},setpts=PTS-STARTPTS,"
+                "format=yuva420p,setsar=1"
+            )
         if clip.text_image:
             return f"format=yuva420p,setsar=1,fps={rate(fps)}"
         if text_layered(clip):
@@ -449,14 +457,34 @@ def text_file(text: str) -> Path:
     else:
         target.write_bytes(clean.encode("utf-8"))
     # Заодно подчищаем надписи, которые больше никому не нужны.
-    edge = time.time() - _TEXT_AGE
-    for stale in folder.glob("*.txt"):
-        if stale == target:
+    _sweep(folder, target, _TEXT_AGE)
+    return target
+
+
+#: Когда последний раз чистили каждую папку: путь — время.
+_swept: dict[Path, float] = {}
+
+
+def _sweep(folder: Path, keep: Path, age: float) -> None:
+    """Убирает из папки файлы старше ``age`` секунд — не чаще раза в час.
+
+    Прежде папку перебирали на каждый записанный файл. В папке текстов
+    надписей у автора было больше трёх тысяч файлов, а на кусок просмотра
+    с субтитрами «слово за словом» их пишется сотни: перебор занимал
+    секунды и всё это время держал сервер — кусок в 12 секунд собирался
+    15, при том что процессор почти не работал.
+    """
+    now = time.time()
+    if now - _swept.get(folder, 0.0) < 3600:
+        return
+    _swept[folder] = now
+    edge = now - age
+    for stale in folder.iterdir():
+        if stale == keep:
             continue
         with contextlib.suppress(OSError):
             if stale.stat().st_mtime < edge:
                 stale.unlink()
-    return target
 
 
 def _shadow_on(clip: ComposeClip) -> bool:
@@ -818,11 +846,7 @@ async def _render_fill(clip: ComposeClip, width: int, height: int) -> Path:
         raise RuntimeError("Не удалось нарисовать заливку: " + (detail[-1] if detail else "?"))
 
     # Старые формы подчищаем: каждое движение ползунка даёт новую картинку.
-    edge = time.time() - _TEXT_AGE
-    for stale in folder.glob("*.png"):
-        with contextlib.suppress(OSError):
-            if stale.stat().st_mtime < edge:
-                stale.unlink()
+    _sweep(folder, target, _TEXT_AGE)
     return target
 
 
@@ -1391,6 +1415,14 @@ def _shown(item, first: int, last: int, fps: float) -> bool:
     )
 
 
+#: Замки на рисуемые файлы надписей — по пути файла.
+_file_locks: dict[Path, asyncio.Lock] = {}
+
+
+def _lock_for(target: Path) -> asyncio.Lock:
+    return _file_locks.setdefault(target, asyncio.Lock())
+
+
 #: Сколько надписей рисовать разом: каждая — свой ffmpeg на одно ядро.
 _text_gate = asyncio.Semaphore(max(2, (os.cpu_count() or 4) // 2))
 
@@ -1417,52 +1449,65 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
     # просмотра с тремя субтитрами готовился 13 секунд.
     marks = await _highlight_marks(clip)
 
-    async def state_image(first: int, last: int) -> Path:
+    pieces: list[ComposeClip] = []
+    for number, (first, last) in enumerate(zip(edges, edges[1:])):
         state = clip.model_copy(deep=True)
+        state.id = f"{clip.id}s{number}"
         shown = {
             index for index, item in enumerate(clip.highlights) if _shown(item, first, last, fps)
         }
         state.highlight_marks = [mark for mark in marks if mark.index in shown]
-        async with _text_gate:
-            return await _render_text(state, width, height)
-
-    # Состояния рисуются разом, по числу ядер: каждое — отдельный ffmpeg.
-    images = await asyncio.gather(*(state_image(first, last) for first, last in zip(edges, edges[1:])))
+        pieces.append(state)
+    images = [_text_target(state, width, height) for state in pieces]
     states: list[tuple[Path, int]] = [
         (image, last - first) for image, (first, last) in zip(images, zip(edges, edges[1:]))
     ]
 
-    stamp = json.dumps(["v1", rate(fps), [(str(path), count) for path, count in states]])
+    stamp = json.dumps(["v2", rate(fps), [(str(path), count) for path, count in states]])
     folder = paths.data_dir() / "texts"
     target = folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.mkv"
     if target.exists():
         with contextlib.suppress(OSError):
             os.utime(target)
         return target
-    args: list[str] = []
-    chain: list[str] = []
-    for number, (path, count) in enumerate(states):
-        args += ["-loop", "1", "-framerate", rate(fps), "-i", str(path)]
-        chain.append(f"[{number}:v]trim=end_frame={count},setpts=PTS-STARTPTS[s{number}]")
-    chain.append(
-        "".join(f"[s{number}]" for number in range(len(states)))
-        + f"concat=n={len(states)}:v=1:a=0,format=bgra[o]"
-    )
-    process = await asyncio.create_subprocess_exec(
-        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", *args,
-        "-filter_complex", ";".join(chain), "-map", "[o]",
-        "-frames:v", str(total), "-c:v", "ffv1", str(target),
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=binaries.CREATE_NO_WINDOW,
-        env=binaries.subprocess_env(),
-    )
-    _, err = await process.communicate()
-    if process.returncode != 0 or not target.exists():
-        target.unlink(missing_ok=True)
-        detail = err.decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
-    return target
+    # Один и тот же файл просили сразу двое (кадр под иглой и кусок
+    # просмотра) — рисует один, второй ждёт и берёт готовое. Прежде
+    # рисовали оба, вдвое дольше, и писали в один файл.
+    async with _lock_for(target):
+        if target.exists():
+            return target
+        await _render_texts(pieces, width, height)
+        # По одному кадру на состояние, каждый — своей длины (ролик с
+        # переменной частотой кадров), и последний ещё раз в самом конце:
+        # до него сборка и тянет последнее состояние. Прежде каждое
+        # состояние размножалось до 60 кадров в секунду, и склейка тратила
+        # на надпись в десяток слов полторы секунды; теперь — сотые доли.
+        listing = target.with_suffix(".txt")
+        lines = ["ffconcat version 1.0"]
+        for path, count in states:
+            lines += [f"file '{path.as_posix()}'", f"duration {count / fps:.6f}"]
+        lines.append(f"file '{states[-1][0].as_posix()}'")
+        listing.write_text("\n".join(lines) + "\n", "utf-8")
+        process = await asyncio.create_subprocess_exec(
+            binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-fps_mode", "vfr", "-c:v", "ffv1", "-pix_fmt", "bgra",
+            str(part := target.with_suffix(".part.mkv")),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        _, err = await process.communicate()
+        listing.unlink(missing_ok=True)
+        if process.returncode != 0 or not part.exists():
+            part.unlink(missing_ok=True)
+            detail = err.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
+        # Под своим именем — только целиком: иначе запрос, проверивший
+        # файл без замка, взял бы недописанный.
+        part.replace(target)
+        return target
 
 
 def _image_size(path: str) -> tuple[int, int]:
@@ -1486,15 +1531,8 @@ def text_still(clip: ComposeClip) -> bool:
 _TEXT_IMAGE_AGE = 7 * 24 * 3600
 
 
-async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
-    """Рисует неподвижную надпись картинкой во весь кадр — один раз.
-
-    Скруглённая подложка и размытая тень — это размытие всего кадра в 16
-    битах, и раньше оно считалось заново на каждом кадре: кусок просмотра с
-    одной такой надписью собирался 4.7 с вместо 1.6. Нарисованная картинка
-    лежит в кэше по виду надписи и размеру кадра и при сборке просто
-    повторяется, как заливка.
-    """
+def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
+    """Где лежит (или ляжет) картинка неподвижной надписи — по её виду и размеру кадра."""
     looks = clip.model_dump(
         exclude={
             "id", "name", "start", "duration", "source_in", "opacity", "fade_in", "fade_out",
@@ -1505,38 +1543,113 @@ async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
     stamp = json.dumps(["v1", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
+    return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
+
+
+#: Сколько картинок надписей рисовать одним запуском ffmpeg.
+_TEXT_BATCH = 16
+
+
+async def _render_texts(clips: list[ComposeClip], width: int, height: int) -> None:
+    """Несколько неподвижных надписей — одним запуском ffmpeg на пачку.
+
+    Состояние подсветки «слово за словом» — отдельная картинка, и у надписи
+    в десяток слов их десяток. Нарисовать одну — сотые доли секунды, а
+    запустить ради неё ffmpeg — десятая: кусок просмотра с пятью субтитрами
+    тратил на запуски почти всё время. Одним запуском с несколькими
+    выходами — то же самое в разы быстрее. Метки внутри графа у каждой
+    надписи свои (по её ``id``), поэтому ``id`` у состояний разные.
+    """
+    unique: dict[Path, ComposeClip] = {}
+    for clip in clips:
+        unique.setdefault(_text_target(clip, width, height), clip)
+    todo = [(target, clip) for target, clip in unique.items() if not target.exists()]
+
+    async def batch(part: list[tuple[Path, ComposeClip]]) -> None:
+        graph = [
+            f"color=c=black@0:s={width}x{height}:d=0.04,format=yuva420p,split={len(part)}"
+            + "".join(f"[i{number}]" for number in range(len(part)))
+        ]
+        outputs: list[str] = []
+        written: list[tuple[Path, Path]] = []
+        for number, (target, clip) in enumerate(part):
+            chain = (
+                text_layers(clip, width, height).removesuffix(",format=yuva420p")
+                if text_layered(clip)
+                else text_filter(clip, width, height)
+            )
+            graph.append(f"[i{number}]{chain},format=rgba[o{number}]")
+            # Своё временное имя: тот же файл мог рисовать и соседний запрос.
+            part_file = target.with_name(f"{target.stem}.{uuid.uuid4().hex[:6]}.part.png")
+            written.append((part_file, target))
+            outputs += ["-map", f"[o{number}]", "-frames:v", "1", str(part_file)]
+        async with _text_gate:
+            process = await asyncio.create_subprocess_exec(
+                binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+                "-filter_complex", ";".join(graph), *outputs,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=binaries.CREATE_NO_WINDOW,
+                env=binaries.subprocess_env(),
+            )
+            _, err = await process.communicate()
+        if process.returncode != 0 or not all(part_file.exists() for part_file, _ in written):
+            for part_file, _ in written:
+                part_file.unlink(missing_ok=True)
+            detail = err.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
+        for part_file, target in written:
+            part_file.replace(target)
+
+    await asyncio.gather(*(
+        batch(todo[start:start + _TEXT_BATCH]) for start in range(0, len(todo), _TEXT_BATCH)
+    ))
+
+
+async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
+    """Рисует неподвижную надпись картинкой во весь кадр — один раз.
+
+    Скруглённая подложка и размытая тень — это размытие всего кадра в 16
+    битах, и раньше оно считалось заново на каждом кадре: кусок просмотра с
+    одной такой надписью собирался 4.7 с вместо 1.6. Нарисованная картинка
+    лежит в кэше по виду надписи и размеру кадра и при сборке просто
+    повторяется, как заливка.
+    """
+    target = _text_target(clip, width, height)
+    folder = target.parent
     if target.exists():
         with contextlib.suppress(OSError):
             os.utime(target)
         return target
-    chain = (
-        text_layers(clip, width, height).removesuffix(",format=yuva420p")
-        if text_layered(clip)
-        else text_filter(clip, width, height)
-    )
-    process = await asyncio.create_subprocess_exec(
-        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "lavfi", "-i", f"color=c=black@0:s={width}x{height}:d=0.04,format=yuva420p",
-        "-filter_complex", f"[0:v]{chain},format=rgba[o]", "-map", "[o]",
-        "-frames:v", "1", str(target),
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=binaries.CREATE_NO_WINDOW,
-        env=binaries.subprocess_env(),
-    )
-    _, err = await process.communicate()
-    if process.returncode != 0 or not target.exists():
-        target.unlink(missing_ok=True)
-        detail = err.decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
-    # Заодно подчищаем надписи, которые давно никому не нужны.
-    edge = time.time() - _TEXT_IMAGE_AGE
-    for stale in folder.glob("*.png"):
-        with contextlib.suppress(OSError):
-            if stale != target and stale.stat().st_mtime < edge:
-                stale.unlink()
-    return target
+    # Один и тот же файл просили сразу двое (кадр под иглой и кусок
+    # просмотра) — рисует один, второй ждёт и берёт готовое. Прежде
+    # рисовали оба, вдвое дольше, и писали в один файл.
+    async with _lock_for(target):
+        if target.exists():
+            return target
+        chain = (
+            text_layers(clip, width, height).removesuffix(",format=yuva420p")
+            if text_layered(clip)
+            else text_filter(clip, width, height)
+        )
+        process = await asyncio.create_subprocess_exec(
+            binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"color=c=black@0:s={width}x{height}:d=0.04,format=yuva420p",
+            "-filter_complex", f"[0:v]{chain},format=rgba[o]", "-map", "[o]",
+            "-frames:v", "1", str(part := target.with_suffix(".part.png")),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        _, err = await process.communicate()
+        if process.returncode != 0 or not part.exists():
+            part.unlink(missing_ok=True)
+            detail = err.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError("Не удалось нарисовать надпись: " + (detail[0] if detail else "неизвестно"))
+        part.replace(target)
+        _sweep(folder, target, _TEXT_IMAGE_AGE)
+        return target
 
 
 async def prepare_fills(
@@ -1803,12 +1916,8 @@ def _graph_args(chain: list[str]) -> list[str]:
         return ["-filter_complex", graph]
     folder = paths.data_dir() / "commands"
     folder.mkdir(parents=True, exist_ok=True)
-    now = time.time()
-    for old in folder.glob("graph-*.txt"):
-        with contextlib.suppress(OSError):
-            if now - old.stat().st_mtime > _GRAPH_KEEP:
-                old.unlink()
     target = folder / f"graph-{hashlib.sha1(graph.encode('utf-8')).hexdigest()[:20]}.txt"
+    _sweep(folder, target, _GRAPH_KEEP)
     if target.exists():
         os.utime(target)
     else:
@@ -1897,9 +2006,12 @@ def build_segment(
             continue
 
         if clip.kind == "text" and clip.text_image.endswith(".mkv"):
-            # Надпись с выделениями по времени — ролик (`_render_text_states`),
-            # читаем с того места надписи, с которого начинается кусок.
-            inputs += ["-ss", f"{seek:.4f}", "-t", _frames_span(take, fps), "-i", clip.text_image]
+            # Надпись с выделениями по времени — ролик по кадру на состояние
+            # (`_render_text_states`). Перематывать его входом нельзя: кадр
+            # состояния, начавшегося до куска, отбросился бы вместе с
+            # перемоткой. Читаем с начала (кадров в нём единицы), а нужное
+            # место вырезает `place_filter` — уже после размножения кадров.
+            inputs += ["-t", _frames_span(seek + take, fps), "-i", clip.text_image]
         elif clip.kind == "text" and clip.text_image:
             # Неподвижную надпись нарисовали заранее — повторяем картинку.
             # С частотой кадров монтажа: по умолчанию картинка повторяется
