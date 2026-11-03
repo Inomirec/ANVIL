@@ -17,9 +17,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
 
 from .. import paths
-from ..core import fsutil, images
+from ..core import fsutil, images, pipeline
 from ..core.probe import probe
 from ..models import ImagePreviewRequest
 
@@ -175,6 +176,35 @@ def _prune_previews(directory: Path) -> None:
     for stale in files[_PREVIEW_KEEP:]:
         with contextlib.suppress(OSError):
             stale.unlink()
+
+
+class SubtitlesRequest(BaseModel):
+    """Субтитры .srt по речи ролика или звука."""
+
+    sources: list[str]
+    language: str = ""
+    translate: bool = False
+    #: По слову на субтитр, а не по фразам.
+    words: bool = False
+    output_dir: str | None = None
+
+
+@router.post("/subtitles")
+async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
+    """Ставит в очередь субтитры файлом для каждого файла пачки."""
+    jobs = []
+    for raw in request.sources:
+        try:
+            source = fsutil.safe_path(raw)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        output = Path(request.output_dir).expanduser() if request.output_dir else None
+        jobs.append(
+            pipeline.submit_subtitles(
+                source, request.language or "auto", request.translate, request.words, output
+            ).to_dict()
+        )
+    return {"jobs": jobs}
 
 
 @router.post("/image-preview")

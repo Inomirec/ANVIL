@@ -58,6 +58,13 @@ export default function App() {
   const tabRef = useRef(tab)
   tabRef.current = tab
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Настройки просят открыть и из глубины вкладок — например, «Установить
+  // распознавание» в разделе «Речь» монтажа (`lib/speech.ts`).
+  useEffect(() => {
+    const open = () => setSettingsOpen(true)
+    window.addEventListener('anvil:settings', open)
+    return () => window.removeEventListener('anvil:settings', open)
+  }, [])
   const [workspacePicker, setWorkspacePicker] = useState(false)
   const [trim, setTrim] = useState<TrimState>({ in: null, out: null })
   const [imageEdit, setImageEdit] = useState<ImageEdit>(emptyImageEdit)

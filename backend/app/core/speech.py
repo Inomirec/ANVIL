@@ -1,13 +1,19 @@
-"""Распознавание речи внешним Whisper — по желанию человека.
+"""Распознавание речи — whisper.cpp, который ставится по желанию.
 
-Программа не носит нейросеть с собой: она подключает Faster-Whisper-XXL
-(отдельная программа, `faster-whisper-xxl.exe`, рядом с ней папка `_models`
-с моделями), если он есть на компьютере. Нашёлся сам (его ставит Subtitle
-Edit) или указан в настройках — у надписей появляется «Время по речи».
+Программа не носит нейросеть с собой: в настройках («Распознавание речи»)
+человек ставит программу распознавания и нужные модели кнопками — они
+скачиваются в папку программы (`bin\\whisper`), как ffmpeg и Deno. Список
+моделей свой и проверенный: чужие файлы не того формата сюда не попадают.
 
-Звук ролика расшифровывается целиком один раз и кладётся в кэш по файлу и
-модели: сдвинули надпись или поправили слово — заново сопоставляется готовый
-текст, это мгновенно. Сопоставление слов надписи со словами речи — `align`.
+Почему whisper.cpp, а не Faster-Whisper-XXL. Сборка для видеокарты NVIDIA
+запускается на RTX 50 сразу (XXL 1.1.1 там падает в обычном режиме), а время
+слов с DTW ровнее: сверено с началом голоса после пауз — DTW отстаёт на
+0.14 с почти у всех слов (разброс 0.06…0.22), XXL — от −0.25 до +0.49.
+Постоянное отставание вычитаем (`_DTW_LAG`).
+
+Файл расшифровывается целиком один раз — обычной задачей очереди, с полосой
+готовности — и кладётся в кэш по файлу, модели, языку и переводу: дальше
+время слов, субтитры и поиск по нему мгновенны.
 """
 
 from __future__ import annotations
@@ -21,183 +27,453 @@ import os
 import re
 import shutil
 import tempfile
+import zipfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from .. import config, paths
 from . import binaries
 
 log = logging.getLogger(__name__)
 
-#: Где Faster-Whisper-XXL лежит у тех, кто ставил его через Subtitle Edit.
-_KNOWN = (
-    Path(os.environ.get("APPDATA", "")) / "Subtitle Edit" / "SpeechToText"
-    / "Purfview-Faster-Whisper-XXL" / "faster-whisper-xxl.exe",
+#: Выпуск whisper.cpp, на котором всё проверено. Новый — только после проверки.
+_RELEASE = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/"
+_MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+
+
+@dataclass(frozen=True)
+class Engine:
+    id: str
+    label: str
+    hint: str
+    url: str
+    size: int
+
+
+@dataclass(frozen=True)
+class Model:
+    id: str
+    label: str
+    hint: str
+    file: str
+    size: int
+    sha256: str
+    #: Набор голов внимания для DTW — времени слов (`-dtw`).
+    dtw: str
+    #: Умеет ли переводить на английский. Turbo не умеет: проверено — вместо
+    #: перевода он отдаёт тот же русский текст.
+    translates: bool = True
+
+
+ENGINES = (
+    Engine(
+        "cpu", "Для процессора", "Работает на любом компьютере. 5 минут речи — около двух с половиной минут.",
+        _RELEASE + "whisper-bin-x64.zip", 8_928_640,
+    ),
+    Engine(
+        "cuda", "Для видеокарты NVIDIA",
+        "В разы быстрее: 5 минут речи — меньше минуты. Нужна видеокарта NVIDIA.",
+        _RELEASE + "whisper-bin-win-cuda-12.4.0-x64.zip", 684_913_404,
+    ),
 )
 
-#: Как запускать на этом компьютере, по порядку проб. Видеокарты новее
-#: сборки XXL (RTX 50) падают на обычном режиме с «CUBLAS_STATUS_NOT_SUPPORTED»,
-#: а в float32 работают; без видеокарты остаётся процессор.
-_MODES = ("", "float32", "cpu")
+MODELS = (
+    Model(
+        "turbo-q5", "Large v3 Turbo (сжатая)", "Рекомендуемая: почти как большая, быстрая и лёгкая.",
+        "ggml-large-v3-turbo-q5_0.bin", 574_041_195,
+        "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "large.v3.turbo", False,
+    ),
+    Model(
+        "turbo", "Large v3 Turbo", "Та же, без сжатия: чуть точнее, втрое тяжелее.",
+        "ggml-large-v3-turbo.bin", 1_624_555_275,
+        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", "large.v3.turbo", False,
+    ),
+    Model(
+        "large-v3", "Large v3", "Самая точная и самая медленная. Лучше всех переводит на английский.",
+        "ggml-large-v3.bin", 3_095_033_483,
+        "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2", "large.v3",
+    ),
+    Model(
+        "small", "Small", "Быстрая, но ошибается заметно чаще больших.",
+        "ggml-small.bin", 487_601_967,
+        "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", "small",
+    ),
+    Model(
+        "base", "Base", "Самая быстрая и самая неточная — для проб.",
+        "ggml-base.bin", 147_951_465,
+        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", "base",
+    ),
+)
 
-#: Приметы того, что не сладилось с видеокартой, — тогда пробуем следующий режим.
-_GPU_TROUBLE = ("cublas", "cudnn", "cuda", "ctranslate2", "out of memory")
+#: Языки, которые предлагаем. Whisper знает их больше; этот список — чтобы
+#: выбирать, а не вспоминать коды.
+LANGUAGES = (
+    ("auto", "Определить сам"), ("ru", "Русский"), ("en", "Английский"), ("ja", "Японский"),
+    ("uk", "Украинский"), ("de", "Немецкий"), ("fr", "Французский"), ("es", "Испанский"),
+    ("it", "Итальянский"), ("ko", "Корейский"), ("zh", "Китайский"),
+)
+
+#: На сколько DTW отстаёт от начала голоса (см. начало файла).
+_DTW_LAG = 0.12
 
 #: Одна расшифровка за раз: две модели сразу не влезут в память видеокарты.
 _lock = asyncio.Lock()
+#: Расшифровки, которые уже идут, по файлу кэша: второй запрос ждёт первую.
+_running: dict[Path, asyncio.Future] = {}
+
+Report = Callable[[float, str], Awaitable[None] | None]
+
+
+def root() -> Path:
+    return paths._project_root() / "bin" / "whisper"
+
+
+def _program(engine: str) -> Path:
+    return root() / engine / "whisper-cli.exe"
+
+
+def _model_path(model: Model) -> Path:
+    return root() / "models" / model.file
+
+
+def nvidia() -> bool:
+    """Есть ли видеокарта NVIDIA: её драйвер кладёт nvidia-smi в System32."""
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe"
+    return system.is_file() or shutil.which("nvidia-smi") is not None
 
 
 def engine() -> Path | None:
-    """Faster-Whisper-XXL: указанный в настройках или найденный сам."""
-    chosen = config.load().speech.engine
-    for candidate in ((Path(chosen),) if chosen else ()) + _KNOWN:
-        if candidate.is_file():
-            return candidate
+    """Программа распознавания: для видеокарты, если стоит, иначе для процессора."""
+    for kind in ("cuda", "cpu"):
+        if _program(kind).is_file():
+            return _program(kind)
     return None
 
 
-def models(exe: Path | None = None) -> list[str]:
-    """Модели рядом с программой: имена папок `faster-whisper-<имя>` в `_models`."""
-    exe = exe or engine()
-    if exe is None:
-        return []
-    folder = exe.parent / "_models"
-    if not folder.is_dir():
-        return []
-    found = [
-        item.name.removeprefix("faster-whisper-")
-        for item in folder.iterdir()
-        if item.is_dir() and (item / "model.bin").is_file()
-    ]
-    return sorted(found, key=_preference)
-
-
-def _preference(name: str) -> tuple[int, str]:
-    """Сначала turbo (быстрая и почти не хуже), потом самые крупные."""
-    order = ("large-v3-turbo", "large-v3", "large-v2", "large", "medium", "small", "base", "tiny")
-    for rank, prefix in enumerate(order):
-        if name.startswith(prefix):
-            return rank, name
-    return len(order), name
-
-
-def model() -> str | None:
-    """Модель из настроек, если она есть, иначе первая подходящая."""
-    have = models()
+def model() -> Model | None:
+    """Модель из настроек, если она стоит, иначе первая стоящая по списку."""
+    have = [item for item in MODELS if _model_path(item).is_file()]
     chosen = config.load().speech.model
-    if chosen in have:
-        return chosen
+    for item in have:
+        if item.id == chosen:
+            return item
     return have[0] if have else None
 
 
+def ready() -> bool:
+    return engine() is not None and model() is not None
+
+
 def status() -> dict[str, Any]:
-    exe = engine()
+    settings = config.load().speech
+    chosen = model()
     return {
-        "engine": str(exe) if exe else None,
-        "models": models(exe),
-        "model": model(),
+        "ready": ready(),
+        "nvidia": nvidia(),
+        "engines": [
+            {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
+             "installed": _program(item.id).is_file()}
+            for item in ENGINES
+        ],
+        "models": [
+            {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
+             "installed": _model_path(item).is_file(), "translates": item.translates}
+            for item in MODELS
+        ],
+        "model": chosen.id if chosen else None,
+        "languages": [{"value": code, "label": label} for code, label in LANGUAGES],
+        "language": settings.language,
+        "folder": str(root()),
     }
 
 
-def _cache_file(source: Path, name: str, language: str) -> Path:
+# --- установка ---------------------------------------------------------------
+
+
+def _download(url: str, target: Path, on_chunk: Callable[[int, int], None], sha256: str = "") -> None:
+    """Скачивание с повтором: связь с GitHub иногда обрывается на первом же
+    подключении («WinError 10060»), а вторая попытка проходит."""
+    import urllib.error
+
+    for attempt in range(3):
+        try:
+            _download_once(url, target, on_chunk, sha256)
+            return
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt == 2:
+                raise RuntimeError(f"Не удалось скачать: {getattr(exc, 'reason', exc)}") from exc
+            log.warning("Загрузка %s оборвалась (%s), пробую ещё раз", url, exc)
+
+
+def _download_once(url: str, target: Path, on_chunk: Callable[[int, int], None], sha256: str) -> None:
+    """Скачивание блокирующим кодом — в отдельном потоке; хэш сверяется по ходу."""
+    import urllib.request
+
+    from .certs import ssl_context
+
+    digest = hashlib.sha256()
+    request = urllib.request.Request(url, headers={"User-Agent": "ANVIL"})
+    with urllib.request.urlopen(request, timeout=60, context=ssl_context()) as response:
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        with target.open("wb") as handle:
+            while True:
+                chunk = response.read(1024 * 512)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                on_chunk(done, total)
+    # `read` не отличает обрыв от конца файла — сверяемся с длиной сами.
+    if total and done != total:
+        raise RuntimeError("Загрузка оборвалась — попробуйте ещё раз")
+    if sha256 and digest.hexdigest() != sha256:
+        raise RuntimeError("Файл скачался с ошибкой (не сходится контрольная сумма) — попробуйте ещё раз")
+
+
+async def install(kind: str, ident: str, report: Report) -> str:
+    """Ставит программу распознавания (``engine``) или модель (``model``)."""
+    loop = asyncio.get_running_loop()
+
+    async def say(value: float, message: str) -> None:
+        result = report(value, message)
+        if asyncio.iscoroutine(result):
+            await result
+
+    def progress(share: float, label: str) -> Callable[[int, int], None]:
+        def on_chunk(done: int, total: int) -> None:
+            if not total:
+                return
+            text = f"{label} · {done / 1048576:.0f} из {total / 1048576:.0f} МБ"
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(say(done / total * share, text)))
+        return on_chunk
+
+    if kind == "model":
+        item = next((one for one in MODELS if one.id == ident), None)
+        if item is None:
+            raise RuntimeError("Такой модели нет в списке")
+        target = _model_path(item)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_suffix(".part")
+        try:
+            await say(0.0, "Подключение к серверу загрузок")
+            await loop.run_in_executor(None, _download, _MODELS_URL + item.file, part,
+                                       progress(0.99, f"Модель {item.label}"), item.sha256)
+            part.replace(target)
+        finally:
+            part.unlink(missing_ok=True)
+        await say(1.0, f"Готово · {item.label}")
+        return str(target)
+
+    item = next((one for one in ENGINES if one.id == ident), None)
+    if item is None:
+        raise RuntimeError("Такой программы нет в списке")
+    folder = Path(tempfile.mkdtemp(prefix="anvil-whisper-"))
+    try:
+        archive = folder / "bundle.zip"
+        await say(0.0, "Подключение к серверу загрузок")
+        await loop.run_in_executor(None, _download, item.url, archive, progress(0.9, item.label))
+        await say(0.92, "Распаковка")
+        await loop.run_in_executor(None, _unpack, archive, root() / item.id)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if not _program(item.id).is_file():
+        raise RuntimeError("В архиве нет whisper-cli.exe — возможно, сборка изменилась")
+    await say(1.0, f"Готово · {item.label}")
+    return str(_program(item.id))
+
+
+def _unpack(archive: Path, target: Path) -> None:
+    """Из архива — только whisper-cli.exe и библиотеки: остальные программы не нужны."""
+    staging = target.with_name(target.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    with zipfile.ZipFile(archive) as bundle:
+        for entry in bundle.infolist():
+            name = Path(entry.filename).name
+            if name.lower() == "whisper-cli.exe" or name.lower().endswith(".dll"):
+                with bundle.open(entry) as source, (staging / name).open("wb") as handle:
+                    shutil.copyfileobj(source, handle)
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+
+
+def remove(kind: str, ident: str) -> None:
+    if kind == "model":
+        item = next((one for one in MODELS if one.id == ident), None)
+        if item:
+            _model_path(item).unlink(missing_ok=True)
+    elif any(one.id == ident for one in ENGINES):
+        shutil.rmtree(root() / ident, ignore_errors=True)
+
+
+# --- расшифровка --------------------------------------------------------------
+
+
+def _cache_file(source: Path, item: Model, language: str, translate: bool) -> Path:
     stat = source.stat()
-    stamp = json.dumps(["v1", str(source.resolve()), stat.st_size, stat.st_mtime_ns, name, language])
+    stamp = json.dumps(
+        ["cpp1", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
+    )
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.json"
 
 
-async def words(source: str, language: str = "") -> list[dict[str, Any]]:
-    """Слова речи файла со временем: ``[{"word", "start", "end"}]`` в секундах файла."""
-    exe = engine()
-    name = model()
-    if exe is None or name is None:
-        raise RuntimeError("Whisper не подключён: укажите его в настройках, в разделе «Распознавание речи».")
+async def transcript(source: str, language: str = "", translate: bool = False) -> dict[str, Any]:
+    """Расшифровка файла: ``{"words": [...], "segments": [...]}``, секунды файла.
+
+    Если её ещё нет — ставится задачей в очередь (там видна полоса
+    готовности), а вызов ждёт, когда она закончится.
+    """
+    program = engine()
+    item = model()
+    if program is None or item is None:
+        raise RuntimeError(
+            "Распознавание речи не установлено: поставьте его в настройках, раздел «Распознавание речи»."
+        )
     path = Path(source)
     if not path.is_file():
         raise RuntimeError(f"Файл не найден: {source}")
-    cached = _cache_file(path, name, language)
-    if cached.exists():
-        return json.loads(cached.read_text("utf-8"))
-    async with _lock:
-        if cached.exists():
-            return json.loads(cached.read_text("utf-8"))
-        result = await _transcribe(exe, name, path, language)
-        cached.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
+    language = language or config.load().speech.language or "auto"
+    translate = translate and item.translates
+    target = _cache_file(path, item, language, translate)
+    if target.exists():
+        return json.loads(target.read_text("utf-8"))
+    waiting = _running.get(target)
+    if waiting is None:
+        waiting = asyncio.get_running_loop().create_future()
+        _running[target] = waiting
+        from . import pipeline
+
+        pipeline.submit_transcription(path, item.label, language, translate, target, waiting)
+    return await asyncio.shield(waiting)
+
+
+async def run_transcription(
+    ctx: Any, source: Path, language: str, translate: bool, target: Path, waiting: asyncio.Future
+) -> dict[str, Any]:
+    """Тело задачи очереди: звук отдельным файлом, whisper-cli, разбор, кэш."""
+    try:
+        async with _lock:
+            result = await _transcribe(ctx, source, language, translate)
+        target.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
+        if not waiting.done():
+            waiting.set_result(result)
         return result
+    except BaseException as exc:
+        if not waiting.done():
+            waiting.set_exception(
+                exc if isinstance(exc, Exception) else RuntimeError("Распознавание остановлено")
+            )
+        raise
+    finally:
+        _running.pop(target, None)
 
 
-async def _transcribe(exe: Path, name: str, source: Path, language: str) -> list[dict[str, Any]]:
+async def _transcribe(ctx: Any, source: Path, language: str, translate: bool) -> dict[str, Any]:
+    program = engine()
+    item = model()
+    if program is None or item is None:
+        raise RuntimeError("Распознавание речи не установлено")
     folder = Path(tempfile.mkdtemp(prefix="anvil-speech-"))
     try:
-        # Звук отдельным файлом: у ролика может быть несколько дорожек и имя,
-        # которое чужая программа прочтёт не так. Берём первую дорожку.
+        ctx.progress(0.01, "Достаю звук")
+        # Звук отдельным файлом 16 кГц: так его ждёт whisper, а у ролика может
+        # быть несколько дорожек — берём первую.
         sound = folder / "sound.wav"
-        await _run([
+        await _run(ctx, [
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
             "-map", "0:a:0", "-ac", "1", "-ar", "16000", str(sound),
-        ])
-        settings = config.load()
-        remembered = settings.speech.mode
-        modes = ([remembered] if remembered in _MODES else []) + [m for m in _MODES if m != remembered]
-        failure = ""
-        for mode in modes:
-            args = [
-                str(exe), str(sound), "-m", name, "--word_timestamps", "True",
-                "-f", "json", "-o", str(folder), "--beep_off",
-                # Пачками: вчетверо быстрее (5 минут речи — 14 с вместо 53),
-                # а время слов то же — у 90% слов расхождение до 0.03 с.
-                "--batched",
-            ]
-            if language:
-                args += ["-l", language]
-            if mode == "cpu":
-                args += ["-d", "cpu"]
-            elif mode:
-                args += ["-ct", mode]
-            code, output = await _run(args, check=False)
-            result = folder / "sound.json"
-            if code == 0 and result.exists():
-                if mode != remembered:
-                    settings = config.load()
-                    settings.speech.mode = mode
-                    config.save(settings)
-                return _read(result)
-            failure = output
-            log.warning("Whisper (%s) не справился: %s", mode or "обычный", output[-500:])
-            if not any(mark in output.lower() for mark in _GPU_TROUBLE):
-                break
-        lines = [line for line in failure.strip().splitlines() if line.strip()]
-        raise RuntimeError("Whisper не справился: " + (lines[-1] if lines else "неизвестная ошибка"))
+        ], "ffmpeg не смог достать звук")
+        args = [
+            str(program), "-m", str(_model_path(item)), "-f", str(sound), "-l", language,
+            "-ojf", "-of", str(folder / "out"), "-np", "-pp",
+            # DTW — точное время слов; со «вспышкой внимания» он не работает,
+            # а без неё ещё и не теряются знаки препинания и заглавные буквы.
+            "-dtw", item.dtw, "-nfa",
+            "-t", str(max(1, min(16, (os.cpu_count() or 4) - 2))),
+        ]
+        if translate and item.translates:
+            args.append("-tr")
+        ctx.progress(0.03, f"Распознаю речь · {item.label}")
+        await _run(ctx, args, "Распознавание не удалось", progress=True)
+        return _read(folder / "out.json")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-async def _run(args: list[str], check: bool = True) -> tuple[int, str]:
+_PERCENT = re.compile(r"progress\s*=\s*(\d+)%")
+
+
+async def _run(ctx: Any, args: list[str], failure: str, progress: bool = False) -> None:
     process = await asyncio.create_subprocess_exec(
         *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
     )
-    out, _ = await process.communicate()
-    text = out.decode("utf-8", "replace")
-    if check and process.returncode != 0:
-        lines = [line for line in text.strip().splitlines() if line.strip()]
-        raise RuntimeError(lines[-1] if lines else "ffmpeg не смог достать звук")
-    return process.returncode or 0, text
+    ctx.track(process)
+    tail: list[str] = []
+    try:
+        assert process.stderr is not None
+        async for raw in process.stderr:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            tail = (tail + [line])[-30:]
+            found = _PERCENT.search(line) if progress else None
+            if found:
+                ctx.progress(0.03 + 0.95 * int(found.group(1)) / 100, f"Распознаю речь · {found.group(1)}%")
+        await process.wait()
+    finally:
+        ctx.untrack(process)
+    if process.returncode != 0:
+        useful = [line for line in tail if "error" in line.lower() or "failed" in line.lower()]
+        raise RuntimeError(f"{failure}: {(useful or tail or ['неизвестная ошибка'])[-1]}")
 
 
-def _read(path: Path) -> list[dict[str, Any]]:
+def _read(path: Path) -> dict[str, Any]:
+    """Слова и отрезки из полного JSON whisper-cli.
+
+    Слово — токены от того, что начинается с пробела, до следующего такого.
+    Начало слова — DTW первого токена минус постоянное отставание; конец —
+    конец последнего токена.
+    """
     data = json.loads(path.read_text("utf-8"))
-    found = []
-    for segment in data.get("segments", []):
-        for item in segment.get("words") or []:
-            text = str(item.get("word", "")).strip()
-            if text:
-                found.append({"word": text, "start": float(item["start"]), "end": float(item["end"])})
-    return found
+    words: list[dict[str, Any]] = []
+    segments: list[dict[str, Any]] = []
+    for segment in data.get("transcription", []):
+        text = str(segment.get("text", "")).strip()
+        if text:
+            segments.append({
+                "start": segment["offsets"]["from"] / 1000,
+                "end": segment["offsets"]["to"] / 1000,
+                "text": text,
+            })
+        for token in segment.get("tokens", []):
+            piece = str(token.get("text", ""))
+            if piece.startswith("[_") or not piece.strip():
+                continue
+            dtw = token.get("t_dtw", -1)
+            start = max(0.0, dtw / 100 - _DTW_LAG) if dtw is not None and dtw >= 0 else token["offsets"]["from"] / 1000
+            end = token["offsets"]["to"] / 1000
+            if piece.startswith(" ") or not words:
+                words.append({"word": piece.strip(), "start": start, "end": max(end, start)})
+            else:
+                words[-1]["word"] += piece
+                words[-1]["end"] = max(words[-1]["end"], end)
+    # Начало не раньше начала предыдущего слова — DTW изредка путает порядок.
+    for before, after in zip(words, words[1:]):
+        after["start"] = max(after["start"], before["start"])
+        after["end"] = max(after["end"], after["start"])
+    return {"words": words, "segments": segments}
+
+
+# --- что делаем с расшифровкой -----------------------------------------------
 
 
 _WORD = re.compile(r"\S+")
@@ -261,3 +537,68 @@ def align(text: str, spoken: list[dict[str, Any]], begin: float, end: float) -> 
             passed += size[index]
     return [(a, b, float(moment)) for (a, b), moment in zip(marks, times)]  # type: ignore[arg-type]
 
+
+#: Длина фразы субтитра в знаках: две строки по ~40 — так их читают.
+PHRASE_CHARS = 80
+#: Пауза, после которой начинается новая фраза.
+PHRASE_GAP = 0.7
+_SENTENCE_END = re.compile(r"[.!?…]+[»\"')]*$")
+
+
+def phrases(words: list[dict[str, Any]], by_words: bool = False) -> list[dict[str, Any]]:
+    """Фразы для субтитров из слов: ``[{"start", "end", "text"}]``.
+
+    Фраза кончается на конце предложения, на паузе дольше `PHRASE_GAP` или
+    когда набрала `PHRASE_CHARS` знаков — тогда режем после последней
+    запятой, чтобы не рвать мысль посередине. ``by_words`` — по слову на
+    субтитр.
+    """
+    if by_words:
+        return [
+            {"start": item["start"], "end": max(item["end"], item["start"] + 0.1), "text": item["word"]}
+            for item in words
+        ]
+    out: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def close(upto: int) -> None:
+        nonlocal current
+        part, current = current[:upto], current[upto:]
+        if part:
+            out.append({
+                "start": part[0]["start"],
+                "end": max(part[-1]["end"], part[0]["start"] + 0.3),
+                "text": " ".join(item["word"] for item in part),
+            })
+
+    for item in words:
+        if current and item["start"] - current[-1]["end"] > PHRASE_GAP:
+            close(len(current))
+        current.append(item)
+        if _SENTENCE_END.search(item["word"]):
+            close(len(current))
+            continue
+        if sum(len(one["word"]) + 1 for one in current) > PHRASE_CHARS:
+            commas = [index for index, one in enumerate(current[:-1]) if one["word"].endswith((",", ";", ":", "—"))]
+            close((commas[-1] + 1) if commas and commas[-1] >= 2 else len(current) - 1)
+    close(len(current))
+    # Субтитр держится до начала следующего, если пауза между ними короткая:
+    # мигающая пустота между фразами читается хуже.
+    for before, after in zip(out, out[1:]):
+        if 0 <= after["start"] - before["end"] < 0.5:
+            before["end"] = after["start"]
+    return out
+
+
+def srt(items: list[dict[str, Any]]) -> str:
+    def stamp(seconds: float) -> str:
+        total = max(0, round(seconds * 1000))
+        hours, rest = divmod(total, 3_600_000)
+        minutes, rest = divmod(rest, 60_000)
+        secs, millis = divmod(rest, 1000)
+        return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
+
+    return "\n".join(
+        f"{number}\n{stamp(item['start'])} --> {stamp(item['end'])}\n{item['text']}\n"
+        for number, item in enumerate(items, 1)
+    )

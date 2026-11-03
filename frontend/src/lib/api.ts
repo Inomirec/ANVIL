@@ -55,6 +55,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 
+/** Кусок файла со звуком на таймлайне монтажа: откуда и где звучит. */
+export interface SpeechPiece {
+  source: string
+  begin: number
+  end: number
+  start: number
+  speed: number
+}
+
 export const api = {
   status: (refresh = false) => request<SystemStatus>(`/api/status?refresh=${refresh}`),
   windowState: () => request<{ custom: boolean; maximized: boolean }>('/api/window/state'),
@@ -241,9 +250,12 @@ export const api = {
   fontMissing: (name: string, bold: boolean, italic: boolean, text: string) =>
     post<{ missing: string }>('/api/compose/fonts/missing', { name, bold, italic, text }),
 
-  /** Подключён ли Whisper для «Времени по речи» и какие у него модели. */
-  speechStatus: () =>
-    request<{ engine: string | null; models: string[]; model: string | null }>('/api/compose/speech'),
+  /** Что из распознавания речи установлено и что можно поставить. */
+  speechStatus: () => request<import('./speech').SpeechStatus>('/api/compose/speech'),
+  /** Поставить программу распознавания (``engine``) или модель — задачей в очереди. */
+  speechInstall: (kind: 'engine' | 'model', id: string) => post<Job>('/api/compose/speech/install', { kind, id }),
+  speechRemove: (kind: 'engine' | 'model', id: string) =>
+    post<import('./speech').SpeechStatus>('/api/compose/speech/remove', { kind, id }),
 
   /** Время слов надписей по речи под ними — секунды от начала каждой надписи. */
   speechTiming: (
@@ -254,6 +266,27 @@ export const api = {
       '/api/compose/speech/timing',
       { captions, language },
     ),
+  /** Фразы речи монтажа со временем монтажа — для субтитров на таймлайне. */
+  speechLines: (payload: { pieces: SpeechPiece[]; language: string; translate: boolean; words: boolean }) =>
+    post<{ lines: { start: number; end: number; text: string }[] }>('/api/compose/speech/lines', payload),
+  speechSrt: (payload: {
+    pieces: SpeechPiece[]
+    language: string
+    translate: boolean
+    words: boolean
+    directory: string | null
+    name: string
+  }) => post<{ path: string; count: number }>('/api/compose/speech/srt', payload),
+  speechSearch: (payload: { pieces: SpeechPiece[]; query: string; language: string }) =>
+    post<{ hits: { time: number; text: string }[] }>('/api/compose/speech/search', payload),
+  /** Субтитры .srt по речи файлов медиатеки — задачами в очереди. */
+  mediaSubtitles: (payload: {
+    sources: string[]
+    language: string
+    translate: boolean
+    words: boolean
+    output_dir?: string | null
+  }) => post<{ jobs: Job[] }>('/api/media/subtitles', payload),
 
   /** Шрифты, установленные в системе: для надписей в монтаже. */
   fonts: () =>

@@ -1,22 +1,36 @@
 /**
- * «Время по речи»: выделение слово за словом по настоящей речи под надписью.
+ * Распознавание речи в окне: что установлено, время слов надписей по речи,
+ * субтитры на таймлайн и файлом, поиск по словам.
  *
- * Речь распознаёт внешний Whisper (`core/speech.py` на сервере) — если он
- * подключён. Окно находит, какой звук звучит под надписью, отдаёт серверу
- * файл и отрезок, а в ответ получает, с какой секунды надписи звучит каждое
- * слово. Дальше это обычное «слово за словом», только время — по голосу.
+ * Распознаёт сервер (`core/speech.py`, whisper.cpp, который ставится в
+ * настройках). Окно находит, какой звук звучит в нужном месте монтажа, и
+ * отдаёт серверу файлы и их отрезки, а в ответ получает время.
  */
 
 import { useSyncExternalStore } from 'react'
-import { speedOf, useCompose, type ComposeClip } from '../composeStore'
+import { speedOf, TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { useStore } from '../store'
 import { api } from './api'
 import { savedStyle, styleOf, type HighlightStyle, type TextHighlight } from './highlights'
 
+export interface SpeechPart {
+  id: string
+  label: string
+  hint: string
+  size: number
+  installed: boolean
+  translates?: boolean
+}
+
 export interface SpeechStatus {
-  engine: string | null
-  models: string[]
+  ready: boolean
+  nvidia: boolean
+  engines: SpeechPart[]
+  models: SpeechPart[]
   model: string | null
+  languages: { value: string; label: string }[]
+  language: string
+  folder: string
 }
 
 let status: SpeechStatus | null = null
@@ -25,7 +39,7 @@ let busy = false
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach((listener) => listener())
 
-/** Спросить сервер заново — после смены настроек. */
+/** Спросить сервер заново — после установки или смены настроек. */
 export async function refreshSpeech(): Promise<SpeechStatus | null> {
   asked = true
   try {
@@ -43,11 +57,36 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener)
 }
 
-/** Подключён ли Whisper и идёт ли сейчас расшифровка. */
+/** Что установлено и идёт ли сейчас распознавание. */
 export function useSpeech(): { status: SpeechStatus | null; busy: boolean } {
   const ready = useSyncExternalStore(subscribe, () => status)
   const working = useSyncExternalStore(subscribe, () => busy)
   return { status: ready, busy: working }
+}
+
+/** Умеет ли выбранная модель переводить на английский. */
+export function canTranslate(value: SpeechStatus | null): boolean {
+  return Boolean(value?.models.find((item) => item.id === value.model)?.translates)
+}
+
+async function working<T>(job: () => Promise<T>): Promise<T | null> {
+  const toast = useStore.getState().toast
+  busy = true
+  notify()
+  try {
+    return await job()
+  } catch (error) {
+    toast((error as Error).message, 'error', 'speech')
+    return null
+  } finally {
+    busy = false
+    notify()
+  }
+}
+
+/** Попросить окно программы открыть настройки — там ставится распознавание. */
+export function openSettings() {
+  window.dispatchEvent(new CustomEvent('anvil:settings'))
 }
 
 /**
@@ -78,6 +117,41 @@ function soundUnder(caption: ComposeClip) {
   }
 }
 
+/**
+ * Весь звук монтажа между флажками (без флажков — весь): куски файлов и
+ * где они звучат. Ролик со звуком лежит и на дорожке картинки, и на дорожке
+ * звука одной группой — один и тот же кусок берём один раз.
+ */
+export function soundPieces() {
+  const { tracks, renderIn, renderOut } = useCompose.getState()
+  const from = renderIn ?? 0
+  const to = renderOut ?? Infinity
+  const seen = new Set<string>()
+  const pieces = []
+  for (const track of tracks) {
+    if (track.muted) continue
+    for (const clip of track.clips) {
+      if (!clip.hasAudio || clip.muted || (clip.kind !== 'video' && clip.kind !== 'audio')) continue
+      const start = Math.max(clip.start, from)
+      const end = Math.min(clip.start + clip.duration, to)
+      if (end - start < 0.05) continue
+      const speed = speedOf(clip)
+      const piece = {
+        source: clip.source,
+        begin: clip.sourceIn + (start - clip.start) * speed,
+        end: clip.sourceIn + (end - clip.start) * speed,
+        start,
+        speed,
+      }
+      const key = `${piece.source}|${piece.begin.toFixed(2)}|${piece.start.toFixed(2)}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      pieces.push(piece)
+    }
+  }
+  return pieces
+}
+
 /** Выделения по словам: каждое — от своего слова до следующего, последнее — до конца. */
 export function spokenHighlights(
   words: { start: number; end: number; at: number }[],
@@ -94,15 +168,15 @@ export function spokenHighlights(
 
 /**
  * Расставить время слов по речи у надписей ``ids``. Вид выделения — свой у
- * каждой надписи, если он уже есть, иначе последний выбранный.
+ * каждой надписи, если он уже есть, иначе ``style`` или последний выбранный.
  */
-export async function timeBySpeech(ids: string[]) {
+export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
   const toast = useStore.getState().toast
   const state = useCompose.getState()
   const captions = state.tracks
     .flatMap((track) => track.clips)
     .filter((clip) => ids.includes(clip.id) && clip.kind === 'text' && clip.text?.trim())
-  const asks = []
+  const asks: { id: string; text: string; duration: number; source: string; begin: number; end: number; speed: number }[] = []
   let silent = 0
   for (const caption of captions) {
     const sound = soundUnder(caption)
@@ -116,36 +190,88 @@ export async function timeBySpeech(ids: string[]) {
     toast('Под надписью нет звука — расставлять время не по чему', 'error', 'speech')
     return
   }
-  busy = true
-  notify()
-  try {
-    const answer = await api.speechTiming(asks)
-    const now = useCompose.getState()
-    now.mark()
-    let missed = silent
-    for (const item of answer.captions) {
-      if (!item.words?.length) {
-        missed += 1
-        continue
-      }
-      const clip = now.tracks.flatMap((track) => track.clips).find((one) => one.id === item.id)
-      if (!clip) continue
-      const style = clip.highlights?.length ? styleOf(clip.highlights[0]) : savedStyle()
-      now.updateClip(item.id, { highlights: spokenHighlights(item.words, style) })
+  const answer = await working(() => api.speechTiming(asks, status?.language ?? ''))
+  if (!answer) return
+  const now = useCompose.getState()
+  now.mark()
+  let missed = silent
+  for (const item of answer.captions) {
+    if (!item.words?.length) {
+      missed += 1
+      continue
     }
-    if (missed) {
-      toast(
-        missed === captions.length
-          ? 'Слов надписи нет в речи под ней — время не расставлено'
-          : `Время расставлено, кроме ${missed} из ${captions.length}: под ними нет этих слов`,
-        'error',
-        'speech',
-      )
-    }
-  } catch (error) {
-    toast((error as Error).message, 'error', 'speech')
-  } finally {
-    busy = false
-    notify()
+    const clip = now.tracks.flatMap((track) => track.clips).find((one) => one.id === item.id)
+    if (!clip) continue
+    const look = clip.highlights?.length ? styleOf(clip.highlights[0]) : (style ?? savedStyle())
+    now.updateClip(item.id, { highlights: spokenHighlights(item.words, look), speechTimed: true })
   }
+  if (missed) {
+    toast(
+      missed === captions.length
+        ? 'Слов надписи нет в речи под ней — время не расставлено'
+        : `Время расставлено, кроме ${missed} из ${captions.length}: под ними нет этих слов`,
+      'error',
+      'speech',
+    )
+  }
+}
+
+/**
+ * Субтитры на таймлайн: по надписи на фразу (или на слово) на новой
+ * дорожке сверху. Вид — у скопированной надписи, если её копировали, иначе
+ * обычный, внизу кадра: дальше его переносят «Вставить вид надписи».
+ */
+export async function captionsFromSpeech(options: { translate: boolean; words: boolean }) {
+  const toast = useStore.getState().toast
+  const pieces = soundPieces()
+  if (!pieces.length) {
+    toast('В монтаже нет звука — распознавать нечего', 'error', 'speech')
+    return
+  }
+  const answer = await working(() =>
+    api.speechLines({ pieces, language: status?.language ?? '', ...options }),
+  )
+  if (!answer) return
+  if (!answer.lines.length) {
+    toast('В звуке монтажа не нашлось речи', 'error', 'speech')
+    return
+  }
+  useCompose.getState().addCaptions(
+    answer.lines.map((line) => ({
+      ...TEXT_DEFAULTS,
+      text: line.text,
+      name: line.text,
+      start: line.start,
+      duration: Math.max(0.2, line.end - line.start),
+      y: 0.82,
+    })),
+  )
+  toast(`Субтитров на таймлайне: ${answer.lines.length}`, 'ok', 'speech')
+}
+
+/** Субтитры монтажа файлом .srt — туда же, куда ляжет готовый ролик. */
+export async function srtFromSpeech(options: {
+  translate: boolean
+  words: boolean
+  directory: string | null
+  name: string
+}) {
+  const toast = useStore.getState().toast
+  const pieces = soundPieces()
+  if (!pieces.length) {
+    toast('В монтаже нет звука — распознавать нечего', 'error', 'speech')
+    return
+  }
+  const answer = await working(() =>
+    api.speechSrt({ pieces, language: status?.language ?? '', ...options }),
+  )
+  if (answer) toast(`Субтитры сохранены: ${answer.path}`, 'ok', 'speech')
+}
+
+/** Где в монтаже звучат слова ``query``. */
+export async function searchSpeech(query: string) {
+  const pieces = soundPieces()
+  if (!pieces.length || !query.trim()) return []
+  const answer = await working(() => api.speechSearch({ pieces, query, language: status?.language ?? '' }))
+  return answer?.hits ?? []
 }

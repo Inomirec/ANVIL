@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, Gauge, RefreshCw, XCircle } from 'lucide-react'
 import { api } from '../lib/api'
-import { plural } from '../lib/format'
+import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { ToolInfo } from '../lib/types'
-import { refreshSpeech, useSpeech } from '../lib/speech'
+import { refreshSpeech, useSpeech, type SpeechPart } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Dropdown, Modal, NumberField, QuietHints, Section, Segmented, Select, Spinner, Toggle } from './ui'
 
@@ -781,60 +781,140 @@ function MicPicker() {
 }
 
 /**
- * Whisper для «Времени по речи». Программа его не носит с собой: находит
- * Faster-Whisper-XXL сама (его ставит Subtitle Edit) или берёт указанный.
- * Модели — те, что лежат у него в папке `_models`.
+ * Распознавание речи: программа и модели ставятся кнопками в папку
+ * программы (`bin\whisper`), из своего проверенного списка — чужой файл не
+ * того формата сюда не попадёт. Установка идёт обычной задачей очереди.
+ * Сборка для видеокарты предлагается, только если видеокарта NVIDIA есть.
  */
 function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) => Promise<void> }) {
   const { status } = useSpeech()
+  const jobs = useStore((state) => state.jobs)
   const toast = useStore((state) => state.toast)
+  const revealQueue = useStore((state) => state.revealQueue)
+  const [doomed, setDoomed] = useState<string | null>(null)
 
-  async function choose() {
+  // Установка закончилась — список надо перечитать.
+  const finished = jobs.filter((job) => job.meta?.speechId && job.status === 'done').length
+  useEffect(() => {
+    void refreshSpeech()
+  }, [finished])
+
+  if (!status) return <p className="text-[11.5px] text-ink-faint">Узнаю, что установлено…</p>
+
+  const running = (kind: string, id: string) =>
+    jobs.find(
+      (job) =>
+        job.meta?.speech === kind &&
+        job.meta?.speechId === id &&
+        (job.status === 'queued' || job.status === 'running'),
+    )
+
+  async function install(kind: 'engine' | 'model', id: string) {
     try {
-      const picked = await api.pickFile(
-        status?.engine ? status.engine.replace(/[\\/][^\\/]+$/, '') : null,
-        ['Faster-Whisper-XXL (faster-whisper-xxl.exe)'],
-      )
-      if (!picked.path) return
-      await onPatch({ speech: { engine: picked.path, mode: '' } })
-      const fresh = await refreshSpeech()
-      if (!fresh?.engine) toast('Это не Faster-Whisper-XXL — нужен файл faster-whisper-xxl.exe', 'error')
-      else if (!fresh.models.length) toast('Рядом с программой нет моделей: папка _models пуста', 'error')
+      await api.speechInstall(kind, id)
+      revealQueue()
     } catch (error) {
       toast((error as Error).message, 'error')
     }
   }
 
+  async function remove(kind: 'engine' | 'model', id: string) {
+    if (doomed !== `${kind}:${id}`) {
+      setDoomed(`${kind}:${id}`)
+      return
+    }
+    setDoomed(null)
+    try {
+      await api.speechRemove(kind, id)
+      await refreshSpeech()
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    }
+  }
+
+  const row = (kind: 'engine' | 'model', item: SpeechPart, chosen: boolean | null) => {
+    const job = running(kind, item.id)
+    const key = `${kind}:${item.id}`
+    return (
+      <div
+        key={key}
+        className={`flex items-start gap-2 rounded-lg px-2 py-1.5 ${chosen ? 'bg-accent/10 ring-1 ring-accent/30' : ''}`}
+      >
+        {chosen !== null && (
+          <button
+            type="button"
+            disabled={!item.installed}
+            title={item.installed ? 'Распознавать этой моделью' : 'Сначала установите'}
+            onClick={() => void onPatch({ speech: { model: item.id } }).then(() => refreshSpeech())}
+            className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border disabled:opacity-30 ${
+              chosen ? 'border-accent' : 'border-line'
+            }`}
+          >
+            {chosen && <span className="h-2 w-2 rounded-full bg-accent" />}
+          </button>
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="text-[12.5px] text-ink">
+            {item.label}
+            <span className="ml-1.5 text-[11px] text-ink-faint">{humanSize(item.size)}</span>
+          </p>
+          <p className="text-[11px] leading-snug text-ink-faint">{item.hint}</p>
+        </div>
+        {job ? (
+          <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-ink-dim">
+            <Spinner size={12} />
+            {Math.round((job.progress ?? 0) * 100)}%
+          </span>
+        ) : item.installed ? (
+          <Button onClick={() => void remove(kind, item.id)} className="shrink-0 !h-7 !px-2 text-[11.5px]">
+            {doomed === key ? 'Точно удалить?' : 'Удалить'}
+          </Button>
+        ) : (
+          <Button
+            tone={kind === 'model' && item.id === 'turbo-q5' ? 'primary' : undefined}
+            onClick={() => void install(kind, item.id)}
+            className="shrink-0 !h-7 !px-2 text-[11.5px]"
+          >
+            Установить
+          </Button>
+        )}
+      </div>
+    )
+  }
+
+  const engines = status.engines.filter((item) => item.id === 'cpu' || status.nvidia || item.installed)
   return (
-    <div className="space-y-2">
-      {status?.engine ? (
-        <p className="truncate font-mono text-[11px] text-ink-faint" title={status.engine}>
-          {status.engine}
-        </p>
-      ) : (
-        <p className="text-[11.5px] leading-snug text-ink-faint">
-          Не подключено. Нужен Faster-Whisper-XXL: его ставит Subtitle Edit, или его можно скачать
-          отдельно и указать здесь.
-        </p>
-      )}
-      {status?.models.length ? (
+    <div className="space-y-3">
+      <p className="text-[11.5px] leading-snug text-ink-faint">
+        Нужно для субтитров по речи, поиска по словам и «Времени по речи» у надписей монтажа.
+        Ставится по желанию: программа и модели скачиваются в папку программы.
+      </p>
+      <div className="space-y-1">
+        <span className="label">Программа распознавания</span>
+        {engines.map((item) => row('engine', item, null))}
+      </div>
+      <div className="space-y-1">
+        <span className="label">Модель</span>
+        {status.models.map((item) => row('model', item, item.installed ? status.model === item.id : false))}
+      </div>
+      <div className="space-y-1">
+        <span className="label">Язык речи</span>
         <Dropdown
-          value={status.model ?? ''}
-          options={status.models.map((name) => ({ value: name, label: name }))}
-          onChange={(value) => void onPatch({ speech: { model: value } }).then(() => refreshSpeech())}
+          value={status.language}
+          options={status.languages}
+          onChange={(value) => void onPatch({ speech: { language: value } }).then(() => refreshSpeech())}
           className="field flex w-full items-center justify-between gap-2 text-left"
         >
-          <span className="truncate">Модель: {status.model}</span>
+          <span className="truncate">
+            {status.languages.find((item) => item.value === status.language)?.label ?? status.language}
+          </span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
         </Dropdown>
-      ) : null}
-      <Button onClick={() => void choose()} className="w-full">
-        Указать программу…
-      </Button>
-      <p className="text-[11.5px] leading-snug text-ink-faint">
-        Нужно для «Времени по речи» у надписей монтажа: слова подсвечиваются ровно тогда, когда их
-        произносят.
-      </p>
+        <p className="text-[11px] leading-snug text-ink-faint">
+          «Определить сам» ошибается на коротких кусках и на музыке — если речь на одном языке, лучше
+          указать его.
+        </p>
+      </div>
     </div>
   )
 }

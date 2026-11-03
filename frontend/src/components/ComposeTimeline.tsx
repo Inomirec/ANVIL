@@ -2394,11 +2394,17 @@ function ClipMenu({
         item(
           many ? `Вставить вид надписи (${state.selected.length})` : 'Вставить вид надписи',
           '',
-          () => state.pasteTextStyle(state.selected.length ? state.selected : [clipId]),
+          () => {
+            const ids = state.selected.length ? state.selected : [clipId]
+            state.pasteTextStyle(ids)
+            // У образца время слов — по речи: у целей его тоже расставляем
+            // по речи, каждой по своему звуку.
+            if (state.textStyleSpeech() && speech.status?.ready) void timeBySpeech(ids)
+          },
           !state.hasTextStyleCopy(),
         )}
       {clip.kind === 'text' &&
-        speech.status?.model &&
+        speech.status?.ready &&
         item(
           many ? `Время слов по речи (${state.selected.length})` : 'Время слов по речи',
           '',

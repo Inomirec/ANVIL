@@ -638,6 +638,9 @@ class ComposeClip(ComposeModel):
     align: Literal["left", "center", "right"] = "center"
     #: Выделенные слова: свой цвет букв или подложка под словом.
     highlights: list[TextHighlight] = Field(default_factory=list, max_length=200)
+    #: Время выделений расставлено по речи («Время по речи»). Сборке не нужно —
+    #: хранится, чтобы «Вставить вид надписи» расставлял время так же.
+    speech_timed: bool = False
     #: Где лежат выделения. Считает сервер перед сборкой
     #: (``compose.prepare_fills``), интерфейс их не шлёт.
     highlight_marks: list[HighlightMark] = Field(default_factory=list)

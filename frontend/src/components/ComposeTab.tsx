@@ -1,3 +1,4 @@
+import { ComposeSpeech } from './ComposeSpeech'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
@@ -1369,6 +1370,8 @@ export function ComposeTab() {
             loudnorm={loudnorm}
             onLoudnorm={setLoudnorm}
           />
+          {/* Речь — про весь монтаж, как и сборка: субтитры, поиск по словам. */}
+          <ComposeSpeech directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
           </>
           )}
 

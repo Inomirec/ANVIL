@@ -200,6 +200,8 @@ export interface ComposeClip {
   align?: 'left' | 'center' | 'right'
   /** Выделенные слова: свой цвет букв или подложка (`lib/highlights.ts`). */
   highlights?: TextHighlight[]
+  /** Время выделений расставлено по речи («Время по речи»), а не по буквам. */
+  speechTimed?: boolean
 
   /* --- заливка: только у клипов вида color ---------------------------- */
   /** Скругление углов в долях высоты кадра. Рамка и тень — те же поля, что у надписи. */
@@ -846,6 +848,8 @@ interface State extends Saved {
   pasteTextStyle: (ids: string[]) => void
   /** Место скопированной надписи в кадре (с ключами положения) — на эти. */
   pasteTextPlace: (ids: string[]) => void
+  /** У скопированной надписи время слов расставлено по речи. */
+  textStyleSpeech: () => boolean
   updateEffect: (clipId: string, effectId: string, patch: Partial<ClipEffect>) => void
   removeEffect: (clipId: string, effectId: string) => void
   /** Отразить по горизонтали или вертикали. */
@@ -861,6 +865,8 @@ interface State extends Saved {
   addColor: (color: string, trackId?: string, at?: number) => string
   /** Кладёт надпись под иглу: свой инструмент, файла ей не нужно. */
   addText: (trackId?: string, at?: number) => string
+  /** Надписи субтитров по речи — новой дорожкой сверху (`lib/speech.ts`). */
+  addCaptions: (items: Partial<ComposeClip>[]) => void
   addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
@@ -1066,6 +1072,8 @@ let textStyleClipboard: {
   fields: Partial<ComposeClip>
   highlight: Omit<TextHighlight, 'start' | 'end'> | null
   timed: boolean
+  /** Время слов — по речи: у целей его расставит «Время по речи». */
+  speech: boolean
   place: Pick<ComposeClip, 'x' | 'y'> & { anim: Partial<Record<'x' | 'y', AnimKey[]>> }
 } | null = null
 
@@ -1581,6 +1589,52 @@ export const useCompose = create<State>((set, get) => ({
       },
       target?.id,
     )
+  },
+
+  addCaptions(items) {
+    if (!items.length) return
+    get().mark()
+    const state = get()
+    // Своя дорожка сверху: на чужой надписи легли бы поверх клипов, а
+    // соседние на одной дорожке стали бы переходами.
+    let track: ComposeTrack | undefined
+    if (state.tracks.length < MAX_TRACKS) {
+      track = { id: nextId(), kind: 'video', clips: [], level: 1, name: 'Субтитры' }
+    }
+    const clips: ComposeClip[] = items.map((item) => ({
+      id: nextId(),
+      source: '',
+      name: TEXT_DEFAULTS.text,
+      kind: 'text',
+      start: 0,
+      duration: DEFAULT_TEXT_SECONDS,
+      sourceIn: 0,
+      sourceDuration: 0,
+      hasAudio: false,
+      volume: 1,
+      fadeIn: 0,
+      fadeOut: 0,
+      muted: true,
+      opacity: 1,
+      zoom: 1,
+      size: 1,
+      sizeY: 0,
+      ratio: 0,
+      x: 0.5,
+      y: 0.5,
+      ...TEXT_DEFAULTS,
+      ...effectDefaults(state.height),
+      ...item,
+    }))
+    set((now) => {
+      if (track) return { tracks: settle([{ ...track, clips }, ...now.tracks]), selected: clips.map((clip) => clip.id) }
+      const top = now.tracks.find((one) => one.kind === 'video')
+      return {
+        tracks: settle(now.tracks.map((one) => (one.id === top?.id ? { ...one, clips: [...one.clips, ...clips] } : one))),
+        selected: clips.map((clip) => clip.id),
+      }
+    })
+    save(get())
   },
 
   addColor(color, trackId, at) {
@@ -2125,6 +2179,7 @@ export const useCompose = create<State>((set, get) => ({
           ) as Partial<ComposeClip>,
           highlight: text.highlights?.length ? styleOf(text.highlights[0]) : null,
           timed: (text.highlights ?? []).some((item) => item.shownFrom != null || item.shownTo != null),
+          speech: Boolean(text.speechTimed && text.highlights?.length),
           place: {
             x: text.x,
             y: text.y,
@@ -2597,6 +2652,10 @@ export const useCompose = create<State>((set, get) => ({
 
   hasTextStyleCopy() {
     return textStyleClipboard !== null
+  },
+
+  textStyleSpeech() {
+    return Boolean(textStyleClipboard?.speech)
   },
 
   pasteTextStyle(ids) {

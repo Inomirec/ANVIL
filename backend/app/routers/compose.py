@@ -451,8 +451,39 @@ async def font_missing(request: GlyphCheck) -> dict[str, str]:
 
 @router.get("/speech")
 async def speech_status() -> dict:
-    """Подключён ли Whisper и какие у него модели (`core/speech.py`)."""
+    """Что из распознавания речи установлено и что можно поставить (`core/speech.py`)."""
     return await asyncio.to_thread(speech.status)
+
+
+class SpeechItem(BaseModel):
+    kind: str
+    id: str
+
+
+@router.post("/speech/install")
+async def speech_install(request: SpeechItem) -> dict:
+    """Ставит программу распознавания или модель — задачей в очереди."""
+    names = {item.id: item.label for item in (*speech.ENGINES, *speech.MODELS)}
+    if request.id not in names:
+        raise HTTPException(404, "Такого нет в списке")
+    title = (
+        f"Установка модели {names[request.id]}" if request.kind == "model"
+        else f"Установка распознавания речи ({names[request.id]})"
+    )
+    return pipeline.submit_speech_install(request.kind, request.id, title).to_dict()
+
+
+@router.post("/speech/remove")
+async def speech_remove(request: SpeechItem) -> dict:
+    await asyncio.to_thread(speech.remove, request.kind, request.id)
+    return await asyncio.to_thread(speech.status)
+
+
+async def _transcript(source: str, language: str = "", translate: bool = False) -> dict:
+    try:
+        return await speech.transcript(source, language, translate)
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 class SpeechCaption(BaseModel):
@@ -478,16 +509,13 @@ class SpeechTiming(BaseModel):
 async def speech_timing(request: SpeechTiming) -> dict:
     """Время каждого слова надписей по речи — секунды от начала надписи.
 
-    Файл расшифровывается целиком один раз (кэш в `speech.words`), дальше
+    Файл расшифровывается целиком один раз (`speech.transcript`), дальше
     каждая надпись только сопоставляется со словами речи. Надпись, слов
     которой в речи нет, получает ``error`` — остальные от неё не страдают.
     """
     results = []
     for caption in request.captions:
-        try:
-            spoken = await speech.words(caption.source, request.language)
-        except RuntimeError as exc:
-            raise HTTPException(422, str(exc)) from exc
+        spoken = (await _transcript(caption.source, request.language))["words"]
         placed = speech.align(caption.text, spoken, caption.begin, caption.end)
         if placed is None:
             results.append({"id": caption.id, "error": "Слов надписи нет в речи под ней"})
@@ -505,6 +533,107 @@ async def speech_timing(request: SpeechTiming) -> dict:
             ],
         })
     return {"captions": results}
+
+
+class SpeechPiece(BaseModel):
+    """Клип со звуком на таймлайне: какой кусок файла где звучит."""
+
+    source: str
+    #: Секунды файла: откуда и докуда звучит.
+    begin: float
+    end: float
+    #: С какой секунды монтажа он звучит.
+    start: float
+    speed: float = 1.0
+
+
+class SpeechLines(BaseModel):
+    pieces: list[SpeechPiece]
+    language: str = ""
+    translate: bool = False
+    #: По слову на субтитр, а не по фразам.
+    words: bool = False
+
+
+async def _timeline_lines(request: SpeechLines) -> list[dict]:
+    """Фразы речи монтажа — секунды монтажа, по всем кускам со звуком."""
+    lines: list[dict] = []
+    for piece in request.pieces:
+        found = await _transcript(piece.source, request.language, request.translate)
+        speed = piece.speed or 1.0
+        inside = [
+            item for item in found["words"]
+            if item["start"] >= piece.begin - 0.05 and item["start"] < piece.end
+        ]
+        for line in speech.phrases(inside, request.words):
+            lines.append({
+                "start": round(piece.start + (line["start"] - piece.begin) / speed, 3),
+                "end": round(piece.start + (min(line["end"], piece.end) - piece.begin) / speed, 3),
+                "text": line["text"],
+            })
+    lines.sort(key=lambda item: item["start"])
+    return lines
+
+
+@router.post("/speech/lines")
+async def speech_lines(request: SpeechLines) -> dict:
+    """Субтитры для таймлайна: фразы (или слова) речи со временем монтажа."""
+    return {"lines": await _timeline_lines(request)}
+
+
+class SpeechSrt(SpeechLines):
+    directory: str | None = None
+    name: str = "Субтитры"
+
+
+@router.post("/speech/srt")
+async def speech_srt(request: SpeechSrt) -> dict:
+    """Субтитры монтажа файлом .srt — туда же, куда ляжет готовый ролик."""
+    lines = await _timeline_lines(request)
+    if not lines:
+        raise HTTPException(422, "В звуке монтажа не нашлось речи")
+    folder = Path(request.directory).expanduser() if request.directory else fsutil.downloads_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    name = fsutil.sanitize_name(request.name, fallback="Субтитры")
+    target = fsutil.unique_path(folder / f"{name}.srt")
+    await asyncio.to_thread(target.write_text, speech.srt(lines), "utf-8")
+    return {"path": str(target), "count": len(lines)}
+
+
+class SpeechSearch(BaseModel):
+    pieces: list[SpeechPiece]
+    query: str
+    language: str = ""
+
+
+@router.post("/speech/search")
+async def speech_search(request: SpeechSearch) -> dict:
+    """Где в монтаже звучат слова ``query`` — время монтажа и фраза вокруг.
+
+    Ищем по словам без регистра и знаков («ё» = «е»), а запрос из нескольких
+    слов — подряд.
+    """
+    wanted = [speech._norm(part) for part in request.query.split() if speech._norm(part)]
+    if not wanted:
+        return {"hits": []}
+    hits = []
+    for piece in request.pieces:
+        found = (await _transcript(piece.source, request.language))["words"]
+        norms = [speech._norm(item["word"]) for item in found]
+        speed = piece.speed or 1.0
+        for index in range(len(found) - len(wanted) + 1):
+            moment = found[index]["start"]
+            if moment < piece.begin - 0.05 or moment >= piece.end:
+                continue
+            if all(norms[index + step].startswith(word) if step == len(wanted) - 1 else norms[index + step] == word
+                   for step, word in enumerate(wanted)):
+                around = found[max(0, index - 4): index + len(wanted) + 4]
+                hits.append({
+                    "time": round(piece.start + (moment - piece.begin) / speed, 3),
+                    "text": " ".join(item["word"] for item in around),
+                })
+    hits.sort(key=lambda item: item["time"])
+    return {"hits": hits[:200]}
 
 
 @router.get("/fonts/file")

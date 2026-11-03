@@ -72,16 +72,12 @@ class ExportSettings(BaseModel):
 
 
 class SpeechSettings(BaseModel):
-    """Распознавание речи внешним Whisper (`core/speech.py`)."""
+    """Распознавание речи (`core/speech.py`)."""
 
-    #: Путь к ``faster-whisper-xxl.exe``. Пусто — искать там, куда его ставит
-    #: Subtitle Edit.
-    engine: str | None = None
-    #: Модель — имя папки ``faster-whisper-<имя>`` в ``_models``. Пусто — лучшая из найденных.
+    #: Модель из списка `speech.MODELS`. Пусто — первая установленная.
     model: str = ""
-    #: Как запускать на этом компьютере: обычный режим, ``float32`` или ``cpu``.
-    #: Подбирается сам при первой расшифровке и запоминается.
-    mode: str = ""
+    #: Язык речи: код Whisper или ``auto`` — определять самому.
+    language: str = "auto"
 
 
 class Settings(BaseModel):

@@ -812,13 +812,16 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
           active={false}
           disabled={!text.trim()}
           title="Слово за словом: подсветить слова по очереди на всю длину надписи. Время делится по числу букв — это черновик, подгоните его под речь"
-          onClick={() => save(wordByWord(text, clip.duration, style))}
+          onClick={() => {
+            mark()
+            updateClip(clip.id, { highlights: wordByWord(text, clip.duration, style), speechTimed: false })
+          }}
         >
           <MicVocal size={14} />
         </IconToggle>
         {/* Время по голосу — только когда Whisper подключён: без него
             кнопка ничего бы не умела. */}
-        {speech.status?.model && (
+        {speech.status?.ready && (
           <IconToggle
             active={false}
             disabled={!text.trim() || speech.busy}

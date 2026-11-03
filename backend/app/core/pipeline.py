@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from ..models import (
 )
 from . import (
     benchmark, binaries, compose, download, encode, fsutil, images, presets,
-    toolchain, trash,
+    speech, toolchain, trash,
 )
 from .events import bus
 from .jobs import Job, JobContext, failure_text, manager, run_ffmpeg
@@ -740,6 +741,83 @@ def submit_benchmark() -> Job:
         runner=runner,
         pool="download",
         meta={"benchmark": True},
+    )
+
+
+def submit_speech_install(kind: str, ident: str, title: str) -> Job:
+    """Программа распознавания речи или модель — обычной задачей в очереди."""
+
+    async def runner(ctx: JobContext) -> None:
+        async def report(value: float, message: str) -> None:
+            ctx.progress(value, message)
+
+        ctx.job.output = await speech.install(kind, ident, report)
+
+    return manager.submit(
+        kind="download",
+        title=title,
+        runner=runner,
+        pool="download",
+        meta={"speech": kind, "speechId": ident},
+    )
+
+
+def submit_transcription(
+    source: Path, model: str, language: str, translate: bool, target: Path, waiting: asyncio.Future
+) -> Job:
+    """Расшифровка речи файла — задачей в очереди, чтобы была видна полоса готовности."""
+
+    async def runner(ctx: JobContext) -> None:
+        result = await speech.run_transcription(ctx, source, language, translate, target, waiting)
+        ctx.meta(words=len(result["words"]))
+        ctx.log(f"Распознано слов: {len(result['words'])}")
+
+    return manager.submit(
+        kind="download",
+        title=f"Распознавание речи · {source.name}",
+        runner=runner,
+        pool="download",
+        source=str(source),
+        meta={"speech": "transcribe", "model": model},
+    )
+
+
+def submit_subtitles(source: Path, language: str, translate: bool, by_words: bool, output: Path | None) -> Job:
+    """Субтитры файлом .srt по речи ролика — рядом с обработанными файлами."""
+
+    async def runner(ctx: JobContext) -> None:
+        item = speech.model()
+        if item is None or speech.engine() is None:
+            raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
+        wanted = language or config.load().speech.language or "auto"
+        translated = translate and item.translates
+        folder = output or fsutil.default_output_dir(source)
+        folder.mkdir(parents=True, exist_ok=True)
+        place = fsutil.unique_path(folder / f"{source.stem}.srt", reserve=True)
+        try:
+            cache = speech._cache_file(source, item, wanted, translated)
+            if cache.exists():
+                result = json.loads(cache.read_text("utf-8"))
+            else:
+                loop = asyncio.get_running_loop()
+                result = await speech.run_transcription(
+                    ctx, source, wanted, translated, cache, loop.create_future()
+                )
+            items = speech.phrases(result["words"], by_words)
+            place.write_text(speech.srt(items), "utf-8")
+        finally:
+            fsutil.release_path(place)
+        ctx.job.output = str(place)
+        ctx.meta(subtitles=len(items))
+        ctx.progress(1.0, f"Готово · субтитров: {len(items)}")
+
+    return manager.submit(
+        kind="download",
+        title=f"Субтитры · {source.name}",
+        runner=runner,
+        pool="download",
+        source=str(source),
+        meta={"speech": "subtitles"},
     )
 
 
