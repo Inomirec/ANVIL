@@ -2395,6 +2395,13 @@ function ClipMenu({
           () => state.pasteTextStyle(state.selected.length ? state.selected : [clipId]),
           !state.hasTextStyleCopy(),
         )}
+      {clip.kind === 'text' &&
+        item(
+          many ? `Вставить позицию надписи (${state.selected.length})` : 'Вставить позицию надписи',
+          '',
+          () => state.pasteTextPlace(state.selected.length ? state.selected : [clipId]),
+          !state.hasTextStyleCopy(),
+        )}
       {(clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio') && (
         <>
           <div className="my-1 h-px bg-line-soft" />

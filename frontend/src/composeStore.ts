@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
-import { restyled, shiftHighlights, styleOf, type TextHighlight } from './lib/highlights'
+import { restyled, shiftHighlights, styleOf, wordByWord, type TextHighlight } from './lib/highlights'
 import { effectKind } from './composeEffects'
 import {
   CROP_FIELDS,
@@ -844,6 +844,8 @@ interface State extends Saved {
   hasTextStyleCopy: () => boolean
   /** Шрифт, обводка, тень, подложка и вид выделения скопированной надписи — на эти. */
   pasteTextStyle: (ids: string[]) => void
+  /** Место скопированной надписи в кадре (с ключами положения) — на эти. */
+  pasteTextPlace: (ids: string[]) => void
   updateEffect: (clipId: string, effectId: string, patch: Partial<ClipEffect>) => void
   removeEffect: (clipId: string, effectId: string) => void
   /** Отразить по горизонтали или вертикали. */
@@ -1056,9 +1058,16 @@ let keyClipboard: { kind: string; fields: Record<string, AnimKey[]> } | null = n
 
 /** Скопированные эффекты вместе с ключами их настроек. */
 let effectClipboard: { effects: ClipEffect[]; keys: Record<string, AnimKey[]> } | null = null
-/** Вид скопированной надписи (`TEXT_STYLE_FIELDS` и вид выделения). */
-let textStyleClipboard: { fields: Partial<ComposeClip>; highlight: Omit<TextHighlight, 'start' | 'end'> | null } | null =
-  null
+/**
+ * Вид и место скопированной надписи: `TEXT_STYLE_FIELDS`, вид выделения,
+ * было ли оно «слово за словом» (`timed`) и положение с его ключами.
+ */
+let textStyleClipboard: {
+  fields: Partial<ComposeClip>
+  highlight: Omit<TextHighlight, 'start' | 'end'> | null
+  timed: boolean
+  place: Pick<ComposeClip, 'x' | 'y'> & { anim: Partial<Record<'x' | 'y', AnimKey[]>> }
+} | null = null
 
 /**
  * Что переносит «Вставить вид надписи»: всё, что про вид букв. Текст, место,
@@ -2115,6 +2124,14 @@ export const useCompose = create<State>((set, get) => ({
             TEXT_STYLE_FIELDS.filter((field) => text[field] !== undefined).map((field) => [field, text[field]]),
           ) as Partial<ComposeClip>,
           highlight: text.highlights?.length ? styleOf(text.highlights[0]) : null,
+          timed: (text.highlights ?? []).some((item) => item.shownFrom != null || item.shownTo != null),
+          place: {
+            x: text.x,
+            y: text.y,
+            anim: Object.fromEntries(
+              (['x', 'y'] as const).filter((field) => text.anim?.[field]?.length).map((field) => [field, text.anim![field]]),
+            ),
+          },
         }
       : null
     return clipboard.length
@@ -2595,13 +2612,39 @@ export const useCompose = create<State>((set, get) => ({
                 ...clip,
                 ...copy.fields,
                 // Выделенные слова у надписи свои, вид у них — скопированный.
-                highlights:
-                  copy.highlight && clip.highlights?.length
+                // У источника «слово за словом», а здесь выделений нет — их
+                // раскладываем заново: по своему тексту и своей длине.
+                highlights: !copy.highlight
+                  ? clip.highlights
+                  : clip.highlights?.length
                     ? restyled(clip.highlights, copy.highlight)
-                    : clip.highlights,
+                    : copy.timed
+                      ? wordByWord(clip.text ?? '', clip.duration, copy.highlight)
+                      : clip.highlights,
               }
             : clip,
         ),
+      })),
+    }))
+    save(get())
+  },
+
+  pasteTextPlace(ids) {
+    const copy = textStyleClipboard
+    if (!copy) return
+    get().mark()
+    set((state) => ({
+      tracks: state.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) => {
+          if (!ids.includes(clip.id) || clip.kind !== 'text') return clip
+          // Ключи положения — как у источника: были — переносятся, не было —
+          // свои снимаются, иначе надпись уехала бы с нужного места по ним.
+          const anim = { ...(clip.anim ?? {}) }
+          delete anim.x
+          delete anim.y
+          return { ...clip, x: copy.place.x, y: copy.place.y, anim: { ...anim, ...copy.place.anim } }
+        }),
       })),
     }))
     save(get())
