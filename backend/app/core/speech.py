@@ -327,7 +327,7 @@ def remove(kind: str, ident: str) -> None:
 def _cache_file(source: Path, item: Model, language: str, translate: bool) -> Path:
     stat = source.stat()
     stamp = json.dumps(
-        ["cpp2", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
+        ["cpp3", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
     )
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
@@ -412,12 +412,51 @@ async def _transcribe(ctx: Any, source: Path, language: str, translate: bool) ->
             args.append("-tr")
         ctx.progress(0.03, f"Распознаю речь · {item.label}")
         await _run(ctx, args, "Распознавание не удалось", progress=True)
+        result = _read(folder / "out.json")
+        if not _looped(result["segments"]):
+            return result
+        # Модель сорвалась в повтор: подсматривая в свой же прошлый текст, она
+        # повторяет одну фразу по кругу (на японской серии — 567 раз подряд).
+        # Заново — без прошлого текста (`-mc 0`): петель так не бывает, но
+        # теряются знаки препинания и заглавные, поэтому это запасной путь,
+        # а не обычный (замер моделей, 4 ноября).
+        log.warning("Распознавание %s зациклилось — повторяю без контекста", source.name)
+        ctx.progress(0.03, "Модель зациклилась — распознаю заново")
+        await _run(ctx, args + ["-mc", "0"], "Распознавание не удалось", progress=True)
         return _read(folder / "out.json")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
 _PERCENT = re.compile(r"progress\s*=\s*(\d+)%")
+
+
+def _looped(segments: list[dict[str, Any]]) -> bool:
+    """Сорвалась ли модель в повтор: одна фраза трижды подряд или кусок из
+    нескольких слов, повторённый внутри одной фразы трижды."""
+    texts = [_norm_text(item["text"]) for item in segments]
+    for first, second, third in zip(texts, texts[1:], texts[2:]):
+        if first and first == second == third:
+            return True
+    for text in texts:
+        # Японский и китайский — без пробелов: повтор ищем по знакам.
+        if _cjk(text) and _REPEAT.search(text.replace(" ", "")):
+            return True
+        words = text.split()
+        for size in range(2, 7):
+            for start in range(0, len(words) - size * 3 + 1):
+                piece = words[start:start + size]
+                if words[start + size:start + 2 * size] == piece == words[start + 2 * size:start + 3 * size]:
+                    return True
+    return False
+
+
+#: Кусок из четырёх и больше знаков три раза подряд.
+_REPEAT = re.compile(r"(.{4,}?)\1\1")
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(_norm(word) for word in text.split() if _norm(word))
 
 
 async def _run(ctx: Any, args: list[str], failure: str, progress: bool = False) -> None:
