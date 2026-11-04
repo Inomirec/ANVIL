@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { ChevronDown, FileText } from 'lucide-react'
+import { FileText } from 'lucide-react'
 import { api } from '../lib/api'
 import { canTranslate, openSettings, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
-import { Button, Dropdown, Section, Segmented, Toggle } from './ui'
+import { Button, Section, Segmented, Toggle } from './ui'
+import { Choice } from './ComposeRender'
 import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
 /**
@@ -33,9 +34,8 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
     }
   }
 
-  const label = status?.languages.find((item) => item.value === language)?.label ?? language
   return (
-    <Section title="Субтитры · Whisper" id="export.subtitles" summary={status?.ready ? label : 'не установлено'}>
+    <Section title="Субтитры · Whisper" id="export.subtitles" summary={status?.ready ? undefined : 'не установлено'}>
       {!status?.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
@@ -48,18 +48,13 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <span className="shrink-0 text-[12px] text-ink-dim">Язык</span>
-            <Dropdown
-              value={language}
-              options={status.languages}
-              onChange={setLanguage}
-              className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
-            >
-              <span className="truncate">{label}</span>
-              <ChevronDown size={13} className="shrink-0 text-ink-faint" />
-            </Dropdown>
-          </div>
+          <Choice
+            label="Язык"
+            hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
+            value={language}
+            options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
+            onChange={setLanguage}
+          />
           <Segmented
             value={words ? 'words' : 'phrases'}
             onChange={(value) => {
@@ -68,7 +63,7 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
             }}
             options={[
               { value: 'phrases', label: 'Фразами' },
-              { value: 'words', label: 'По одному слову' },
+              { value: 'words', label: 'По слову' },
             ]}
           />
           {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}

@@ -278,13 +278,18 @@ export async function captionsFromSpeech(options: {
   // Yu Gothic есть в каждой Windows 10 и 11 и пишет и их, и латиницу.
   const cjk = answer.lines.some((line) => /[぀-ヿ㐀-鿿]/.test(line.text))
   const ids = useCompose.getState().addCaptions(
-    answer.lines.map((line) => ({
+    answer.lines.map((line, index) => ({
       ...TEXT_DEFAULTS,
       ...(cjk ? { font: 'Yu Gothic' } : {}),
       text: line.text,
       name: line.text.split('\n')[0],
       start: line.start,
-      duration: Math.max(0.2, line.end - line.start),
+      // Не длиннее, чем до следующего: внахлёст на одной дорожке — это
+      // переход, и в кадре стояли бы оба субтитра сразу.
+      duration: Math.max(
+        0.04,
+        Math.min(Math.max(0.2, line.end - line.start), (answer.lines[index + 1]?.start ?? Infinity) - line.start),
+      ),
       y: 0.82,
     })),
   )

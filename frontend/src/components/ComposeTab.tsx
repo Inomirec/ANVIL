@@ -928,11 +928,10 @@ export function ComposeTab() {
     // Пока файл читается, у курсора висит подпись: файл ложится на дорожку не
     // мгновенно, и без этого кажется, что окно зависло. Одного вида курсора
     // мало — его смену легко не заметить.
+    // Подписи «собираю кадр» у курсора нет: она всплывала на каждое нажатие
+    // по таймлайну и раздражала — сборку кадра видно по курсору.
     <div className={`relative flex h-full ${adding || slowFrame ? 'cursor-progress' : ''}`}>
       {adding && <BusyMark from={adding} text="читаю файл…" />}
-      {!adding && slowFrame && (
-        <BusyMark from={{ x: 24, y: 24 }} text="собираю кадр…" />
-      )}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Окно просмотра.
 
@@ -1303,8 +1302,8 @@ export function ComposeTab() {
             id="compose.frame"
             summary={
               custom
-                ? `${width}×${height} · ${fpsLabel(fps)} к/с`
-                : `${quality}p · ${turned ? shape.split(':').reverse().join(':') : shape} · ${fpsLabel(fps)} к/с`
+                ? `${width}×${height}`
+                : `${quality}p · ${turned ? shape.split(':').reverse().join(':') : shape}`
             }
             action={
               <div className="flex items-center gap-1.5">

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown, Captions, FileText, Search } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import {
   canTranslate,
   captionsFromSpeech,
@@ -12,7 +12,8 @@ import {
 } from '../lib/speech'
 import { frameCode } from '../lib/scenes'
 import { useCompose } from '../composeStore'
-import { Button, Dropdown, Section, Segmented, Spinner, Toggle } from './ui'
+import { Button, Section, Segmented, Spinner, Toggle } from './ui'
+import { Choice } from './ComposeRender'
 import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
 const WORDS_KEY = 'sgh.speechWords'
@@ -70,7 +71,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const [hits, setHits] = useState<{ time: number; text: string }[] | null>(null)
 
   const translating = translate && canTranslate(status)
-  const language = status?.languages.find((item) => item.value === languageCode)
 
   async function find() {
     if (!query.trim()) return
@@ -78,11 +78,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   }
 
   return (
-    <Section
-      title="Субтитры · Whisper"
-      id="compose.speech"
-      summary={status?.ready ? language?.label : 'не установлено'}
-    >
+    <Section title="Субтитры · Whisper" id="compose.speech" summary={status?.ready ? undefined : 'не установлено'}>
       {!status?.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
@@ -95,31 +91,24 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <span className="shrink-0 text-[12px] text-ink-dim">Язык</span>
-            <Dropdown
+          {/* Язык и дорожка — одной строкой, как «Скорость» и «Контейнер».
+              Дорожка — какую слушать: в сложном монтаже звук разный —
+              озвучка, музыка, звуки, вставки на другом языке. */}
+          <div className="flex gap-2">
+            <Choice
+              label="Язык"
+              hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
               value={languageCode}
-              options={status.languages}
+              options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
               onChange={setLanguage}
-              className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
-            >
-              <span className="truncate">{language?.label ?? languageCode}</span>
-              <ChevronDown size={13} className="shrink-0 text-ink-faint" />
-            </Dropdown>
-          </div>
-          {/* Какую дорожку слушать: в сложном монтаже звук разный — озвучка,
-              музыка, звуки, вставки на другом языке. */}
-          <div className="flex items-center gap-2">
-            <span className="shrink-0 text-[12px] text-ink-dim">Слушать</span>
-            <Dropdown
+            />
+            <Choice
+              label="Дорожка"
+              hint="Какую дорожку слушать: озвучку, а не музыку и звуки"
               value={listened ?? ''}
-              options={trackOptions}
+              options={trackOptions.length ? trackOptions : [{ value: '', label: listenedLabel }]}
               onChange={setTrack}
-              className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
-            >
-              <span className="truncate">{listenedLabel}</span>
-              <ChevronDown size={13} className="shrink-0 text-ink-faint" />
-            </Dropdown>
+            />
           </div>
           <Segmented
             value={words ? 'words' : 'phrases'}
@@ -129,7 +118,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             }}
             options={[
               { value: 'phrases', label: 'Фразами', title: 'Субтитр — фраза: до конца предложения, паузы или двух строк' },
-              { value: 'words', label: 'По одному слову', title: 'Субтитр — одно слово, как в коротких роликах' },
+              { value: 'words', label: 'По слову', title: 'Субтитр — одно слово, как в коротких роликах' },
             ]}
           />
           {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
@@ -141,7 +130,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
                 setTimed(value)
                 remember(TIMED_KEY, value)
               }}
-              label="Сразу подсветить слова по речи"
+              label="Подсветка слов по речи"
               hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
             />
           )}
@@ -165,7 +154,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               title={`Надписи по ${words ? 'словам' : 'фразам'} речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`}
               onClick={() => void captionsFromSpeech({ translate: translating, words, timed, ...shapeFields(shape) })}
             >
-              {busy ? <Spinner size={13} /> : <Captions size={13} />}
+              {busy && <Spinner size={13} />}
               На таймлайн
             </Button>
             <Button
@@ -173,7 +162,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               title={`Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`}
               onClick={() => void srtFromSpeech({ translate: translating, words, directory, name, ...shapeFields(shape) })}
             >
-              <FileText size={13} />
               Файлом .srt
             </Button>
           </div>
@@ -184,12 +172,31 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               void find()
             }}
           >
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Найти слово в речи"
-              className="field min-w-0 flex-1"
-            />
+            <span className="relative min-w-0 flex-1">
+              <input
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  // Стёрли искомое — прежние находки больше ни к чему.
+                  if (!event.target.value.trim()) setHits(null)
+                }}
+                placeholder="Найти слово в речи"
+                className="field w-full pr-7"
+              />
+              {query && (
+                <button
+                  type="button"
+                  title="Очистить"
+                  onClick={() => {
+                    setQuery('')
+                    setHits(null)
+                  }}
+                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-faint hover:text-ink"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </span>
             <Button type="submit" disabled={busy || !query.trim()} title="Где в монтаже это говорят">
               <Search size={13} />
             </Button>

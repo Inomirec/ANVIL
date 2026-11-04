@@ -707,14 +707,16 @@ def _lines(group: list[dict[str, Any]], two_lines: bool) -> str:
     """Текст фразы: длинная — в две строки, и нижняя не короче верхней.
 
     Нижняя строка длиннее или равна верхней — так субтитр стоит «пирамидой»
-    и не кажется оборванным. Из подходящих мест разреза берём самое ровное,
+    и не кажется оборванным; в каждой строке не меньше двух слов. Из подходящих мест разреза берём самое ровное,
     а запятая в конце верхней строки перевешивает разницу в пару знаков.
     """
     text = _join([item["word"] for item in group])
-    if not two_lines or _width(text) <= LINE_CHARS or len(group) < 2:
+    if not two_lines or _width(text) <= LINE_CHARS or len(group) < 4:
         return text
     best: tuple[float, int] | None = None
-    for cut in range(1, len(group)):
+    # В верхней строке — не меньше двух слов: одинокое слово сверху
+    # выглядит обрывком.
+    for cut in range(2, len(group) - 1):
         top = _width(_join([item["word"] for item in group[:cut]]))
         bottom = _width(_join([item["word"] for item in group[cut:]]))
         if bottom < top:
@@ -813,8 +815,12 @@ def phrases(
     ]
     # Субтитр держится до начала следующего, если пауза между ними короткая:
     # мигающая пустота между фразами читается хуже.
+    # Налезать на следующий нельзя вовсе: два субтитра на одной дорожке
+    # внахлёст монтаж понимает как переход, и в кадре стоят оба сразу.
+    # Налезал продлённый до 0.3 с короткий («Да.») и тот, у кого конец
+    # слова по звуку позже начала следующего.
     for before, after in zip(out, out[1:]):
-        if 0 <= after["start"] - before["end"] < 0.5:
+        if before["end"] > after["start"] or after["start"] - before["end"] < 0.5:
             before["end"] = after["start"]
     return out
 

@@ -94,7 +94,7 @@ export function PhraseShapeFields({ shape, onChange }: { shape: PhraseShape; onC
       <Toggle
         checked={shape.twoLines}
         onChange={(twoLines) => onChange({ ...shape, twoLines })}
-        label="Длинные фразы в две строки"
+        label="Длинные в две строки"
         hint="Фраза длиннее строки делится на две, и нижняя не короче верхней — субтитр стоит ровно и не выглядит оборванным."
       />
     </div>
