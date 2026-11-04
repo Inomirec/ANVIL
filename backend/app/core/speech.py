@@ -114,6 +114,25 @@ LANGUAGES = (
     ("it", "Итальянский"), ("ko", "Корейский"), ("zh", "Китайский"),
 )
 
+#: Подсказка о стиле текста на языке речи. Whisper пишет так, как начат
+#: текст: без подсказки он то и дело выдаёт сплошной поток строчных слов
+#: без точек и запятых (проверено: минута русской речи — ни одного знака), а
+#: на знаках держится деление на фразы. С подсказкой — знаки и заглавные.
+#: Без языка («Автоматически») подсказки нет: чужой язык в ней сбивал бы
+#: определение языка.
+_STYLE_PROMPTS = {
+    "ru": "Привет. Это обычная речь, с запятыми и точками.",
+    "en": "Hello. This is ordinary speech, with commas and periods.",
+    "ja": "こんにちは。これは普通の話し言葉です、句読点もあります。",
+    "uk": "Привіт. Це звичайна мова, з комами та крапками.",
+    "de": "Hallo. Das ist ganz normale Sprache, mit Kommas und Punkten.",
+    "fr": "Bonjour. Ceci est un discours ordinaire, avec des virgules et des points.",
+    "es": "Hola. Esto es habla normal, con comas y puntos.",
+    "it": "Ciao. Questo è un discorso normale, con virgole e punti.",
+    "ko": "안녕하세요. 이것은 평범한 말입니다, 쉼표와 마침표가 있습니다.",
+    "zh": "你好。这是普通的说话，有逗号和句号。",
+}
+
 #: На сколько DTW отстаёт от начала голоса (см. начало файла).
 _DTW_LAG = 0.12
 
@@ -327,7 +346,7 @@ def remove(kind: str, ident: str) -> None:
 def _cache_file(source: Path, item: Model, language: str, translate: bool) -> Path:
     stat = source.stat()
     stamp = json.dumps(
-        ["cpp3", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
+        ["cpp5", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
     )
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
@@ -410,19 +429,28 @@ async def _transcribe(ctx: Any, source: Path, language: str, translate: bool) ->
         ]
         if translate and item.translates:
             args.append("-tr")
+        # Короткая память о своём тексте (128 токенов вместо всего) и
+        # подсказка о стиле в каждом окне: с полной памятью модель срывалась в
+        # повтор (японские серии, скачки), без памяти — теряла знаки
+        # препинания. Сверено на шести файлах (русский, японский; речь, песни,
+        # скачки): петель нет, знаки на месте, текста не меньше.
+        args += ["-mc", "128"]
+        if language in _STYLE_PROMPTS:
+            args += ["--carry-initial-prompt", "--prompt", _STYLE_PROMPTS[language]]
         ctx.progress(0.03, f"Распознаю речь · {item.label}")
         await _run(ctx, args, "Распознавание не удалось", progress=True)
         result = _read(folder / "out.json")
         if not _looped(result["segments"]):
             return result
-        # Модель сорвалась в повтор: подсматривая в свой же прошлый текст, она
-        # повторяет одну фразу по кругу (на японской серии — 567 раз подряд).
-        # Заново — без прошлого текста (`-mc 0`): петель так не бывает, но
-        # теряются знаки препинания и заглавные, поэтому это запасной путь,
-        # а не обычный (замер моделей, 4 ноября).
+        # Модель всё же сорвалась в повтор одной фразы по кругу. Заново — без
+        # прошлого текста (`-mc 0`): петель так не бывает, но теряются знаки
+        # препинания и заглавные, поэтому это запасной путь, а не обычный.
         log.warning("Распознавание %s зациклилось — повторяю без контекста", source.name)
         ctx.progress(0.03, "Модель зациклилась — распознаю заново")
-        await _run(ctx, args + ["-mc", "0"], "Распознавание не удалось", progress=True)
+        fallback = [arg for arg in args if arg != "--carry-initial-prompt"]
+        index = fallback.index("-mc")
+        fallback[index + 1] = "0"
+        await _run(ctx, fallback, "Распознавание не удалось", progress=True)
         return _read(folder / "out.json")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
