@@ -85,7 +85,7 @@ MODELS = (
         "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "large.v3.turbo", False,
     ),
     Model(
-        "turbo", "Large v3 Turbo", "Та же, без сжатия: чуть точнее, втрое тяжелее.",
+        "turbo", "Large v3 Turbo", "Та же, без сжатия: точность та же, а весит втрое больше.",
         "ggml-large-v3-turbo.bin", 1_624_555_275,
         "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", "large.v3.turbo", False,
     ),
