@@ -458,6 +458,7 @@ export function Modal({
   title,
   children,
   wide,
+  sidebar,
   steady,
 }: {
   open: boolean
@@ -465,6 +466,9 @@ export function Modal({
   title: string
   children: ReactNode
   wide?: boolean
+  /** Окно с колонкой глав слева и одной колонкой настроек справа: узкое и
+      высокое, а не широкое — две колонки настроек выглядели тесно. */
+  sidebar?: boolean
   /**
    * Постоянная высота: окно не растёт, когда внутри раскрывают подсказку, а
    * прокручивается внутри. Иначе окно с длинным списком прыгало по экрану.
@@ -488,7 +492,7 @@ export function Modal({
     >
       <div
         className={`animate-in-up flex max-h-[86vh] w-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl ${
-          wide ? 'max-w-4xl' : 'max-w-lg'
+          sidebar ? 'max-w-2xl' : wide ? 'max-w-4xl' : 'max-w-lg'
         } ${steady ? 'h-[86vh]' : ''}`}
       >
         <header className="flex items-center justify-between border-b border-line-soft px-5 py-3.5">

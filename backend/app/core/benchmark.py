@@ -29,6 +29,13 @@ IMAGES = 12
 
 #: Какие значения проверяем. Выше числа потоков процессора не лезем.
 VIDEO_LEVELS = (1, 2, 3, 4)
+#: Для видеокарты — свои: кодирует она, процессору остаётся читать файл, и
+#: потоки процессора тут не предел. На RTX 5070 Ti: 1 — 3.9 с, 2 — 2.4,
+#: 3 — 2.1, дальше полка.
+GPU_LEVELS = (1, 2, 3, 4, 6)
+#: Видеокарта кодирует в разы быстрее — роликов вдвое больше, иначе пачка
+#: укладывается в секунду-две и замер тонет в погрешности.
+GPU_CLIPS = 8
 IMAGE_LEVELS = (1, 2, 4, 6, 8)
 
 #: Насколько результат должен быть лучше, чтобы ради него поднимать число
@@ -90,6 +97,22 @@ def _video_args(source: Path, output: Path) -> list[str]:
         "-pix_fmt", "yuv420p", "-an",
         str(output),
     ]
+
+
+def _gpu_args(codec: str) -> Callable[[Path, Path], list[str]]:
+    """Тот же ролик, что и для процессора, только кодирует видеокарта."""
+
+    def build(source: Path, output: Path) -> list[str]:
+        return [
+            binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", VIDEO_SOURCE,
+            "-vf", "scale=-2:720,fps=30",
+            "-c:v", codec, "-b:v", "1500k",
+            "-pix_fmt", "yuv420p", "-an",
+            str(output),
+        ]
+
+    return build
 
 
 def _image_args(source: Path, output: Path) -> list[str]:
@@ -186,19 +209,31 @@ async def run(ctx: JobContext) -> dict:
         video_levels = _levels(VIDEO_LEVELS)
         image_levels = _levels(IMAGE_LEVELS)
 
+        # Видеокарта меряется, только если кодировать на ней есть чем.
+        gpu_codec = binaries.hardware_codec("av1_svt") or binaries.hardware_codec("h264")
         video = await _sweep(
             ctx, [folder / "clip.mp4"] * CLIPS, _video_args, video_levels, folder,
-            "Видео", base=0.08, span=0.55,
+            "Видео", base=0.08, span=0.45 if gpu_codec else 0.55,
         )
+        gpu: list[dict] = []
+        if gpu_codec:
+            gpu = await _sweep(
+                ctx, [folder / "clip.mp4"] * GPU_CLIPS, _gpu_args(gpu_codec), list(GPU_LEVELS),
+                folder, "Видео на видеокарте", base=0.53, span=0.15,
+            )
         image = await _sweep(
             ctx, [picture] * IMAGES, _image_args, image_levels, folder,
-            "Картинки", base=0.63, span=0.35,
+            "Картинки", base=0.68, span=0.30,
         )
 
         result = {
             "video": video,
             "image": image,
             "videoBest": best_level(video),
+            "gpu": gpu,
+            "gpuBest": best_level(gpu) if gpu else None,
+            "gpuCodec": gpu_codec,
+            "gpuClips": GPU_CLIPS,
             "imageBest": best_level(image),
             "threads": os.cpu_count() or 1,
             "clips": CLIPS,
@@ -208,7 +243,8 @@ async def run(ctx: JobContext) -> dict:
         ctx.progress(
             1.0,
             f"Готово: видео по {result['videoBest']}, "
-            f"картинки по {result['imageBest']}",
+            + (f"на видеокарте по {result['gpuBest']}, " if gpu else "")
+            + f"картинки по {result['imageBest']}",
         )
         return result
     finally:

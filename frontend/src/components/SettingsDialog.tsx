@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, Gauge, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Gauge,
+  Loader2,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react'
 import { api } from '../lib/api'
 import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
@@ -60,11 +73,11 @@ function MeasuredTable({
 
 type SettingsTab = 'main' | 'download' | 'speed' | 'neural'
 
-const SETTINGS_TABS: { value: SettingsTab; label: string }[] = [
-  { value: 'main', label: 'Основные' },
-  { value: 'download', label: 'Скачивание' },
-  { value: 'speed', label: 'Быстродействие' },
-  { value: 'neural', label: 'Нейросети' },
+const SETTINGS_TABS: { value: SettingsTab; label: string; icon: LucideIcon }[] = [
+  { value: 'main', label: 'Основные', icon: SlidersHorizontal },
+  { value: 'download', label: 'Скачивание', icon: Download },
+  { value: 'speed', label: 'Быстродействие', icon: Gauge },
+  { value: 'neural', label: 'Нейросети', icon: Sparkles },
 ]
 
 function savedTab(): SettingsTab {
@@ -87,7 +100,7 @@ export function SettingsDialog({
   tab?: SettingsTab | null
 }) {
   const [tab, setTab] = useState<SettingsTab>(savedTab)
-  const panel = (name: SettingsTab) => (tab === name ? '' : 'invisible pointer-events-none')
+  const panel = (name: SettingsTab) => (tab === name ? '' : 'hidden')
   useEffect(() => {
     if (open && asked) setTab(asked)
   }, [open, asked])
@@ -131,7 +144,17 @@ export function SettingsDialog({
   const pending =
     Boolean(pools) &&
     (pools!.encode !== settings?.export.concurrency ||
+      (pools!.gpu !== undefined && pools!.gpu !== settings?.export.gpu_concurrency) ||
       pools!.image !== settings?.export.image_concurrency)
+  // Видеокарта есть — у неё своё число и своя строка замера.
+  const gpu = Boolean(status?.gpuAvailable)
+  // Видеокарту сервер проверяет только по просьбе — пара секунд пробного
+  // кодирования. Открыли «Быстродействие», а проверки ещё не было — просим:
+  // иначе строки про видеокарту не показались бы и у тех, у кого она есть.
+  const hardwareKnown = Object.keys(status?.hardware ?? {}).length > 0
+  useEffect(() => {
+    if (open && tab === 'speed' && !hardwareKnown) void refreshStatus()
+  }, [open, tab, hardwareKnown, refreshStatus])
 
   if (!settings) return null
 
@@ -163,6 +186,7 @@ export function SettingsDialog({
     await patch({
       export: {
         concurrency: measured.videoBest,
+        ...(measured.gpuBest ? { gpu_concurrency: measured.gpuBest } : {}),
         image_concurrency: measured.imageBest,
       },
     })
@@ -226,28 +250,42 @@ export function SettingsDialog({
 
   return (
     <>
-      <Modal open={open} onClose={onClose} title="Настройки" wide>
-        {/* Вкладки: в одном списке было намешано всё подряд, и найти нужное
-            было трудно. Открытая вкладка запоминается. */}
-        <Segmented
-          value={tab}
-          onChange={(value) => {
-            setTab(value)
-            try {
-              localStorage.setItem('sgh.settingsTab', value)
-            } catch {
-              // Без памяти откроется первая вкладка — не беда.
-            }
-          }}
-          options={SETTINGS_TABS}
-          className="mb-5"
-        />
-        {/* Все вкладки лежат в одной клетке сетки, видна одна: окно берёт
-            высоту самой большой и не прыгает при переключении, а пустоты
-            под короткой вкладкой не больше, чем нужно. Добавится настроек —
-            окно вырастет само, до предела в 86% экрана. */}
-        <div className="grid">
-          <div className={`grid gap-7 md:grid-cols-2 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
+      <Modal open={open} onClose={onClose} title="Настройки" sidebar steady>
+        <div className="flex gap-5">
+        {/* Главы — колонкой слева, настройки главы — справа. В одном списке
+            было намешано всё подряд, и найти нужное было трудно. Открытая
+            глава запоминается; колонка стоит на месте при прокрутке. */}
+        <nav className="w-40 shrink-0 border-r border-line-soft pr-3">
+          <div className="sticky top-0 space-y-0.5">
+            {SETTINGS_TABS.map(({ value, label, icon: Icon }) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  setTab(value)
+                  try {
+                    localStorage.setItem('sgh.settingsTab', value)
+                  } catch {
+                    // Без памяти откроется первая глава — не беда.
+                  }
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors ${
+                  tab === value
+                    ? 'bg-surface-3 font-medium text-ink'
+                    : 'text-ink-faint hover:bg-surface-2 hover:text-ink-dim'
+                }`}
+              >
+                <Icon size={14} className={`shrink-0 ${tab === value ? 'text-accent-soft' : ''}`} />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+        </nav>
+        {/* Видна одна глава. Окно постоянной высоты (``steady``) и не
+            прыгает при переключении; длинная глава прокручивается внутри,
+            а короткая не тащит за собой пустоту под высоту самой длинной. */}
+        <div className="grid min-w-0 flex-1">
+          <div className={`grid gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
             <Section title="Название создаваемой подпапки">
               <input
@@ -293,7 +331,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-          <div className={`grid gap-7 md:grid-cols-2 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
+          <div className={`grid gap-7 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
             <div className="space-y-7">
             <Section title="Инструменты">
               <div className="space-y-1.5">
@@ -343,7 +381,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-          <div className={`grid gap-7 md:grid-cols-2 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
+          <div className={`grid gap-7 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
             <div className="space-y-7">
             <Section title="Обработка">
               <NumberField
@@ -353,8 +391,19 @@ export function SettingsDialog({
                 max={8}
                 suffix="шт."
                 onChange={(value) => void patch({ export: { concurrency: value } })}
-                hint="Кодирование видео занимает процессор целиком, поэтому больше одного за раз помогает не всем."
+                hint="На процессоре. Кодирование видео занимает его целиком, поэтому больше одного за раз помогает не всем."
               />
+              {gpu && (
+                <NumberField
+                  label="Видео на видеокарте"
+                  value={settings.export.gpu_concurrency}
+                  min={1}
+                  max={8}
+                  suffix="шт."
+                  onChange={(value) => void patch({ export: { gpu_concurrency: value } })}
+                  hint="Для видео с галочкой «Кодировать на видеокарте» — у них своя очередь. Кодирует видеокарта, процессор свободнее, и разом обычно идёт больше."
+                />
+              )}
               <NumberField
                 label="Картинок одновременно"
                 value={settings.export.image_concurrency}
@@ -368,8 +417,9 @@ export function SettingsDialog({
               {pending && (
                 <div className="space-y-2 rounded-xl bg-warn/10 px-3 py-2.5 ring-1 ring-warn/25">
                   <p className="text-[11.5px] leading-snug text-warn">
-                    Очередь пока работает по-старому: видео по {pools?.encode}, картинки по{' '}
-                    {pools?.image}. Новые числа начнут действовать, когда вы их примените.
+                    Очередь пока работает по-старому: видео по {pools?.encode},
+                    {gpu && ` на видеокарте по ${pools?.gpu},`} картинки по {pools?.image}. Новые
+                    числа начнут действовать, когда вы их примените.
                   </p>
                   <Button
                     tone="primary"
@@ -421,6 +471,15 @@ export function SettingsDialog({
                       count={measured.clips ?? 4}
                       forms={['ролик', 'ролика', 'роликов']}
                     />
+                    {measured.gpuBest && (
+                      <MeasuredTable
+                        title="Видео на видеокарте"
+                        rows={measured.gpu ?? []}
+                        best={measured.gpuBest}
+                        count={measured.gpuClips ?? 8}
+                        forms={['ролик', 'ролика', 'роликов']}
+                      />
+                    )}
                     <MeasuredTable
                       title="Картинки"
                       rows={measured.image ?? []}
@@ -435,7 +494,9 @@ export function SettingsDialog({
                     </p>
                     <div className="flex gap-2">
                       <Button tone="primary" onClick={() => void applyMeasured()} className="flex-1">
-                        Поставить {measured.videoBest} и {measured.imageBest}
+                        {measured.gpuBest
+                          ? `Поставить ${measured.videoBest}, ${measured.gpuBest} и ${measured.imageBest}`
+                          : `Поставить ${measured.videoBest} и ${measured.imageBest}`}
                       </Button>
                       <Button onClick={() => setBenchId(null)}>Не менять</Button>
                     </div>
@@ -445,7 +506,8 @@ export function SettingsDialog({
                 {!benchRunning && !measured && bench?.status !== 'error' && (
                   <p className="text-[11px] leading-snug text-ink-faint">
                     Программа сама прогонит пробную пачку и подберёт числа под ваш
-                    процессор. Занимает около минуты; очередь при этом должна быть пуста.
+                    компьютер{gpu && ' — процессор и видеокарту отдельно'}. Занимает около
+                    минуты; очередь при этом должна быть пуста.
                   </p>
                 )}
               </div>
@@ -464,6 +526,7 @@ export function SettingsDialog({
             </Section>
 
           </div>
+        </div>
         </div>
       </Modal>
 

@@ -271,6 +271,8 @@ export interface AppSettings {
     /** Приписка к имени обработанного файла. Пусто — по пресету. */
     file_suffix?: string
     concurrency: number
+    /** Сколько видео разом кодировать на видеокарте — своя очередь. */
+    gpu_concurrency: number
     image_concurrency: number
     default_video_preset: string
     default_audio_preset: string

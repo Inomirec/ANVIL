@@ -68,6 +68,15 @@ async def _write_subtitles(ctx: JobContext, request: ExportRequest, info, stem: 
     return written
 
 
+def _video_pool(video: VideoOptions) -> str:
+    """Очередь для видео: своя у видеокарты, со своим числом задач разом.
+
+    Решает тот же выбор кодека, что и само кодирование: галочка есть, а
+    ускорять нечем — задача идёт на процессор и в его очередь.
+    """
+    return "gpu" if encode.resolve_codec(video) != video.codec else "encode"
+
+
 def submit_export(request: ExportRequest) -> Job:
     """Ставит один файл в очередь обработки."""
     source = fsutil.safe_path(request.source)
@@ -204,7 +213,7 @@ def submit_export(request: ExportRequest) -> Job:
         kind="image" if request.kind == "image" else "encode",
         title=source.name,
         runner=runner,
-        pool="image" if request.kind == "image" else "encode",
+        pool="image" if request.kind == "image" else _video_pool(request.video) if request.kind == "video" else "encode",
         source=str(source),
         meta={"preset": label, "kind": request.kind},
     )
@@ -520,7 +529,7 @@ def submit_compose(request: ComposeBuildRequest, project: ComposeProject) -> Job
         kind="encode",
         title=f"{stem}.{suffix}",
         runner=runner,
-        pool="encode",
+        pool=_video_pool(video),
         meta={
             "preset": label,
             "kind": "video",

@@ -191,6 +191,7 @@ class JobManager:
         # конкретного компьютера, угадать его за него нельзя.
         pools = {
             "encode": max(1, settings.export.concurrency),
+            "gpu": max(1, settings.export.gpu_concurrency),
             "image": max(1, settings.export.image_concurrency),
             "download": 3,
         }
@@ -441,6 +442,7 @@ def apply_limits() -> dict[str, int]:
     """Приводит очереди в соответствие с настройками — без перезапуска."""
     settings = config.load()
     manager.resize("encode", settings.export.concurrency)
+    manager.resize("gpu", settings.export.gpu_concurrency)
     manager.resize("image", settings.export.image_concurrency)
     return manager.sizes()
 
