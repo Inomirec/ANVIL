@@ -323,7 +323,8 @@ export function NumberField({
   hint,
   disabled,
 }: {
-  label: string
+  /** Без подписи — когда общая подпись стоит над рядом полей. */
+  label?: string
   value: number
   onChange: (value: number) => void
   min?: number
@@ -336,7 +337,7 @@ export function NumberField({
   const hintTitle = useHintTitle(hint)
   return (
     <div className={disabled ? 'opacity-45' : ''} title={hintTitle}>
-      <span className="label">{label}</span>
+      {label && <span className="label">{label}</span>}
       <div className="relative">
         <input
           type="number"

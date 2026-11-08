@@ -384,35 +384,48 @@ export function SettingsDialog({
           <div className={`grid gap-7 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
             <div className="space-y-7">
             <Section title="Обработка">
-              <NumberField
-                label="Видео одновременно"
-                value={settings.export.concurrency}
-                min={1}
-                max={8}
-                suffix="шт."
-                onChange={(value) => void patch({ export: { concurrency: value } })}
-                hint="На процессоре. Кодирование видео занимает его целиком, поэтому больше одного за раз помогает не всем."
-              />
-              {gpu && (
-                <NumberField
-                  label="Видео на видеокарте"
-                  value={settings.export.gpu_concurrency}
-                  min={1}
-                  max={8}
-                  suffix="шт."
-                  onChange={(value) => void patch({ export: { gpu_concurrency: value } })}
-                  hint="Для видео с галочкой «Кодировать на видеокарте» — у них своя очередь. Кодирует видеокарта, процессор свободнее, и разом обычно идёт больше."
-                />
-              )}
-              <NumberField
-                label="Картинок одновременно"
-                value={settings.export.image_concurrency}
-                min={1}
-                max={16}
-                suffix="шт."
-                onChange={(value) => void patch({ export: { image_concurrency: value } })}
-                hint="Картинка маленькая, и на хорошем процессоре их идёт много. Подберите под свой компьютер."
-              />
+              {/* Процессор и видеокарта — рядом, под одной подписью: каждое
+                  число отдельным полем на всю ширину занимало втрое больше
+                  места. Описания — в подсказках при наведении. */}
+              <QuietHints>
+                <div>
+                  <span className="label">Видео одновременно</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <NumberField
+                      value={settings.export.concurrency}
+                      min={1}
+                      max={8}
+                      suffix="на процессоре"
+                      onChange={(value) => void patch({ export: { concurrency: value } })}
+                      hint="Кодирование видео занимает процессор целиком, поэтому больше одного за раз помогает не всем."
+                    />
+                    {gpu && (
+                      <NumberField
+                        value={settings.export.gpu_concurrency}
+                        min={1}
+                        max={8}
+                        suffix="на видеокарте"
+                        onChange={(value) => void patch({ export: { gpu_concurrency: value } })}
+                        hint="Для видео с галочкой «Кодировать на видеокарте» — у них своя очередь. Кодирует видеокарта, процессор свободнее, и разом обычно идёт больше."
+                      />
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <span className="label">Картинок одновременно</span>
+                  {/* Картинки видеокарта не кодирует — число одно. */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <NumberField
+                      value={settings.export.image_concurrency}
+                      min={1}
+                      max={16}
+                      suffix="на процессоре"
+                      onChange={(value) => void patch({ export: { image_concurrency: value } })}
+                      hint="Картинка маленькая, и на хорошем процессоре их идёт много. Видеокарта картинки не сжимает."
+                    />
+                  </div>
+                </div>
+              </QuietHints>
 
               {pending && (
                 <div className="space-y-2 rounded-xl bg-warn/10 px-3 py-2.5 ring-1 ring-warn/25">
