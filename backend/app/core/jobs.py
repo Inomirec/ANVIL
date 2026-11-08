@@ -90,6 +90,9 @@ class JobContext:
         self._manager = manager
         self._processes: set[asyncio.subprocess.Process] = set()
         self._last_emit = 0.0
+        #: Файлы, которые задача начала писать: при отмене убираются они и
+        #: всё, что начинается с их имени (``.part``, ``.ytdl``, куски).
+        self.partials: set[Path] = set()
 
     # --- прогресс -------------------------------------------------------
     def progress(self, value: float, message: str | None = None) -> None:
@@ -113,6 +116,10 @@ class JobContext:
         self.job.meta.update(values)
 
     # --- дочерние процессы ---------------------------------------------
+    def partial(self, path: Path) -> None:
+        """Запоминает недописанный файл — убрать его, если задачу отменят."""
+        self.partials.add(path)
+
     def track(self, process: asyncio.subprocess.Process) -> None:
         self._processes.add(process)
 
@@ -128,7 +135,7 @@ class JobContext:
 Runner = Callable[[JobContext], Awaitable[None]]
 
 
-def _discard_partial(job: Job) -> None:
+def _discard_partial(job: Job, partials: set[Path] | None = None) -> None:
     """Убирает недописанный результат отменённой задачи.
 
     Кодировщик останавливают на полуслове, и в папке остаётся файл с обычным
@@ -138,22 +145,40 @@ def _discard_partial(job: Job) -> None:
     Тянуть время нельзя, но и торопиться некуда: файл ещё может быть занят
     только что убитым процессом, поэтому убираем его отдельной задачей, в
     несколько заходов.
+
+    Загрузка своего результата до конца не знает, поэтому отмечает начатые
+    файлы сама (``partials``): yt-dlp оставлял после отмены дорожки
+    «.f299.mp4.part», «.ytdl» и куски «.part-Frag», и всё это лежало в
+    «Скачанном» мусором.
     """
-    path = Path(job.output or "")
-    if not job.output or not path.exists():
+    targets = {Path(job.output)} if job.output else set()
+    if not targets and not partials:
         return
 
+    def leftovers() -> list[Path]:
+        found = [path for path in targets if path.exists()]
+        for base in partials or ():
+            with contextlib.suppress(OSError):
+                found += [
+                    item for item in base.parent.iterdir()
+                    if item.is_file() and item.name.startswith(base.name)
+                ]
+        return found
+
     async def cleanup() -> None:
-        for delay in (0.0, 0.3, 1.0):
+        for delay in (0.0, 0.3, 1.0, 3.0):
             if delay:
                 await asyncio.sleep(delay)
-            try:
-                await asyncio.to_thread(path.unlink)
+            left = 0
+            for path in await asyncio.to_thread(leftovers):
+                try:
+                    await asyncio.to_thread(path.unlink)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    left += 1
+            if not left:
                 return
-            except FileNotFoundError:
-                return
-            except OSError:
-                continue
 
     with contextlib.suppress(RuntimeError):
         asyncio.get_running_loop().create_task(cleanup())
@@ -388,7 +413,7 @@ class JobManager:
             job.status = JobStatus.CANCELED
             job.message = "Отменено"
             ctx.kill_all()
-            _discard_partial(job)
+            _discard_partial(job, ctx.partials)
             if self._stopping:
                 # Программа закрывается — здесь воркер обязан уйти вместе с
                 # ней. Проглоченная отмена оставляла его ждать новых задач, и

@@ -480,6 +480,27 @@ def _readable_args(args: list[str]) -> str:
     return " ".join(parts)
 
 
+#: Куда yt-dlp начал писать: «[download] Destination: путь», «[ExtractAudio]
+#: Destination: путь», «[Merger] Merging formats into "путь"».
+_WRITING = re.compile(r'(?:Destination: (.+)$|Merging formats into "(.+)"$)')
+
+
+def _note_writing(ctx: JobContext, line: str) -> None:
+    """Отмечает файл, который загрузчик начал писать, — его уберут при отмене.
+
+    Уже скачанный раньше файл сюда не попадает: о нём yt-dlp пишет «has
+    already been downloaded», а не «Destination».
+    """
+    found = _WRITING.search(line)
+    if not found:
+        return
+    path = Path(found.group(1) or found.group(2))
+    ctx.partial(path)
+    if found.group(2):
+        # Склейка пишет сперва «имя.temp.mp4» и только потом переименовывает.
+        ctx.partial(path.with_name(f"{path.stem}.temp{path.suffix}"))
+
+
 async def run_ytdlp(
     ctx: JobContext,
     url: str,
@@ -535,6 +556,7 @@ async def run_ytdlp(
             if line.startswith(_MARK):
                 _handle_progress(ctx, line[len(_MARK):])
             else:
+                _note_writing(ctx, line)
                 ctx.log(line)
 
     errors: list[str] = []
