@@ -19,7 +19,6 @@ export interface SpeechPart {
   hint: string
   size: number
   installed: boolean
-  translates?: boolean
 }
 
 export interface SpeechStatus {
@@ -65,11 +64,6 @@ export function useSpeech(): { status: SpeechStatus | null; busy: boolean } {
   const ready = useSyncExternalStore(subscribe, () => status)
   const working = useSyncExternalStore(subscribe, () => busy)
   return { status: ready, busy: working }
-}
-
-/** Умеет ли выбранная модель переводить на английский. */
-export function canTranslate(value: SpeechStatus | null): boolean {
-  return Boolean(value?.models.find((item) => item.id === value.model)?.translates)
 }
 
 async function working<T>(job: () => Promise<T>): Promise<T | null> {
@@ -253,7 +247,6 @@ export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
  * обычный, внизу кадра: дальше его переносят «Вставить вид надписи».
  */
 export async function captionsFromSpeech(options: {
-  translate: boolean
   words: boolean
   unit: 'words' | 'chars'
   limit: number
@@ -294,14 +287,12 @@ export async function captionsFromSpeech(options: {
     })),
   )
   // Подсветка слов по речи — сразу: расшифровка уже есть, это мгновенно.
-  // Переводу она не нужна: английских слов в речи нет.
-  if (options.timed && !options.translate && !options.words) await timeBySpeech(ids)
+  if (options.timed && !options.words) await timeBySpeech(ids)
   toast(`Субтитров на таймлайне: ${answer.lines.length}`, 'ok', 'speech')
 }
 
 /** Субтитры монтажа файлом .srt — туда же, куда ляжет готовый ролик. */
 export async function srtFromSpeech(options: {
-  translate: boolean
   words: boolean
   unit: 'words' | 'chars'
   limit: number

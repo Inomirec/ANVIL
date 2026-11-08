@@ -501,9 +501,9 @@ async def speech_remove(request: SpeechItem) -> dict:
     return await asyncio.to_thread(speech.status)
 
 
-async def _transcript(source: str, language: str = "", translate: bool = False) -> dict:
+async def _transcript(source: str, language: str = "") -> dict:
     try:
-        return await speech.transcript(source, language, translate)
+        return await speech.transcript(source, language)
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -572,7 +572,6 @@ class SpeechPiece(BaseModel):
 class SpeechLines(BaseModel):
     pieces: list[SpeechPiece]
     language: str = ""
-    translate: bool = False
     #: По слову на субтитр, а не по фразам.
     words: bool = False
     #: Предел фразы: ``limit`` слов или знаков (``unit``); 0 — сам.
@@ -586,7 +585,7 @@ async def _timeline_lines(request: SpeechLines) -> list[dict]:
     """Фразы речи монтажа — секунды монтажа, по всем кускам со звуком."""
     lines: list[dict] = []
     for piece in request.pieces:
-        found = await _transcript(piece.source, request.language, request.translate)
+        found = await _transcript(piece.source, request.language)
         speed = piece.speed or 1.0
         inside = [
             item for item in found["words"]

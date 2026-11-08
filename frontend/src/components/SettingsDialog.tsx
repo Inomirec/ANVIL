@@ -100,7 +100,7 @@ export function SettingsDialog({
   tab?: SettingsTab | null
 }) {
   const [tab, setTab] = useState<SettingsTab>(savedTab)
-  const panel = (name: SettingsTab) => (tab === name ? '' : 'hidden')
+  const panel = (name: SettingsTab) => (tab === name ? '' : 'invisible pointer-events-none')
   useEffect(() => {
     if (open && asked) setTab(asked)
   }, [open, asked])
@@ -250,7 +250,7 @@ export function SettingsDialog({
 
   return (
     <>
-      <Modal open={open} onClose={onClose} title="Настройки" sidebar steady>
+      <Modal open={open} onClose={onClose} title="Настройки" sidebar>
         <div className="flex gap-5">
         {/* Главы — колонкой слева, настройки главы — справа. В одном списке
             было намешано всё подряд, и найти нужное было трудно. Открытая
@@ -281,9 +281,10 @@ export function SettingsDialog({
             ))}
           </div>
         </nav>
-        {/* Видна одна глава. Окно постоянной высоты (``steady``) и не
-            прыгает при переключении; длинная глава прокручивается внутри,
-            а короткая не тащит за собой пустоту под высоту самой длинной. */}
+        {/* Все главы лежат в одной клетке сетки, видна одна: окно берёт
+            высоту самой длинной и не прыгает при переключении, а пустоты под
+            короткой главой не больше, чем нужно. Растёт само — до 86% экрана,
+            дальше глава прокручивается внутри. */}
         <div className="grid min-w-0 flex-1">
           <div className={`grid gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
@@ -295,13 +296,15 @@ export function SettingsDialog({
               />
             </Section>
 
-            {/* Пусто — по пресету: «_anvil_баланс», без пресета «_anvil».
-                Заданная приписка одна на всё: видео, звук и картинки. */}
+            {/* Слово в приписке: пусто — «anvil». Название пресета идёт
+                следом всегда: «_anvil_баланс», «_моё_баланс». В подсказке поля
+                — одно слово, а не формула: по «_anvil_баланс, …» люди
+                вписывали бы всю формулу целиком. */}
             <Section title="Приписка для обработанных файлов">
               <input
                 className="field font-mono text-[12px]"
                 value={suffixDraft ?? settings.export.file_suffix ?? ''}
-                placeholder="По пресету: _anvil_баланс, _anvil_экономия…"
+                placeholder="anvil"
                 onChange={(event) => setSuffixDraft(event.target.value)}
                 onBlur={() => {
                   if (suffixDraft === null) return
@@ -384,44 +387,44 @@ export function SettingsDialog({
           <div className={`grid gap-7 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
             <div className="space-y-7">
             <Section title="Обработка">
-              {/* Процессор и видеокарта — рядом, под одной подписью: каждое
-                  число отдельным полем на всю ширину занимало втрое больше
-                  места. Описания — в подсказках при наведении. */}
+              {/* Все числа — одной строкой: в них одна-две цифры, и отдельное
+                  поле во всю ширину на каждое съедало место зря. Описания — в
+                  подсказках при наведении. Видеокарты нет — её поля тоже. */}
               <QuietHints>
-                <div>
-                  <span className="label">Видео одновременно</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <NumberField
-                      value={settings.export.concurrency}
-                      min={1}
-                      max={8}
-                      suffix="на процессоре"
-                      onChange={(value) => void patch({ export: { concurrency: value } })}
-                      hint="Кодирование видео занимает процессор целиком, поэтому больше одного за раз помогает не всем."
-                    />
-                    {gpu && (
+                <div className={`grid gap-2 ${gpu ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                  <div className={gpu ? 'col-span-2' : ''}>
+                    <span className="label">Видео одновременно</span>
+                    <div className={`grid gap-2 ${gpu ? 'grid-cols-2' : ''}`}>
                       <NumberField
-                        value={settings.export.gpu_concurrency}
+                        value={settings.export.concurrency}
                         min={1}
                         max={8}
-                        suffix="на видеокарте"
-                        onChange={(value) => void patch({ export: { gpu_concurrency: value } })}
-                        hint="Для видео с галочкой «Кодировать на видеокарте» — у них своя очередь. Кодирует видеокарта, процессор свободнее, и разом обычно идёт больше."
+                        suffix="процессор"
+                        onChange={(value) => void patch({ export: { concurrency: value } })}
+                        hint="Сколько видео кодировать разом на процессоре. Кодирование занимает его целиком, поэтому больше одного за раз помогает не всем."
                       />
-                    )}
+                      {gpu && (
+                        <NumberField
+                          value={settings.export.gpu_concurrency}
+                          min={1}
+                          max={8}
+                          suffix="видеокарта"
+                          onChange={(value) => void patch({ export: { gpu_concurrency: value } })}
+                          hint="Сколько видео кодировать разом на видеокарте — для видео с галочкой «Кодировать на видеокарте», у них своя очередь. Процессор при этом свободнее, и разом обычно идёт больше."
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <span className="label">Картинок одновременно</span>
-                  {/* Картинки видеокарта не кодирует — число одно. */}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="label">Картинок</span>
+                    {/* Картинки видеокарта не сжимает — число одно. */}
                     <NumberField
                       value={settings.export.image_concurrency}
                       min={1}
                       max={16}
-                      suffix="на процессоре"
+                      suffix="разом"
                       onChange={(value) => void patch({ export: { image_concurrency: value } })}
-                      hint="Картинка маленькая, и на хорошем процессоре их идёт много. Видеокарта картинки не сжимает."
+                      hint="Сколько картинок сжимать разом. Картинка маленькая, и на хорошем процессоре их идёт много. Видеокарта картинки не сжимает."
                     />
                   </div>
                 </div>
@@ -1024,10 +1027,6 @@ function MicPicker() {
           </Button>
         </div>
       )}
-      <p className="text-[11.5px] leading-snug text-ink-faint">
-        Запись голоса в монтаже — кнопка с микрофоном или Ctrl+R. Пишется WAV без сжатия и без
-        шумоподавления.
-      </p>
       {error && <p className="select-text text-[11.5px] leading-snug text-danger">{error}</p>}
     </div>
   )
@@ -1109,7 +1108,6 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
         </Dropdown>
         <p className="text-[11px] leading-snug text-ink-faint">
           {chosen.hint}
-          {!chosen.translates && ' Не переводит на английский.'}
         </p>
         {job ? (
           <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">

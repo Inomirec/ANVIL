@@ -320,7 +320,7 @@ export function ExportPanel({
     subtitles: subtitleRequest(),
     stream_copy: streamCopy,
     replace_original: deleteOriginal,
-    suffix: fixedSuffix || outputSuffix(activePreset?.id),
+    suffix: outputSuffix(activePreset?.id, fixedSuffix),
     preset_label: activePreset?.label,
   })
 

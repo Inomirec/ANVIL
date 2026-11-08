@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Search, X } from 'lucide-react'
 import {
-  canTranslate,
   captionsFromSpeech,
   openSettings,
   searchSpeech,
@@ -17,7 +16,6 @@ import { Choice } from './ComposeRender'
 import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
 const WORDS_KEY = 'sgh.speechWords'
-const TRANSLATE_KEY = 'sgh.speechTranslate'
 const TIMED_KEY = 'sgh.speechTimed'
 
 function remembered(key: string): boolean {
@@ -49,7 +47,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const fps = useCompose((state) => state.fps)
   const marked = useCompose((state) => state.renderIn !== null || state.renderOut !== null)
   const [words, setWords] = useState(() => remembered(WORDS_KEY))
-  const [translate, setTranslate] = useState(() => remembered(TRANSLATE_KEY))
   const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
   const [shape, setShape] = usePhraseShape()
   const languageCode = useCompose((state) => state.speechLanguage)
@@ -69,8 +66,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
     trackOptions.find((item) => item.value === listened)?.label ?? 'В монтаже нет звука'
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<{ time: number; text: string }[] | null>(null)
-
-  const translating = translate && canTranslate(status)
 
   async function find() {
     if (!query.trim()) return
@@ -124,8 +119,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
           {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
           {!words && (
             <Toggle
-              checked={timed && !translating}
-              disabled={translating}
+              checked={timed}
               onChange={(value) => {
                 setTimed(value)
                 remember(TIMED_KEY, value)
@@ -134,25 +128,11 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
             />
           )}
-          <Toggle
-            checked={translating}
-            disabled={!canTranslate(status)}
-            onChange={(value) => {
-              setTranslate(value)
-              remember(TRANSLATE_KEY, value)
-            }}
-            label="Перевести на английский"
-            hint={
-              canTranslate(status)
-                ? 'Субтитры будут на английском. Время слов у надписей и поиск — по речи как есть.'
-                : 'Выбранная модель не переводит: Turbo вместо перевода отдаёт тот же текст. Переводят Large v3, Small и Base — их можно поставить в настройках.'
-            }
-          />
           <div className="grid grid-cols-2 gap-1.5">
             <Button
               disabled={busy}
               title={`Надписи по ${words ? 'словам' : 'фразам'} речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`}
-              onClick={() => void captionsFromSpeech({ translate: translating, words, timed, ...shapeFields(shape) })}
+              onClick={() => void captionsFromSpeech({ words, timed, ...shapeFields(shape) })}
             >
               {busy && <Spinner size={13} />}
               На таймлайн
@@ -160,7 +140,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             <Button
               disabled={busy}
               title={`Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`}
-              onClick={() => void srtFromSpeech({ translate: translating, words, directory, name, ...shapeFields(shape) })}
+              onClick={() => void srtFromSpeech({ words, directory, name, ...shapeFields(shape) })}
             >
               Файлом .srt
             </Button>

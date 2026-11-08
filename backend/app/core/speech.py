@@ -61,9 +61,6 @@ class Model:
     sha256: str
     #: Набор голов внимания для DTW — времени слов (`-dtw`).
     dtw: str
-    #: Умеет ли переводить на английский. Turbo не умеет: проверено — вместо
-    #: перевода он отдаёт тот же русский текст.
-    translates: bool = True
 
 
 ENGINES = (
@@ -82,15 +79,15 @@ MODELS = (
     Model(
         "turbo-q5", "Large v3 Turbo (сжатая)", "Рекомендуемая: почти как большая, быстрая и лёгкая.",
         "ggml-large-v3-turbo-q5_0.bin", 574_041_195,
-        "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "large.v3.turbo", False,
+        "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "large.v3.turbo",
     ),
     Model(
         "turbo", "Large v3 Turbo", "Та же, без сжатия: точность та же, а весит втрое больше.",
         "ggml-large-v3-turbo.bin", 1_624_555_275,
-        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", "large.v3.turbo", False,
+        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", "large.v3.turbo",
     ),
     Model(
-        "large-v3", "Large v3", "Самая точная и самая медленная. Лучше всех переводит на английский.",
+        "large-v3", "Large v3", "Самая точная и самая медленная.",
         "ggml-large-v3.bin", 3_095_033_483,
         "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2", "large.v3",
     ),
@@ -202,7 +199,7 @@ def status() -> dict[str, Any]:
         ],
         "models": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
-             "installed": _model_path(item).is_file(), "translates": item.translates}
+             "installed": _model_path(item).is_file()}
             for item in MODELS
         ],
         "model": chosen.id if chosen else None,
@@ -343,17 +340,19 @@ def remove(kind: str, ident: str) -> None:
 # --- расшифровка --------------------------------------------------------------
 
 
-def _cache_file(source: Path, item: Model, language: str, translate: bool) -> Path:
+def _cache_file(source: Path, item: Model, language: str) -> Path:
     stat = source.stat()
+    # Последнее поле — бывший флаг перевода: оставлен, чтобы готовые
+    # расшифровки не распознавались заново.
     stamp = json.dumps(
-        ["cpp5", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, translate]
+        ["cpp5", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, False]
     )
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.json"
 
 
-async def transcript(source: str, language: str = "", translate: bool = False) -> dict[str, Any]:
+async def transcript(source: str, language: str = "") -> dict[str, Any]:
     """Расшифровка файла: ``{"words": [...], "segments": [...]}``, секунды файла.
 
     Если её ещё нет — ставится задачей в очередь (там видна полоса
@@ -369,8 +368,7 @@ async def transcript(source: str, language: str = "", translate: bool = False) -
     if not path.is_file():
         raise RuntimeError(f"Файл не найден: {source}")
     language = language or "auto"
-    translate = translate and item.translates
-    target = _cache_file(path, item, language, translate)
+    target = _cache_file(path, item, language)
     if target.exists():
         return json.loads(target.read_text("utf-8"))
     waiting = _running.get(target)
@@ -379,17 +377,17 @@ async def transcript(source: str, language: str = "", translate: bool = False) -
         _running[target] = waiting
         from . import pipeline
 
-        pipeline.submit_transcription(path, item.label, language, translate, target, waiting)
+        pipeline.submit_transcription(path, item.label, language, target, waiting)
     return await asyncio.shield(waiting)
 
 
 async def run_transcription(
-    ctx: Any, source: Path, language: str, translate: bool, target: Path, waiting: asyncio.Future
+    ctx: Any, source: Path, language: str, target: Path, waiting: asyncio.Future
 ) -> dict[str, Any]:
     """Тело задачи очереди: звук отдельным файлом, whisper-cli, разбор, кэш."""
     try:
         async with _lock:
-            result = await _transcribe(ctx, source, language, translate)
+            result = await _transcribe(ctx, source, language)
         target.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
         if not waiting.done():
             waiting.set_result(result)
@@ -404,7 +402,7 @@ async def run_transcription(
         _running.pop(target, None)
 
 
-async def _transcribe(ctx: Any, source: Path, language: str, translate: bool) -> dict[str, Any]:
+async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
     program = engine()
     item = model()
     if program is None or item is None:
@@ -427,8 +425,6 @@ async def _transcribe(ctx: Any, source: Path, language: str, translate: bool) ->
             "-dtw", item.dtw, "-nfa",
             "-t", str(max(1, min(16, (os.cpu_count() or 4) - 2))),
         ]
-        if translate and item.translates:
-            args.append("-tr")
         # Короткая память о своём тексте (128 токенов вместо всего) и
         # подсказка о стиле в каждом окне: с полной памятью модель срывалась в
         # повтор (японские серии, скачки), без памяти — теряла знаки

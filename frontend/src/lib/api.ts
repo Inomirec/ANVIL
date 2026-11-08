@@ -272,7 +272,6 @@ export const api = {
   speechLines: (payload: {
     pieces: SpeechPiece[]
     language: string
-    translate: boolean
     words: boolean
     unit: 'words' | 'chars'
     limit: number
@@ -282,7 +281,6 @@ export const api = {
   speechSrt: (payload: {
     pieces: SpeechPiece[]
     language: string
-    translate: boolean
     words: boolean
     unit: 'words' | 'chars'
     limit: number
@@ -296,7 +294,6 @@ export const api = {
   mediaSubtitles: (payload: {
     sources: string[]
     language: string
-    translate: boolean
     words: boolean
     unit: 'words' | 'chars'
     limit: number

@@ -772,12 +772,12 @@ def submit_speech_install(kind: str, ident: str, title: str) -> Job:
 
 
 def submit_transcription(
-    source: Path, model: str, language: str, translate: bool, target: Path, waiting: asyncio.Future
+    source: Path, model: str, language: str, target: Path, waiting: asyncio.Future
 ) -> Job:
     """Расшифровка речи файла — задачей в очереди, чтобы была видна полоса готовности."""
 
     async def runner(ctx: JobContext) -> None:
-        result = await speech.run_transcription(ctx, source, language, translate, target, waiting)
+        result = await speech.run_transcription(ctx, source, language, target, waiting)
         ctx.meta(words=len(result["words"]))
         ctx.log(f"Распознано слов: {len(result['words'])}")
 
@@ -792,7 +792,7 @@ def submit_transcription(
 
 
 def submit_subtitles(
-    source: Path, language: str, translate: bool, by_words: bool, output: Path | None,
+    source: Path, language: str, by_words: bool, output: Path | None,
     shape: dict | None = None,
 ) -> Job:
     """Субтитры файлом .srt по речи ролика — рядом с обработанными файлами."""
@@ -802,18 +802,17 @@ def submit_subtitles(
         if item is None or speech.engine() is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
         wanted = language or "auto"
-        translated = translate and item.translates
         folder = output or fsutil.default_output_dir(source)
         folder.mkdir(parents=True, exist_ok=True)
         place = fsutil.unique_path(folder / f"{source.stem}.srt", reserve=True)
         try:
-            cache = speech._cache_file(source, item, wanted, translated)
+            cache = speech._cache_file(source, item, wanted)
             if cache.exists():
                 result = json.loads(cache.read_text("utf-8"))
             else:
                 loop = asyncio.get_running_loop()
                 result = await speech.run_transcription(
-                    ctx, source, wanted, translated, cache, loop.create_future()
+                    ctx, source, wanted, cache, loop.create_future()
                 )
             items = speech.phrases(result["words"], by_words, **(shape or {}))
             place.write_text(speech.srt(items), "utf-8")

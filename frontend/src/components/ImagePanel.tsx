@@ -260,7 +260,7 @@ export function ImagePanel({
     },
     // Без подпапки результат ложится прямо туда, где лежал оригинал.
     output_dir: intoSubfolder ? null : parentDir(source),
-    suffix: fixedSuffix || outputSuffix(activePreset?.id),
+    suffix: outputSuffix(activePreset?.id, fixedSuffix),
     preset_label: activePreset?.label,
     replace_original: deleteOriginal,
     allow_format_switch: switchFormats,

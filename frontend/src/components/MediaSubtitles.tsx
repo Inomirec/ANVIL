@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
 import { api } from '../lib/api'
-import { canTranslate, openSettings, useSpeech } from '../lib/speech'
+import { openSettings, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Section, Segmented, Toggle } from './ui'
 import { Choice } from './ComposeRender'
@@ -21,13 +21,11 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
   const revealQueue = useStore((state) => state.revealQueue)
   const [language, setLanguage] = useState('auto')
   const [words, setWords] = useState(() => localStorage.getItem('sgh.speechWords') === '1')
-  const [translate, setTranslate] = useState(() => localStorage.getItem('sgh.speechTranslate') === '1')
-  const translating = translate && canTranslate(status)
   const [shape, setShape] = usePhraseShape()
 
   async function run() {
     try {
-      await api.mediaSubtitles({ sources, language, translate: translating, words, beside, ...shapeFields(shape) })
+      await api.mediaSubtitles({ sources, language, words, beside, ...shapeFields(shape) })
       revealQueue()
     } catch (error) {
       toast((error as Error).message, 'error')
@@ -67,20 +65,6 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
             ]}
           />
           {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
-          <Toggle
-            checked={translating}
-            disabled={!canTranslate(status)}
-            onChange={(value) => {
-              setTranslate(value)
-              localStorage.setItem('sgh.speechTranslate', value ? '1' : '0')
-            }}
-            label="Перевести на английский"
-            hint={
-              canTranslate(status)
-                ? 'Субтитры будут на английском.'
-                : 'Выбранная модель не переводит. Переводят Large v3, Small и Base — их можно поставить в настройках.'
-            }
-          />
           <Button onClick={() => void run()} className="w-full">
             <FileText size={13} />
             {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}
