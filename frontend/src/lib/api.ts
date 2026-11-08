@@ -99,6 +99,8 @@ export const api = {
   },
   openLink: (name: string) => post<{ ok: boolean; url: string }>('/api/settings/open-link', { path: name }),
   clearCookies: () => post<{ ok: boolean }>('/api/settings/cookies/clear'),
+  /** Открывает окно входа в YouTube и ждёт: вошли или закрыли окно. */
+  loginYoutube: () => post<{ ok: boolean }>('/api/settings/cookies/login'),
   /** Спрашивает у YouTube, принимает ли он подключённые куки. */
   checkCookies: () =>
     post<{ state: 'ok' | 'rejected' | 'none' | 'broken' | 'network' | 'unknown'; message: string }>(

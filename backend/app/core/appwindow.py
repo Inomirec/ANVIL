@@ -30,3 +30,33 @@ def show() -> bool:
         return False
     # False — окна уже нет (копия застряла на выходе и сейчас завершится).
     return _bring_to_front() is not False
+
+
+# Вход в YouTube окном программы. Окно — того же движка и с тем же профилем,
+# что и окно программы, поэтому вход сохраняется между запусками, а куки
+# забираются у самого окна: человеку не нужно ни расширение, ни второй браузер.
+_login: Callable[[], str | None] | None = None
+_forget: Callable[[], None] | None = None
+
+
+def register_login(login: Callable[[], str | None], forget: Callable[[], None]) -> None:
+    """Запоминает, как открыть окно входа и как из него выйти."""
+    global _login, _forget
+    _login, _forget = login, forget
+
+
+def can_login() -> bool:
+    """Можно ли войти окном. В режиме без окна — нет."""
+    return _login is not None
+
+
+def login() -> str | None:
+    """Открывает окно входа и ждёт. Куки в формате Netscape или ``None`` —
+    окно закрыли, не войдя. Блокирует — звать из отдельного потока."""
+    return _login() if _login is not None else None
+
+
+def forget_login() -> None:
+    """Выходит из аккаунта в профиле окна. Блокирует, как и ``login``."""
+    if _forget is not None:
+        _forget()

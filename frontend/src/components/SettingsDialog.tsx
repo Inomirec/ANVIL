@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, Gauge, RefreshCw, XCircle } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, Gauge, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import { api } from '../lib/api'
 import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
@@ -532,14 +532,17 @@ function ToolRow({
  * Слово «куки» человеку знакомо только по всплывашкам «сайт использует
  * cookie», поэтому объясняем не термин, а причину: сайты научились отличать
  * браузер от программы и требуют доказательства, что запрос от вошедшего
- * пользователя. Способа два — прочитать Firefox или взять файл, и они
- * разведены переключателем, а не свалены в один список.
+ * пользователя. Способа три — войти в YouTube окном программы, прочитать
+ * Firefox или взять файл, и они разведены переключателем, а не свалены в
+ * один список.
  */
 function CookiesField() {
   const settings = useStore((state) => state.settings)
   const refreshSettings = useStore((state) => state.refreshSettings)
   const toast = useStore((state) => state.toast)
   const [busy, setBusy] = useState(false)
+  // Окно входа открыто: запрос ждёт, пока человек войдёт или закроет его.
+  const [loggingIn, setLoggingIn] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   // Что ответил сам YouTube на проверку. Разбор файла говорит лишь о том, что
@@ -568,10 +571,35 @@ function CookiesField() {
     ? checked.state === 'ok'
     : settings.cookiesYoutube === 'ok'
   const browser = settings.download.cookies_from_browser
-  const mode: 'off' | 'firefox' | 'file' = file ? 'file' : browser ? 'firefox' : 'off'
+  const mode: 'off' | 'login' | 'firefox' | 'file' = settings.cookiesLogin
+    ? 'login'
+    : file
+      ? 'file'
+      : browser
+        ? 'firefox'
+        : 'off'
 
-  async function choose(next: 'off' | 'firefox' | 'file') {
+  async function login() {
     setChecked(null)
+    setLoggingIn(true)
+    try {
+      const result = await api.loginYoutube()
+      await refreshSettings()
+      // Вошли — сразу спрашиваем YouTube, как и после замены файла.
+      if (result.ok) void check()
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
+  async function choose(next: 'off' | 'login' | 'firefox' | 'file') {
+    setChecked(null)
+    if (next === 'login') {
+      void login()
+      return
+    }
     if (next === 'file') {
       inputRef.current?.click()
       return
@@ -622,11 +650,23 @@ function CookiesField() {
       <span className="label">Откуда программе брать cookies?</span>
       {/* Переключение убирает загруженный файл — так задумано, чтобы не
           гадать, какой из двух способов сработал. Об этом — в подсказке. */}
-      <Segmented<'off' | 'firefox' | 'file'>
-        value={mode}
+      {/* Ширина по подписи: «Вход в YouTube» длиннее соседей и в равной
+          доле обрезался до «Вход в YouTu…». */}
+      <Segmented<'off' | 'login' | 'firefox' | 'file'>
+        fit
+        value={loggingIn ? 'login' : mode}
         onChange={(value) => void choose(value)}
         options={[
           { value: 'off', label: 'Без них', title: 'Пока всё качается — можно не трогать' },
+          ...(settings.canLogin
+            ? [
+                {
+                  value: 'login' as const,
+                  label: 'Вход в YouTube',
+                  title: 'Войти в свой аккаунт YouTube прямо в окне программы — ни расширение, ни второй браузер не нужны. Открывает скачивание только с YouTube: для других сайтов нужен Firefox или файл',
+                },
+              ]
+            : []),
           {
             value: 'firefox',
             label: 'Firefox',
@@ -640,7 +680,7 @@ function CookiesField() {
         ]}
       />
 
-      {mode === 'file' && (
+      {mode === 'file' && !loggingIn && (
         <>
           <div
             className={`mt-2 flex items-center gap-2 rounded-lg px-3 py-2 text-[12px] text-ink-dim ring-1 ${
@@ -701,6 +741,63 @@ function CookiesField() {
         </>
       )}
 
+      {(mode === 'login' || loggingIn) && (
+        <>
+          <div
+            className={`mt-2 flex items-center gap-2 rounded-lg px-3 py-2 text-[12px] text-ink-dim ring-1 ${
+              loggingIn ? 'ring-line' : youtubeReady ? 'bg-ok/10 ring-ok/25' : 'bg-warn/10 ring-warn/30'
+            }`}
+          >
+            {loggingIn ? (
+              <Loader2 size={14} className="shrink-0 animate-spin text-accent-soft" />
+            ) : youtubeReady ? (
+              <CheckCircle2 size={14} className="shrink-0 text-ok" />
+            ) : (
+              <AlertTriangle size={14} className="shrink-0 text-warn" />
+            )}
+            <span className="min-w-0 flex-1">
+              {loggingIn
+                ? 'Войдите в открывшемся окне — оно закроется само'
+                : youtubeReady
+                  ? 'Вход в YouTube выполнен'
+                  : 'YouTube не видит вход — войдите заново'}
+            </span>
+            {!loggingIn && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void check()}
+                  disabled={busy || checking}
+                  className="shrink-0 text-ink-faint hover:text-ink disabled:opacity-40"
+                >
+                  {checking ? 'Спрашиваю…' : 'Проверить'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void login()}
+                  disabled={busy}
+                  className="shrink-0 text-ink-faint hover:text-ink disabled:opacity-40"
+                >
+                  Войти заново
+                </button>
+              </>
+            )}
+          </div>
+          {checked && (
+            <p
+              className={`mt-1.5 text-[11px] leading-snug ${
+                checked.state === 'ok' ? 'text-ok' : 'text-warn'
+              }`}
+            >
+              {/* Совет проверки написан для файла — у входа окном свой. */}
+              {checked.state === 'rejected'
+                ? 'YouTube видит гостя: вход отозван. Нажмите «Войти заново».'
+                : checked.message}
+            </p>
+          )}
+        </>
+      )}
+
       {mode === 'firefox' && (
         <p className="mt-2 text-[11px] leading-snug text-ink-faint">
           Недостаточно лишь скачать браузер. Для корректной работы вы также
@@ -721,37 +818,40 @@ function CookiesField() {
         }}
       />
 
-      <details className="mt-2 text-[11px] leading-snug text-ink-faint" open={mode === 'file' && !file}>
-        <summary className="cursor-pointer select-none hover:text-ink-dim">
-          Как получить файл
-        </summary>
-        <ol className="mt-1.5 list-decimal space-y-1.5 pl-4">
-          <li>
-            Установите расширение{' '}
-            <button
-              type="button"
-              onClick={() => void api.openLink('cookies-extension-chrome')}
-              className="text-accent-soft underline decoration-dotted underline-offset-2 hover:text-accent"
-            >
-              Get cookies.txt LOCALLY
-            </button>{' '}
-            для браузера. Для Firefox есть своя{' '}
-            <button
-              type="button"
-              onClick={() => void api.openLink('cookies-extension-firefox')}
-              className="text-accent-soft underline decoration-dotted underline-offset-2 hover:text-accent"
-            >
-              версия
-            </button>
-            .
-          </li>
-          <li>Откройте расширение.</li>
-          <li>
-            Нажмите <span className="text-ink-dim">«Export All Cookies»</span>.
-          </li>
-          <li>Скачанный файл скормите программе через кнопку «Файл».</li>
-        </ol>
-      </details>
+      {/* При входе окном файл не нужен — и объяснять, как его добыть, незачем. */}
+      {mode !== 'login' && !loggingIn && (
+        <details className="mt-2 text-[11px] leading-snug text-ink-faint" open={mode === 'file' && !file}>
+          <summary className="cursor-pointer select-none hover:text-ink-dim">
+            Как получить файл
+          </summary>
+          <ol className="mt-1.5 list-decimal space-y-1.5 pl-4">
+            <li>
+              Установите расширение{' '}
+              <button
+                type="button"
+                onClick={() => void api.openLink('cookies-extension-chrome')}
+                className="text-accent-soft underline decoration-dotted underline-offset-2 hover:text-accent"
+              >
+                Get cookies.txt LOCALLY
+              </button>{' '}
+              для браузера. Для Firefox есть своя{' '}
+              <button
+                type="button"
+                onClick={() => void api.openLink('cookies-extension-firefox')}
+                className="text-accent-soft underline decoration-dotted underline-offset-2 hover:text-accent"
+              >
+                версия
+              </button>
+              .
+            </li>
+            <li>Откройте расширение.</li>
+            <li>
+              Нажмите <span className="text-ink-dim">«Export All Cookies»</span>.
+            </li>
+            <li>Скачанный файл скормите программе через кнопку «Файл».</li>
+          </ol>
+        </details>
+      )}
     </div>
   )
 }

@@ -326,6 +326,76 @@ def _allow_microphone(window) -> None:
         log.warning("разрешение микрофона не настроено", exc_info=True)
 
 
+#: Страница входа Google, после которой возвращают на YouTube. Уже вошедшего
+#: Google сразу отправляет дальше — так «Войти заново» берёт вход мгновенно.
+_LOGIN_URL = (
+    "https://accounts.google.com/ServiceLogin?service=youtube"
+    "&continue=https%3A%2F%2Fwww.youtube.com%2F"
+)
+
+
+def _netscape_cookies(jars) -> str:
+    """Куки окна (``SimpleCookie``) в формате Netscape — как у расширений."""
+    from email.utils import parsedate_to_datetime
+
+    lines = ["# Netscape HTTP Cookie File"]
+    for jar in jars:
+        for name, morsel in jar.items():
+            domain = morsel["domain"] or ".youtube.com"
+            expires = 0
+            with contextlib.suppress(Exception):
+                if morsel["expires"]:
+                    expires = max(0, int(parsedate_to_datetime(morsel["expires"]).timestamp()))
+            lines.append("\t".join([
+                domain, "TRUE" if domain.startswith(".") else "FALSE", morsel["path"] or "/",
+                "TRUE" if morsel["secure"] else "FALSE", str(expires), name, morsel.value,
+            ]))
+    return "\n".join(lines) + "\n"
+
+
+def _youtube_login(icon: Path) -> str | None:
+    """Открывает окно входа и ждёт, пока YouTube откроется вошедшим.
+
+    Окно — того же движка и с той же папкой профиля, что и окно программы:
+    Google пускает в него так же, как в браузер (проверено), а вход живёт
+    между запусками. Куки берём у окна, как только на youtube.com появилась
+    метка входа ``LOGIN_INFO``, и закрываем его сами. Из своего профиля их
+    больше никто не трогает, поэтому они не стареют от обычного пользования
+    браузером, как выгруженные из него.
+    """
+    import webview
+    from urllib.parse import urlparse
+
+    log = logging.getLogger("anvil")
+    done = threading.Event()
+    found: dict[str, str] = {}
+    window = webview.create_window("Вход в YouTube", _LOGIN_URL, width=520, height=760)
+
+    def loaded() -> None:
+        host = urlparse(window.get_current_url() or "").hostname or ""
+        if not host.endswith("youtube.com") or host.startswith("consent."):
+            return
+        try:
+            jars = window.get_cookies()
+        except Exception:
+            log.warning("не удалось взять куки у окна входа", exc_info=True)
+            return
+        if any("LOGIN_INFO" in jar for jar in jars):
+            found["text"] = _netscape_cookies(jars)
+            done.set()
+            with contextlib.suppress(Exception):
+                window.destroy()
+
+    # Куки берутся с ожиданием ответа окна — не в его же потоке.
+    window.events.loaded += lambda: threading.Thread(target=loaded, daemon=True).start()
+    window.events.closed += done.set
+    if icon.exists() and sys.platform == "win32":
+        window.events.shown += lambda: _set_window_icon(window, icon)
+    done.wait(timeout=1800)
+    log.info("вход в YouTube окном: %s", "выполнен" if found else "окно закрыто без входа")
+    return found.get("text")
+
+
 def _enable_file_drop(window) -> None:
     """Учит окно принимать файлы, перетащенные из проводника.
 
@@ -493,6 +563,9 @@ def launch_window(url: str, port: int) -> bool:
     from app.core import appwindow
 
     appwindow.register(lambda: bring_to_front(window))
+    # Выход — очистка кук всего профиля: окна входа и окна программы у него
+    # общие, а своих кук страница программы не держит.
+    appwindow.register_login(lambda: _youtube_login(icon), window.clear_cookies)
 
     try:
         webview.start(

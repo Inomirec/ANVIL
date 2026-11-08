@@ -16,7 +16,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import config
-from ..core import binaries, download, fsutil
+from ..core import appwindow, binaries, download, fsutil
 from ..core.events import bus
 from ..models import PathRequest, PickFileRequest, SettingsPatch
 from ..paths import data_dir, default_workspace
@@ -35,7 +35,15 @@ async def get_settings() -> dict[str, Any]:
     # Годится ли подключённый файл кук для YouTube. Сказать об этом надо
     # заранее: иначе человек узнаёт о беде, только когда ролик не скачался.
     data["cookiesYoutube"] = _cached_youtube_state(settings.download.cookies_file)
+    # Вход окном программы — тот же файл кук, только собранный ею самой.
+    data["cookiesLogin"] = settings.download.cookies_file == str(_login_file())
+    data["canLogin"] = appwindow.can_login()
     return data
+
+
+def _login_file() -> Path:
+    """Куда кладутся куки, взятые у окна входа в YouTube."""
+    return data_dir() / "youtube-login.txt"
 
 
 @router.patch("")
@@ -370,15 +378,40 @@ async def check_cookies() -> dict[str, str]:
     return await download.check_cookies()
 
 
+@router.post("/cookies/login")
+async def login_youtube() -> dict[str, Any]:
+    """Вход в YouTube окном программы: открывает окно и ждёт, пока человек
+    войдёт или закроет его. Куки, взятые у окна, подключаются как файл."""
+    if not appwindow.can_login():
+        raise HTTPException(409, "Войти можно только в окне программы, а не в браузере")
+    text = await asyncio.to_thread(appwindow.login)
+    if not text:
+        return {"ok": False}
+    target = _login_file()
+    target.write_text(text, encoding="utf-8")
+    settings = config.load()
+    settings.download.cookies_file = str(target)
+    settings.download.cookies_from_browser = None
+    config.save(settings)
+    return {"ok": True}
+
+
 @router.post("/cookies/clear")
 async def clear_cookies() -> dict[str, Any]:
-    """Забывает загруженный файл с куками и удаляет его с диска."""
+    """Забывает подключённый файл с куками и удаляет его с диска.
+
+    Был вход окном — заодно выходим из аккаунта в профиле окна: иначе
+    человек выбрал «Без них», а вход в программе так и остался бы.
+    """
     settings = config.load()
+    login = settings.download.cookies_file == str(_login_file())
     settings.download.cookies_file = None
     config.save(settings)
-    target = data_dir() / "cookies.txt"
-    with contextlib.suppress(OSError):
-        target.unlink()
+    for target in (data_dir() / "cookies.txt", _login_file()):
+        with contextlib.suppress(OSError):
+            target.unlink()
+    if login:
+        await asyncio.to_thread(appwindow.forget_login)
     return {"ok": True}
 
 

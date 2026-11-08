@@ -247,6 +247,10 @@ export interface AppSettings {
   downloadsDir?: string
   /** Годится ли подключённый файл кук для YouTube. */
   cookiesYoutube?: 'ok' | 'no-login' | 'absent' | 'missing' | null
+  /** Подключён вход окном программы (а не выгруженный файл). */
+  cookiesLogin?: boolean
+  /** Можно ли войти окном: у программы, открытой в браузере, окна нет. */
+  canLogin?: boolean
   download: {
     directory: string | null
     filename_template: string
