@@ -281,12 +281,14 @@ export function SettingsDialog({
             ))}
           </div>
         </nav>
-        {/* Все главы лежат в одной клетке сетки, видна одна: окно берёт
+        {/* Строки главы прижаты к верху (``content-start``): иначе короткая
+            глава растягивала их до высоты самой длинной — с дырами посередине.
+            Все главы лежат в одной клетке сетки, видна одна: окно берёт
             высоту самой длинной и не прыгает при переключении, а пустоты под
             короткой главой не больше, чем нужно. Растёт само — до 86% экрана,
             дальше глава прокручивается внутри. */}
         <div className="grid min-w-0 flex-1">
-          <div className={`grid gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
+          <div className={`grid content-start gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
             <Section title="Название создаваемой подпапки">
               <input
@@ -334,7 +336,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-          <div className={`grid gap-7 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
+          <div className={`grid content-start gap-7 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
             <div className="space-y-7">
             <Section title="Инструменты">
               <div className="space-y-1.5">
@@ -384,7 +386,7 @@ export function SettingsDialog({
 
             </div>
           </div>
-          <div className={`grid gap-7 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
+          <div className={`grid content-start gap-7 ${panel('speed')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'speed'}>
             <div className="space-y-7">
             <Section title="Обработка">
               {/* Все числа — одной строкой: в них одна-две цифры, и отдельное
@@ -393,7 +395,7 @@ export function SettingsDialog({
               <QuietHints>
                 <div className={`grid gap-2 ${gpu ? 'grid-cols-3' : 'grid-cols-2'}`}>
                   <div className={gpu ? 'col-span-2' : ''}>
-                    <span className="label">Видео одновременно</span>
+                    <span className="label text-center">Видео одновременно</span>
                     <div className={`grid gap-2 ${gpu ? 'grid-cols-2' : ''}`}>
                       <NumberField
                         value={settings.export.concurrency}
@@ -416,7 +418,7 @@ export function SettingsDialog({
                     </div>
                   </div>
                   <div>
-                    <span className="label">Картинок</span>
+                    <span className="label text-center">Картинок</span>
                     {/* Картинки видеокарта не сжимает — число одно. */}
                     <NumberField
                       value={settings.export.image_concurrency}
