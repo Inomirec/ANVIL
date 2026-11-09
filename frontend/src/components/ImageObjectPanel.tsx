@@ -479,17 +479,6 @@ export function ImageFillPanel({
               reset={stock}
               onChange={(stroke) => put({ stroke: Math.max(0, stroke) })}
             />
-            {/* Рамка — снаружи заливки. Её внешние углы по умолчанию следуют
-                скруглению заливки; ноль — так и есть. */}
-            <SliderNumber
-              label="Скругление"
-              value={box.strokeRound ?? 0}
-              min={0}
-              max={Math.max(8, Math.round(short / 2))}
-              unit="px"
-              reset={0}
-              onChange={(strokeRound) => put({ strokeRound: Math.max(0, strokeRound) })}
-            />
           </div>
           <ColorSquare
             value={box.strokeColor ?? '#ffffff'}

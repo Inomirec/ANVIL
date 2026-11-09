@@ -546,13 +546,18 @@ function withAlpha(hex: string, alpha: number): string {
 
 /**
  * Заливка с украшениями — так же, как её нарисует сервер: рамка снаружи
- * заливки, её внешние углы по умолчанию — скругление плюс толщина, тень — от
- * всей фигуры вместе с рамкой. Размытие в CSS — радиус, примерно две сигмы.
+ * заливки и повторяет её форму (внешние углы — скругление плюс толщина),
+ * тень — от всей фигуры вместе с рамкой. Размытие в CSS — радиус, примерно
+ * две сигмы.
+ *
+ * Скругление больше половины меньшей стороны («пилюля») обрезаем сами, до
+ * прибавки толщины: CSS урезал бы его только у внешней рамки, и её бока
+ * выходили бы прямее, чем у самой заливки.
  */
 function BoxFill({ box, unit }: { box: Rect; unit: (value: number) => string }) {
-  const radius = box.radius ?? 0
+  const radius = Math.min(box.radius ?? 0, Math.min(box.width, box.height) / 2)
   const border = box.strokeOn && (box.stroke ?? 0) > 0 ? box.stroke ?? 0 : 0
-  const outer = box.strokeRound ? box.strokeRound : radius > 0 ? radius + border : 0
+  const outer = radius > 0 ? radius + border : 0
   const shadow =
     box.shadowOn && (box.shadowAlpha ?? 0.75) > 0
       ? `${unit(box.shadowX ?? 0)} ${unit(box.shadowY ?? 0)} ${unit(2 * (box.shadowBlur ?? 0))} ${withAlpha(box.shadowColor ?? '#000000', box.shadowAlpha ?? 0.75)}`

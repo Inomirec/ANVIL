@@ -156,8 +156,6 @@ class Rect(BaseModel):
     stroke_on: bool = False
     stroke: float = Field(default=0.0, ge=0.0, le=1000.0)
     stroke_color: str = "#ffffff"
-    #: Скругление внешних углов рамки. Ноль — как у заливки плюс толщина.
-    stroke_round: float = Field(default=0.0, ge=0.0, le=10000.0)
     shadow_on: bool = False
     shadow_x: float = Field(default=0.0, ge=-2000.0, le=2000.0)
     shadow_y: float = Field(default=0.0, ge=-2000.0, le=2000.0)
@@ -649,9 +647,6 @@ class ComposeClip(ComposeModel):
     #: Скругление углов в долях высоты кадра. Обводка и тень у заливки общие
     #: с надписью — те же поля ``stroke*`` и ``shadow*``.
     radius: float = Field(default=0.0, ge=0.0, le=1.0)
-    #: Скругление внешних углов рамки заливки в долях высоты кадра. Ноль —
-    #: как у самой заливки: её скругление плюс толщина рамки.
-    stroke_round: float = Field(default=0.0, ge=0.0, le=1.0)
     #: Готовая картинка заливки со скруглением, рамкой и тенью. Заполняет её
     #: сервер перед сборкой (``compose.prepare_fills``), интерфейс её не шлёт.
     fill_image: str = ""

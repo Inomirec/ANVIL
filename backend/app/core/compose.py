@@ -769,11 +769,12 @@ async def _render_fill(clip: ComposeClip, width: int, height: int) -> Path:
     radius = min(clip.radius * height, min(box_w, box_h) / 2)
     border = clip.stroke * height if clip.stroke_on and clip.stroke > 0 else 0.0
 
-    # Внешний угол рамки: свой, если задан, иначе как у заливки плюс толщина.
-    outer = (
-        clip.stroke_round * height if clip.stroke_round > 0 else (radius + border if radius > 0 else 0.0)
-    )
-    outer = min(outer, min(box_w, box_h) / 2 + border)
+    # Рамка повторяет форму заливки: внешний угол — её скругление плюс
+    # толщина, поэтому рамка везде одной толщины. Своё скругление у рамки
+    # было и ломало фигуру: у «пилюли» бока рамки выходили прямее, у
+    # прямоугольника рамка круглилась отдельно, а толщина по сторонам
+    # расходилась.
+    outer = radius + border if radius > 0 else 0.0
     blur = clip.shadow_blur * height if clip.shadow_on else 0.0
     stamp = "|".join(
         str(item)

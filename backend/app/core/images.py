@@ -152,7 +152,6 @@ def _fill_clip(box: Rect, color: str, width: int, height: int) -> ComposeClip:
         stroke_on=box.stroke_on,
         stroke=box.stroke / height,
         stroke_color=box.stroke_color,
-        stroke_round=box.stroke_round / height,
         shadow_on=box.shadow_on,
         shadow_x=box.shadow_x / height,
         shadow_y=box.shadow_y / height,

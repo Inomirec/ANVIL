@@ -188,7 +188,6 @@ export interface Rect {
   strokeOn?: boolean
   stroke?: number
   strokeColor?: string
-  strokeRound?: number
   shadowOn?: boolean
   shadowX?: number
   shadowY?: number
