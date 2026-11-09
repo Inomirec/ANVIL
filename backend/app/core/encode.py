@@ -147,6 +147,16 @@ TONEMAP = (
 _HDR_FORMATS = {"av1_svt": "yuv420p10le", "h265": "yuv420p10le", "av1_nvenc": "p010le"}
 
 
+#: Форматы точек с цветом в RGB, а не в YUV видео: картинки, GIF, PNG-ролики.
+_RGB_FORMATS = ("rgb", "bgr", "argb", "abgr", "0rgb", "0bgr", "gbr", "pal8")
+
+
+def rgb_source(info: MediaInfo | None) -> bool:
+    """Цвет исходника хранится в RGB — в видео его надо переводить самим."""
+    video = info.video if info else None
+    return bool(video and video.pix_fmt and video.pix_fmt.startswith(_RGB_FORMATS) and not info.hdr)
+
+
 def keeps_hdr(options: VideoOptions, info: MediaInfo | None) -> bool:
     """Оставить HDR как есть: так просили, и выбранный кодек это умеет."""
     return bool(
@@ -670,7 +680,8 @@ def input_args(trim: Trim, source: str, *, accurate: bool) -> list[str]:
     ``-ss`` до ``-i`` работает быстро (перемотка по индексу контейнера) и при
     перекодировании остаётся точным: ffmpeg декодирует от ближайшего ключевого
     кадра и отбрасывает лишнее. При ``-c copy`` точность ограничена ключевыми
-    кадрами — об этом пользователь предупреждён в интерфейсе.
+    кадрами: начало уходит к ближайшему раньше (замер: просили 5 с, вышло 6),
+    об этом панель пишет под отрезком.
     """
     args: list[str] = []
     if trim.start:
@@ -775,9 +786,16 @@ def build_command(
             tempo = request.video.tempo or 1.0
             visible = (duration / tempo) if duration else None
             video_filters = build_video_filters(request.video, info, visible)
+            rgb = rgb_source(info)
+            if rgb:
+                # Картинки и GIF хранят цвет в RGB. ffmpeg переводил их в видео
+                # по старому стандарту (BT.601) и без пометки, а плееры читают
+                # такое HD по нынешнему (BT.709): красный выходил (255, 24, 0),
+                # бирюза синела. Переводим явно и помечаем, как монтаж.
+                video_filters.append("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p")
             if video_filters:
                 args += ["-vf", ",".join(video_filters)]
-            if info and info.hdr and request.video.codec != "copy" and not keeps_hdr(request.video, info):
+            if rgb or (info and info.hdr and request.video.codec != "copy" and not keeps_hdr(request.video, info)):
                 args += SDR_TAGS
 
         if has_audio:

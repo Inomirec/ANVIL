@@ -2080,6 +2080,11 @@ def build_segment(
                     # Размер — числами, теми же, что у копии клипа: по ним
                     # считается маска, и разойтись им нельзя ни на пиксель.
                     shrink = f"scale={clip.source_width}:{clip.source_height}:flags=bilinear,"
+            if clip.kind == "video" and abs(clip.sar - 1.0) > 1e-3 and not shrink:
+                # Вытянутые точки (DVD, HDV): растягиваем до показываемой
+                # формы. Уменьшение для просмотра делает то же само — у него
+                # размер уже показываемый.
+                shrink = f"scale={clip.source_width}:{clip.source_height},setsar=1,"
             if clip.kind == "video" and clip.untagged_hd and not clip.hdr:
                 # Без пометки слой ушёл бы в RGB по BT.601, и цвета в монтаже
                 # разошлись бы с плеером: красный темнел и уходил в малиновый.
@@ -2355,7 +2360,12 @@ async def prepare(
                     info = await probe(path)
                     stream = info.video
                     if stream and stream.width and stream.height:
-                        clip.source_width, clip.source_height = stream.width, stream.height
+                        # Размер — как показывают: вытянутые точки уже
+                        # растянуты (`sar`), иначе рамка и маски считались бы
+                        # по сплюснутому кадру.
+                        clip.sar = stream.sar
+                        display = round(stream.width * stream.sar / 2) * 2
+                        clip.source_width, clip.source_height = display, stream.height
                 except (RuntimeError, OSError):
                     pass
             if clip.kind == "video":

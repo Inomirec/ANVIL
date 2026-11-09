@@ -49,6 +49,10 @@ class StreamInfo:
     color_space: str | None = None
     #: Отмечена ли дорожка «по умолчанию» — у субтитров и звука это видно плееру.
     default: bool = False
+    #: Форма точки: 1 — квадратная. У DVD и HDV-камер точки вытянутые
+    #: (1440×1080 с 4:3 показывается как 1920×1080), и без поправки кадр
+    #: выходил сплюснутым.
+    sar: float = 1.0
     #: Заявленная частота кадров (``r_frame_rate``). У ролика с плавающей
     #: частотой она выше средней ``fps``: телефон снимает 30 к/с, а в темноте
     #: пропускает кадры, и в среднем выходит 24.
@@ -154,7 +158,8 @@ class MediaInfo:
             "duration": self.duration,
             "container": self.container,
             "bitRate": self.bit_rate,
-            "width": video.width if video else None,
+            # Ширина — как её показывают: у вытянутых точек больше, чем в файле.
+            "width": round(video.width * video.sar) if video and video.width else None,
             "height": video.height if video else None,
             "fps": video.fps if video else None,
             "videoCodec": video.codec if video else None,
@@ -210,6 +215,15 @@ class MediaInfo:
                 for number, s in enumerate(self.subtitle_tracks)
             ],
         }
+
+
+def _parse_sar(value: str | None) -> float:
+    """Форма точки из «4:3»; нет её или «0:1» — квадратная."""
+    try:
+        num, den = (int(part) for part in (value or "").split(":"))
+    except ValueError:
+        return 1.0
+    return num / den if num > 0 and den > 0 else 1.0
 
 
 def _parse_fps(value: str | None) -> float | None:
@@ -441,6 +455,7 @@ async def probe(path: str | Path, use_cache: bool = True) -> MediaInfo:
                 color_space=raw.get("color_space"),
                 default=bool((raw.get("disposition") or {}).get("default")),
                 nominal_fps=_parse_fps(raw.get("r_frame_rate")),
+                sar=_parse_sar(raw.get("sample_aspect_ratio")),
             )
         )
 

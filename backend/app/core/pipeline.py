@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 
@@ -66,6 +67,28 @@ async def _write_subtitles(ctx: JobContext, request: ExportRequest, info, stem: 
     written = [path for _, path, _ in outputs if path.exists()]
     ctx.meta(subtitleFiles=[str(path) for path in written])
     return written
+
+
+#: Тише этого — не речь, а фон: выравнивать громкость незачем.
+QUIET_LUFS = -40.0
+
+
+async def _loudness(source: Path, request: ExportRequest) -> float | None:
+    """Громкость звука файла (LUFS) — быстрым проходом по одному звуку."""
+    trim = request.trim
+    args = [binaries.ffmpeg(), "-hide_banner", "-nostats", "-vn"]
+    args += encode.input_args(trim, str(source), accurate=True)
+    args += ["-map", f"0:a:{request.audio.track}?", "-af", "ebur128", "-f", "null", "-"]
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.BACKGROUND,
+        env=binaries.subprocess_env(),
+    )
+    _, err = await process.communicate()
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", err.decode("utf-8", "replace"))
+    return float(found[-1]) if found else None
 
 
 def _video_pool(video: VideoOptions) -> str:
@@ -145,7 +168,22 @@ def submit_export(request: ExportRequest) -> Job:
                 tempo = request.video.tempo if request.kind == "video" else 1.0
                 effective = duration / tempo if tempo else duration
 
-                args = encode.build_command(request, output, info)
+                options = request
+                if request.audio.loudnorm and info.has_audio and not request.stream_copy:
+                    level = await _loudness(source, request)
+                    if level is not None and level <= QUIET_LUFS:
+                        # Тишина, шум комнаты, фон без речи: выравнивание
+                        # подняло бы его до громкости голоса — на 40-50 дБ
+                        # (замер: шум на -65 LUFS выходил на -16). Оставляем
+                        # как есть и говорим об этом.
+                        options = request.model_copy(deep=True)
+                        options.audio.loudnorm = False
+                        ctx.meta(quietKept=True)
+                        ctx.log(
+                            f"Громкость {level:.0f} LUFS — это тишина или фон без речи. "
+                            "Выравнивать не стали: шум поднялся бы до громкости голоса."
+                        )
+                args = encode.build_command(options, output, info)
                 ctx.log("$ " + encode.to_display_string(args))
                 # Смещение и скорость нужны окну «До и после»: результат обрезан
                 # и может идти быстрее, поэтому напрямую с исходником он

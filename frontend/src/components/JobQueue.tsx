@@ -423,6 +423,15 @@ const JobRow = memo(function JobRow({
           </span>
         )}
 
+        {job.meta?.quietKept && (
+          <span
+            className="chip shrink-0 bg-surface-3 text-ink-dim"
+            title="В файле тишина или фон без речи: выравнивание подняло бы шум до громкости голоса, поэтому громкость оставлена как есть"
+          >
+            громкость как была
+          </span>
+        )}
+
         {running && (
           <span className="w-24 shrink-0">
             <span className="block h-1 overflow-hidden rounded-full bg-surface-3">
