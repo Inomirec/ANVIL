@@ -1990,6 +1990,12 @@ def build_segment(
     #: Картинки масок: их входы идут после всех клипов.
     masks: list[tuple[str, float]] = []
     for _, clip in clips_at(project, at, span):
+        # Кадр под иглой — только то, что видно в сам этот миг. Окно в кадр
+        # длиной захватывало и клип, который начинается чуть позже иглы, а
+        # его начало внутри окна округлялось к первому кадру: на стыке двух
+        # субтитров на паузе стояли оба разом, буквами друг на друге.
+        if still and not (clip.start <= at + 1e-6 < clip.end):
+            continue
         seek, take, offset = _window(clip, at, span)
         if take <= 0:
             continue

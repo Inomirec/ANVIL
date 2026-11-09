@@ -901,6 +901,7 @@ export function ComposeTimeline({
         const state = useCompose.getState()
         const end = Math.max(0, ...state.tracks.flatMap((track) => track.clips.map((clip) => clip.start + clip.duration)))
         const step = key === 'j' || key === 'о' ? -5 : 5
+        followPlayhead.current = true
         state.setPlayhead(Math.min(end, Math.max(0, state.playhead + step)))
         if (was) player.start()
       } else if (key === 'k' || key === 'л') {
@@ -965,6 +966,25 @@ export function ComposeTimeline({
     const fit = (view.clientWidth - 24) / full
     return Math.max(0.05, Math.min(4, fit))
   }, [])
+
+  /**
+   * Просмотр идёт или иглу перемотали J/L — таймлайн листается за ней
+   * страницами, как в монтажных программах: ушла за правый край — она
+   * встаёт у левого, ушла за левый — тоже. Без этого на сильном приближении
+   * игла за секунду уезжала за край и «пропадала». Пока просмотра нет, вид
+   * не трогаем: человек мог отлистать в сторону нарочно.
+   */
+  const followPlayhead = useRef(false)
+  useEffect(() => {
+    const view = scroller.current
+    if (!view || !(player.playing || followPlayhead.current)) return
+    followPlayhead.current = false
+    const x = playhead * scale
+    const margin = Math.min(40, view.clientWidth / 10)
+    if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - margin) {
+      view.scrollLeft = Math.max(0, x - margin)
+    }
+  }, [playhead, scale, player.playing])
 
   const keepPlayhead = (next: number) => {
     const view = scroller.current

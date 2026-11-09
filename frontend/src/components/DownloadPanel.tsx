@@ -457,7 +457,7 @@ export function DownloadPanel() {
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-line py-2 text-[12px] text-ink-faint transition-colors hover:text-ink-dim"
           >
             <Plus size={13} />
-            Пустая строка
+            Новая ссылка
           </button>
           <button
             type="button"
