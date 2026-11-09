@@ -312,6 +312,9 @@ export interface ComposeTrack {
   solo?: boolean
   /** Эффекты на всю дорожку: действуют на каждый клип, что на ней лежит. */
   effects?: ClipEffect[]
+  /** Призрачная: появилась, пока клип тащат выше верхней дорожки. Бросили на
+   *  неё — становится обычной, нет — исчезает (`closeGhostTracks`). */
+  ghost?: boolean
 }
 
 /**
@@ -880,6 +883,11 @@ interface State extends Saved {
   splitAtPlayhead: () => void
   removeClips: (ids: string[]) => void
   addTrack: (kind: 'video' | 'audio') => void
+  /** Призрачная видеодорожка сверху, пока клип тащат выше верхней. Снимок для
+   *  отмены уже сделан при нажатии на клип, поэтому здесь его нет. */
+  openGhostTrack: () => string | null
+  /** Клип отпустили: пустая призрачная дорожка исчезает, занятая остаётся. */
+  closeGhostTracks: () => void
   removeTrack: (id: string) => void
   /** Переставляет дорожку выше или ниже соседней того же вида. */
   moveTrack: (id: string, to: number) => void
@@ -1571,19 +1579,40 @@ export const useCompose = create<State>((set, get) => ({
    * остальное. Длина — как у картинки по умолчанию, дальше её тянут.
    */
   addText(trackId, at) {
-    const state = get()
+    let state = get()
     const video = state.tracks.filter((track) => track.kind === 'video')
-    const target =
+    const asked =
       state.tracks.find((track) => track.id === trackId && track.kind === 'video') ??
       video[video.length - 1]
+    const start = Math.round((at ?? state.playhead) * 100) / 100
+    const end = start + DEFAULT_TEXT_SECONDS
+    // Надпись ложится поверх, а не внутрь клипа: на занятом месте она стала
+    // бы переходом с ним. Ищем свободное место на этой дорожке и выше, к
+    // самой верхней; нигде нет — сверху встаёт новая дорожка.
+    const free = (track: ComposeTrack) =>
+      !track.clips.some((clip) => clip.start < end - 1e-6 && clip.start + clip.duration > start + 1e-6)
+    const from = asked ? state.tracks.indexOf(asked) : -1
+    let target = state.tracks
+      .slice(0, from + 1)
+      .reverse()
+      .find((track) => track.kind === 'video' && free(track))
+    let created = false
+    if (!target && asked && state.tracks.length < MAX_TRACKS) {
+      get().mark()
+      target = { id: nextId(), kind: 'video', clips: [], level: 1 }
+      set({ tracks: [target, ...state.tracks] })
+      state = get()
+      created = true
+    }
+    target ??= asked
     // Надпись ложится там же, где стоит игла, и живёт три секунды — обычная
     // длина субтитра. Дальше её тянут за край, как всё остальное.
-    return get().addClip(
+    const id = get().addClip(
       {
         source: '',
         name: TEXT_DEFAULTS.text,
         kind: 'text',
-        start: Math.round((at ?? state.playhead) * 100) / 100,
+        start,
         duration: DEFAULT_TEXT_SECONDS,
         sourceIn: 0,
         sourceDuration: 0,
@@ -1607,6 +1636,10 @@ export const useCompose = create<State>((set, get) => ({
       },
       target?.id,
     )
+    // Новая дорожка и надпись на ней — одно действие: снимок, который addClip
+    // сделал уже с пустой дорожкой, убираем, чтобы Ctrl+Z снимал всё разом.
+    if (created) history.pop()
+    return id
   },
 
   addCaptions(items) {
@@ -1910,6 +1943,25 @@ export const useCompose = create<State>((set, get) => ({
    * нарисована, и так же собирается в файл. Звуковые живут ниже всех —
    * слоёв у звука нет, он просто складывается.
    */
+  openGhostTrack() {
+    const state = get()
+    if (state.tracks.length >= MAX_TRACKS) return null
+    const track: ComposeTrack = { id: nextId(), kind: 'video', clips: [], level: 1, ghost: true }
+    set({ tracks: [track, ...state.tracks] })
+    return track.id
+  },
+
+  closeGhostTracks() {
+    const state = get()
+    if (!state.tracks.some((track) => track.ghost)) return
+    set({
+      tracks: state.tracks
+        .filter((track) => !track.ghost || track.clips.length)
+        .map((track) => (track.ghost ? { ...track, ghost: undefined } : track)),
+    })
+    save(get())
+  },
+
   addTrack(kind) {
     get().mark()
     set((state) => {

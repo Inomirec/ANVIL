@@ -167,6 +167,8 @@ type Drag =
       fromY: number
       clickAt: number
       started: boolean
+      /** Над верхней дорожкой появилась призрачная — для этого клипа. */
+      ghost?: boolean
     }
   | { kind: 'level'; id: string; top: number; height: number }
   | {
@@ -535,7 +537,20 @@ export function ComposeTimeline({
         // запоминаем не по клипу, а отдельно: если переехать не удалось
         // (внизу звук, а тащим картинку), клип должен остаться на месте, и
         // повторять попытку на каждое движение мыши незачем.
-        const row = rowAt(event.clientY)
+        let row = rowAt(event.clientY)
+        // Выше верхней дорожки — над ней встаёт призрачная, и клип едет туда.
+        // Только картинка: звук живёт внизу, над видео ему места нет.
+        if (row < 0 && !current.ghost) {
+          const video = state.tracks.some(
+            (track) => track.kind === 'video' && track.clips.some((clip) => current.ids.includes(clip.id)),
+          )
+          if (video && state.openGhostTrack()) {
+            current.ghost = true
+            // Все дорожки съехали на одну вниз — и та, где клип сейчас.
+            current.row += 1
+          }
+        }
+        if (row < 0 && current.ghost) row = 0
         if (row !== current.row) {
           state.shiftTracks(current.ids, row - current.row)
           const after = useCompose.getState()
@@ -683,6 +698,8 @@ export function ComposeTimeline({
       // и через чужие переходы.
       if (current?.kind === 'move') {
         const state = useCompose.getState()
+        // Бросили на призрачную — она остаётся обычной, ушли с неё — исчезает.
+        if (current.ghost) state.closeGhostTracks()
         if (current.started) {
           state.settleOverlaps(current.ids)
         } else {
@@ -873,9 +890,24 @@ export function ComposeTimeline({
         // смотреть — ждать сборки незачем.
         if (player.playing || player.preparing) player.stop()
         else player.start()
+      } else if (key === 'l' || key === 'д') {
+        // J / K / L — как в монтажных программах: L — смотреть дальше.
+        event.preventDefault()
+        if (!player.playing && !player.preparing) player.start()
+      } else if (key === 'j' || key === 'о') {
+        // J — назад. Задом наперёд просмотр не играет (куски собираются со
+        // звуком вперёд), поэтому J отматывает на 5 секунд; зажатая — дальше.
+        // Шёл просмотр — продолжается с нового места.
+        event.preventDefault()
+        const was = player.playing || player.preparing
+        if (was) player.stop()
+        const state = useCompose.getState()
+        state.setPlayhead(Math.max(0, state.playhead - 5))
+        if (was) player.start()
       } else if (key === 'k' || key === 'л') {
-        // K — ключ под иглой у настройки с включёнными часиками, Shift+K —
-        // убрать ключ под иглой.
+        // K — ключ под иглой у настройки с включёнными часиками (Shift+K —
+        // убрать ключ под иглой). Часиков нет — K, как в монтажных
+        // программах, запускает и останавливает просмотр.
         event.preventDefault()
         const state = useCompose.getState()
         const focus = state.animFocus
@@ -883,7 +915,8 @@ export function ComposeTimeline({
           .flatMap((track) => track.clips)
           .find((item) => state.selected.includes(item.id) && focus && groupOf(item, focus))
         if (!clip || !focus) {
-          toast('Сначала включите часики у настройки выбранного клипа', 'info')
+          if (player.playing || player.preparing) player.stop()
+          else player.start()
           return
         }
         if (event.shiftKey) state.unkeyHere(clip.id, focus)
@@ -1122,8 +1155,8 @@ export function ComposeTimeline({
               player.preparing
                 ? 'Готовлю просмотр… Нажмите, чтобы отменить'
                 : player.playing
-                  ? 'Пауза'
-                  : 'Смотреть с иглы (пробел)'
+                  ? 'Пауза (пробел или K)'
+                  : 'Смотреть с иглы (пробел, K или L). J — на 5 секунд назад'
             }
             onClick={() => (player.playing || player.preparing ? player.stop() : player.start())}
             active={player.playing}
@@ -1353,7 +1386,9 @@ export function ComposeTimeline({
           {tracks.map((track) => (
             <div
               key={track.id}
-              className="relative border-b border-line-soft"
+              className={`relative border-b border-line-soft ${
+                track.ghost ? 'bg-accent/5 outline-dashed outline-1 -outline-offset-1 outline-accent/60' : ''
+              }`}
               style={{ height: heightFor(track) }}
               onMouseDown={(event) => {
                 if (event.button !== 0 || event.target !== event.currentTarget) return
@@ -1861,7 +1896,7 @@ function TrackHeads({
           <div
             key={track.id}
             className={`relative flex cursor-grab items-center gap-1.5 overflow-hidden border-b border-line-soft pr-1.5 active:cursor-grabbing ${
-              dragging === track.id ? 'opacity-50' : ''
+              dragging === track.id || track.ghost ? 'opacity-50' : ''
             } ${
               dropRow === tracks.indexOf(track) && dragging && dragging !== track.id
                 ? 'ring-1 ring-inset ring-accent'
