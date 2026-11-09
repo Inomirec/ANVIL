@@ -397,30 +397,31 @@ export function MediaEditor({
   // У звука — только вес, кодек и битрейт, справа. У MP3 с обложкой ffprobe
   // видит обложку отдельным потоком «видео», и её размер выдавался за
   // сведения о самом файле.
-  const fileDetails = isVideo
-    ? [
-        humanSize(file.size),
-        media?.width ? `${media.width}×${media.height}${media.fps ? ` · ${media.fps.toFixed(media.fps % 1 ? 2 : 0)} кадров/с` : ''}` : '',
-      ].filter(Boolean)
-    : []
+  // Сведения — вариантами от полного к короткому: в угол встаёт самый
+  // длинный, что влезает (`FitLine`). Обрезка многоточием посреди слова
+  // («Видео … Звук AA…») ничего не говорила, а места рядом хватало.
+  // Каналы пишем только у объёмного звука: стерео — обычное, моно — тоже
+  // стоит знать.
   const audioRate = media?.audioBitRate || (!isVideo && media?.duration ? (file.size * 8) / media.duration : 0)
-  const streamDetails = !isVideo
+  const channels = media?.audioChannels && media.audioChannels !== 2 ? channelsName(media.audioChannels) : ''
+  const fpsText = media?.fps ? `${media.fps.toFixed(media.fps % 1 ? 2 : 0)} FPS` : ''
+  const sizeText = media?.width ? `${media.width}×${media.height}` : ''
+  const leftVariants = isVideo
     ? [
-        humanSize(file.size),
-        [
-          media?.audioCodec ? codecName(media.audioCodec) : file.ext.toUpperCase(),
-          media?.audioChannels && media.audioChannels !== 2 ? channelsName(media.audioChannels) : '',
-          audioRate ? kbps(audioRate) : '',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      ]
-    : [
-    media?.videoCodec ? `Видео ${codecName(media.videoCodec)}${media.videoBitRate ? ` · ${kbps(media.videoBitRate)}` : ''}` : '',
-    media?.audioCodec
-      ? `Звук ${codecName(media.audioCodec)}${media.audioChannels ? ` · ${channelsName(media.audioChannels)}` : ''}${media.audioBitRate ? ` · ${kbps(media.audioBitRate)}` : ''}`
-      : '',
-  ].filter(Boolean)
+        [humanSize(file.size), sizeText, fpsText],
+        [humanSize(file.size), sizeText],
+        [sizeText],
+      ].map((parts) => parts.filter(Boolean).join(' · '))
+    : [humanSize(file.size)]
+  const videoName = media?.videoCodec ? codecName(media.videoCodec) : ''
+  const audioName = media?.audioCodec ? codecName(media.audioCodec) : !isVideo ? file.ext.toUpperCase() : ''
+  const withRate = (name: string, rate?: number | null) => (name && rate ? `${name} ${kbps(rate)}` : name)
+  const noSound = isVideo && !media?.audioCodec ? 'без звука' : ''
+  const rightVariants = [
+    [withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), channels, noSound],
+    [videoName, audioName, channels, noSound],
+    [videoName, audioName, noSound],
+  ].map((parts) => parts.filter(Boolean).join(' · '))
 
   // Панель плеера — над таймлайном и устроена как в монтаже: слева время и
   // метки, посередине просмотр (стоит по центру и не ездит), справа кадр,
@@ -618,21 +619,15 @@ export function MediaEditor({
         )}
 
         {/* По бокам от плашки: середина верха — её. */}
-        <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex max-w-[calc(50%-130px)] items-center gap-2.5 overflow-hidden whitespace-nowrap text-[11px] text-ink-faint">
-          {fileDetails.map((item) => (
-            <span key={item} className="truncate">
-              {item}
-            </span>
-          ))}
-        </div>
-        <div className="pointer-events-none absolute right-3 top-2.5 z-10 flex max-w-[calc(50%-130px)] items-center gap-2.5 overflow-hidden whitespace-nowrap text-[11px] text-ink-faint">
-          {streamDetails.map((item) => (
-            <span key={item} className="truncate">
-              {item}
-            </span>
-          ))}
-          {isVideo && !media?.audioCodec && <span className="text-warn">без звуковой дорожки</span>}
-        </div>
+        <FitLine
+          variants={leftVariants}
+          className="left-2"
+        />
+        <FitLine
+          variants={rightVariants}
+          className="right-2 justify-end"
+          warn={isVideo && !media?.audioCodec}
+        />
 
         {error && (
           <div className="absolute inset-x-0 bottom-0 bg-danger/20 px-4 py-2 text-center text-[12px] text-danger">
@@ -694,5 +689,65 @@ function kbps(bits: number): string {
 }
 
 function channelsName(count: number): string {
+  if (count === 6) return '5.1'
+  if (count === 8) return '7.1'
   return count === 1 ? 'моно' : count === 2 ? 'стерео' : `${count} ${count < 5 ? 'канала' : 'каналов'}`
+}
+
+/**
+ * Строка сведений в углу над кадром: из вариантов от полного к короткому
+ * показывает самый длинный, что влезает в отведённую половину (минус плашка
+ * посередине). Ширину меряет шрифтом самой строки, без перерисовок.
+ */
+function FitLine({ variants, className, warn }: { variants: string[]; className: string; warn?: boolean }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [chosen, setChosen] = useState(0)
+  const [room, setRoom] = useState<number | null>(null)
+  const key = variants.join('|')
+  useEffect(() => {
+    const element = box.current
+    const parent = element?.parentElement
+    if (!element || !parent) return
+    const canvas = document.createElement('canvas')
+    const pick = () => {
+      const context = canvas.getContext('2d')
+      if (!context) return
+      const style = getComputedStyle(element)
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+      // Место — от края до плашки над кадром с зазором: её ширина своя у
+      // каждой вкладки, гадать её числом значило бы отдать лишнее.
+      const bar = parent.querySelector('[data-preview-bar]')
+      const barWidth = bar ? bar.getBoundingClientRect().width : 260
+      const space = Math.max(0, (parent.clientWidth - barWidth) / 2 - 8 - 4)
+      const index = variants.findIndex((text) => context.measureText(text).width <= space)
+      setRoom(space)
+      setChosen(index < 0 ? variants.length - 1 : index)
+    }
+    pick()
+    const observer = new ResizeObserver(pick)
+    observer.observe(parent)
+    // Шрифт мог ещё не загрузиться — перемерить, когда придёт.
+    void document.fonts?.ready.then(pick)
+    return () => observer.disconnect()
+    // Варианты сравниваем по тексту: массив новый на каждую отрисовку.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  const text = variants[Math.min(chosen, variants.length - 1)] ?? ''
+  return (
+    <div
+      ref={box}
+      title={variants[0] !== text ? variants[0] : undefined}
+      style={room !== null ? { maxWidth: room } : undefined}
+      className={`absolute top-2.5 z-10 flex items-center overflow-hidden whitespace-nowrap text-[11px] text-ink-faint ${className}`}
+    >
+      {warn && text.endsWith('без звука') ? (
+        <>
+          {text.slice(0, -'без звука'.length)}
+          <span className="text-warn">без звука</span>
+        </>
+      ) : (
+        text
+      )}
+    </div>
+  )
 }

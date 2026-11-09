@@ -70,7 +70,10 @@ export function PreviewBar({
   children?: React.ReactNode
 }) {
   return (
-    <div className="absolute inset-x-0 top-1.5 z-20 mx-auto flex w-fit items-center gap-0.5 rounded-lg bg-surface/85 px-1 py-0.5 ring-1 ring-line-soft backdrop-blur">
+    <div
+      data-preview-bar
+      className="absolute inset-x-0 top-1.5 z-20 mx-auto flex w-fit items-center gap-0.5 rounded-lg bg-surface/85 px-1 py-0.5 ring-1 ring-line-soft backdrop-blur"
+    >
       {/* Увеличительное стекло: сколько сейчас и выбор кратности. Нажатие
           на число возвращает обычный размер. */}
       <div className="flex items-center">

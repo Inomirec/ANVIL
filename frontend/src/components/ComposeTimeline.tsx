@@ -983,6 +983,8 @@ export function ComposeTimeline({
     const margin = Math.min(40, view.clientWidth / 10)
     if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - margin) {
       view.scrollLeft = Math.max(0, x - margin)
+      if (rulerBox.current) rulerBox.current.scrollLeft = view.scrollLeft
+      if (hbar.current) hbar.current.scrollLeft = view.scrollLeft
     }
   }, [playhead, scale, player.playing])
 
@@ -1012,6 +1014,18 @@ export function ComposeTimeline({
     pendingScroll.current = null
     view.scrollLeft = Math.max(0, target.playhead * scale - target.keep)
   }, [scale])
+
+  // Линейка и нижняя полоса прокрутки идут за дорожками по событию
+  // прокрутки, а когда прокрутку ставит сама программа (смена масштаба,
+  // перемотка), события порой нет — линейка оставалась на прежнем месте:
+  // время на ней врало, а головка иглы уезжала за край. Сверяем их после
+  // каждой отрисовки — это одно сравнение чисел.
+  useLayoutEffect(() => {
+    const left = scroller.current?.scrollLeft
+    if (left === undefined) return
+    if (rulerBox.current && rulerBox.current.scrollLeft !== left) rulerBox.current.scrollLeft = left
+    if (hbar.current && hbar.current.scrollLeft !== left) hbar.current.scrollLeft = left
+  })
 
   const onWheel = (event: WheelEvent) => {
     event.preventDefault()
@@ -1268,6 +1282,12 @@ export function ComposeTimeline({
             <ZoomOut size={14} />
           </IconButton>
           <IconButton className={TOOL}
+            title="Приблизить (колесо мыши)"
+            onClick={() => keepPlayhead(Math.min(MAX_SCALE, scale * 1.4))}
+          >
+            <ZoomIn size={14} />
+          </IconButton>
+          <IconButton className={TOOL}
             title="Показать монтаж целиком"
             onClick={() => {
               // До этого же места доходит и колесо, только за полтора десятка
@@ -1283,12 +1303,6 @@ export function ComposeTimeline({
             }}
           >
             <Scan size={14} />
-          </IconButton>
-          <IconButton className={TOOL}
-            title="Приблизить (колесо мыши)"
-            onClick={() => keepPlayhead(Math.min(MAX_SCALE, scale * 1.4))}
-          >
-            <ZoomIn size={14} />
           </IconButton>
           {/* Где стоит игла — у самого края панели. Текст можно выделить и
               скопировать: остальное окно выделять запрещено, чтобы не мешать
