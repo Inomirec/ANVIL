@@ -620,6 +620,10 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
             "video_codec": request.video_codec,
             "audio_codec": request.audio_codec,
             "audio_quality": request.audio_quality,
+            "audio_language": request.audio_language,
+            "subtitles": request.subtitles,
+            "subtitles_file": request.subtitles_file,
+            "subtitles_embed": request.subtitles_embed,
         }
 
         files: list[Path] = []

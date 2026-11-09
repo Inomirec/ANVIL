@@ -319,6 +319,62 @@ def _name_template(template: str, mode: str, video_codec: str) -> str:
     return codec_template(template, video_codec) if mode == "video" else template
 
 
+#: Под каким кодом сайты кладут субтитры языка, кроме него самого: у
+#: английского бывают американские и британские, у португальского —
+#: бразильские. Переводы YouTube («ru-en» — русские из английских) сюда не
+#: попадают.
+_SUB_VARIANTS = {
+    "en": ["en", "en-US", "en-GB"],
+    "pt": ["pt", "pt-BR", "pt-PT"],
+    "es": ["es", "es-419", "es-ES"],
+    "zh": ["zh", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW"],
+}
+
+
+def _with_tracks(
+    args: list[str], audio_language: str, subtitles: str, as_file: bool, embed: bool,
+) -> list[str]:
+    """Язык звуковой дорожки и субтитры к ролику.
+
+    Язык — предпочтение, а не требование: выбор дорожек дописывается вперёд
+    с ``[language^=xx]``, а прежний остаётся запасным — нет у ролика такой
+    озвучки, скачается как обычно. Проверено на ролике с двадцатью
+    озвучками: «ru» — русская, «ja» — японская, без языка — оригинал.
+
+    Субтитры — ровно выбранного языка (с областью: «en-US», «pt-BR»).
+    Автоматические у YouTube есть и переведённые («ru-en», «ru-ja»: русские
+    из английских, из японских…) — по шаблону «ru.*» их приходило
+    семнадцать файлов разом. Обычные есть — берутся они, нет — свои
+    автоматические того же языка.
+    """
+    args = list(args)
+    if audio_language and "-f" in args:
+        index = args.index("-f") + 1
+        selector = args[index]
+        wanted = f"[language^={audio_language}]"
+        preferred = (
+            selector.replace("+ba", f"+ba{wanted}")
+            if "+ba" in selector
+            else f"ba{wanted}" if selector.startswith("bestaudio") else ""
+        )
+        if preferred:
+            args[index] = f"{preferred}/{selector}"
+    if subtitles and (as_file or embed):
+        args += [
+            "--write-subs", "--write-auto-subs",
+            # Коды — списком, а не шаблоном: yt-dlp сравнивает без учёта
+            # регистра, и «ru-[A-Z]…» ловил и переводы «ru-ar».
+            "--sub-langs", ",".join(_SUB_VARIANTS.get(subtitles, [subtitles])),
+            # Рядом — обычным .srt: его открывает любой плеер и монтажная
+            # программа, в отличие от .vtt и .json3, которые отдаёт сайт.
+            "--convert-subs", "srt",
+        ]
+        # Вшивает программа сама (`_finish_subtitles`): yt-dlp не подрезает
+        # субтитры под скачанный отрезок — в куске с 1:00 шли реплики с
+        # начала ролика, — а вшитый файл и рядом оставлял.
+    return args
+
+
 def build_ytdlp_args(
     url: str,
     output_dir: Path,
@@ -332,6 +388,10 @@ def build_ytdlp_args(
     video_codec: str = "any",
     audio_codec: str = "any",
     audio_quality: int = 0,
+    audio_language: str = "",
+    subtitles: str = "",
+    subtitles_file: bool = True,
+    subtitles_embed: bool = False,
 ) -> list[str]:
     """Аргументы yt-dlp для одной ссылки.
 
@@ -451,6 +511,8 @@ def build_ytdlp_args(
         if settings.embed_metadata:
             args += ["--embed-metadata"]
 
+    if mode != "thumbnail":
+        args = _with_tracks(args, audio_language, subtitles, subtitles_file, subtitles_embed)
     args.append(url)
     return args
 
@@ -514,6 +576,10 @@ async def run_ytdlp(
     video_codec: str = "any",
     audio_codec: str = "any",
     audio_quality: int = 0,
+    audio_language: str = "",
+    subtitles: str = "",
+    subtitles_file: bool = True,
+    subtitles_embed: bool = False,
 ) -> list[Path]:
     """Скачивает ссылку через yt-dlp, отдавая прогресс в задачу."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -532,6 +598,8 @@ async def run_ytdlp(
         audio_format=audio_format, print_file=print_file,
         section=section, container=container, video_codec=video_codec,
         audio_codec=audio_codec, audio_quality=audio_quality,
+        audio_language=audio_language, subtitles=subtitles,
+        subtitles_file=subtitles_file, subtitles_embed=subtitles_embed,
     )
     # Пишем команду целиком, а не только ссылку: когда что-то не качается,
     # первый вопрос — с какими флагами запустился загрузчик. Без этой строки
@@ -592,7 +660,104 @@ async def run_ytdlp(
     if code != 0 and not files:
         tail = "\n".join(errors[-4:]) or f"yt-dlp завершился с кодом {code}"
         raise RuntimeError(explain_failure(tail))
+    if subtitles and (subtitles_file or subtitles_embed) and files:
+        await _finish_subtitles(ctx, files, subtitles, section, subtitles_file, subtitles_embed)
     return files
+
+
+_SRT_TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{3})")
+
+
+def _srt_seconds(text: str) -> float:
+    found = _SRT_TIME.match(text.strip())
+    if not found:
+        return 0.0
+    hours, minutes, seconds, millis = (int(part) for part in found.groups())
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def _srt_stamp(value: float) -> str:
+    millis = max(0, round(value * 1000))
+    return (
+        f"{millis // 3600000:02d}:{millis // 60000 % 60:02d}:"
+        f"{millis // 1000 % 60:02d},{millis % 1000:03d}"
+    )
+
+
+def _shift_srt(text: str, start: float, end: float | None) -> str:
+    """Субтитры под скачанный отрезок: время от его начала, лишнее — прочь."""
+    kept: list[str] = []
+    for block in re.split(r"\r?\n\s*\r?\n", text.strip()):
+        lines = block.splitlines()
+        timing = next((index for index, line in enumerate(lines) if "-->" in line), None)
+        if timing is None:
+            continue
+        begin_text, finish_text = lines[timing].split("-->", 1)
+        begin, finish = _srt_seconds(begin_text), _srt_seconds(finish_text)
+        if finish <= start or (end is not None and begin >= end):
+            continue
+        begin = max(begin, start) - start
+        finish = (min(finish, end) if end is not None else finish) - start
+        body = "\n".join(lines[timing + 1:])
+        kept.append(f"{len(kept) + 1}\n{_srt_stamp(begin)} --> {_srt_stamp(finish)}\n{body}")
+    return "\n\n".join(kept) + "\n"
+
+
+async def _finish_subtitles(
+    ctx: JobContext, files: list[Path], language: str,
+    section: tuple[float | None, float | None] | None, keep_file: bool, embed: bool,
+) -> None:
+    """Субтитры после загрузки: под отрезок, внутрь ролика, лишнее — прочь.
+
+    yt-dlp кладёт рядом «Имя.ru.srt» на весь ролик. Скачан отрезок — время
+    сдвигаем к его началу и выбрасываем реплики вне него. «Вшить» — дорожкой
+    внутри того же файла (в MP4 — mov_text, в MKV — как есть, в WebM —
+    WebVTT), без перекодирования. Файл рядом не просили — убираем.
+    """
+    import glob
+
+    from .encode import _language
+
+    for video in [path for path in files if path.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}]:
+        subs = sorted(video.parent.glob(f"{glob.escape(video.stem)}.*.srt"))
+        if not subs:
+            ctx.log(f"Субтитров «{language}» у ролика нет — скачан без них")
+            continue
+        if section:
+            start, end = section
+            for sub in subs:
+                text = sub.read_text("utf-8", errors="replace")
+                sub.write_text(_shift_srt(text, start or 0.0, end), "utf-8")
+        if embed:
+            codec = {".mp4": "mov_text", ".mov": "mov_text", ".webm": "webvtt"}.get(video.suffix.lower(), "srt")
+            temp = video.with_name(f"{video.stem}.subs{video.suffix}")
+            args = [binaries.ffmpeg(), "-hide_banner", "-v", "error", "-y", "-i", str(video)]
+            for sub in subs:
+                args += ["-i", str(sub)]
+            # Служебные дорожки данных (главы в MP4) не переносим: ffmpeg
+            # перекладывает их битыми и ругается при каждом чтении файла.
+            args += ["-map", "0", "-map", "-0:d?"]
+            for index in range(len(subs)):
+                args += ["-map", f"{index + 1}:0"]
+            args += ["-c", "copy", "-c:s", codec]
+            for index, sub in enumerate(subs):
+                code = sub.suffixes[-2].lstrip(".") if len(sub.suffixes) >= 2 else language
+                args += [f"-metadata:s:s:{index}", f"language={_language(code.split('-')[0])}"]
+            args.append(str(temp))
+            process = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                creationflags=binaries.CREATE_NO_WINDOW, env=binaries.subprocess_env(),
+            )
+            _, err = await process.communicate()
+            if process.returncode == 0 and temp.exists():
+                temp.replace(video)
+                ctx.log("Субтитры вшиты в ролик")
+            else:
+                temp.unlink(missing_ok=True)
+                ctx.log("Вшить субтитры не вышло: " + err.decode("utf-8", "replace").strip()[-300:])
+        if not keep_file:
+            for sub in subs:
+                sub.unlink(missing_ok=True)
 
 
 def explain_failure(text: str) -> str:

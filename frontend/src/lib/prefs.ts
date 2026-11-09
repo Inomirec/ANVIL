@@ -58,6 +58,12 @@ export interface Prefs {
   downloadSound?: 'any' | 'aac' | 'opus'
   downloadAudioFormat?: 'opus' | 'mp3' | 'm4a' | 'best'
   downloadAudioQuality?: number
+  /** Язык звуковой дорожки при скачивании; пусто — оригинал. */
+  downloadAudioLanguage?: string
+  /** Язык субтитров при скачивании; пусто — без субтитров. */
+  downloadSubtitles?: string
+  downloadSubtitlesFile?: boolean
+  downloadSubtitlesEmbed?: boolean
   downloadKeepOriginal?: boolean
   downloadSubfolder?: boolean
   /** Качество предпросмотра в окне разметки — высота кадра. */

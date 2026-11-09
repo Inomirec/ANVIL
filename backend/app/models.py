@@ -304,6 +304,16 @@ class DownloadRequest(BaseModel):
     audio_codec: Literal["any", "aac", "opus"] = "any"
     #: Битрейт звука при скачивании одного звука, кбит/с. 0 — лучшее.
     audio_quality: int = Field(default=0, ge=0, le=512)
+    #: Язык звуковой дорожки («ru», «ja»…). Пусто — оригинал: у роликов с
+    #: озвучками на разных языках YouTube отдаёт их отдельными дорожками.
+    audio_language: str = Field(default="", max_length=12, pattern=r"^[A-Za-z-]*$")
+    #: Язык субтитров. Пусто — без субтитров. Обычных нет — берутся
+    #: автоматические того же языка.
+    subtitles: str = Field(default="", max_length=12, pattern=r"^[A-Za-z-]*$")
+    #: Субтитры файлом .srt рядом с роликом.
+    subtitles_file: bool = True
+    #: Субтитры дорожкой внутри ролика.
+    subtitles_embed: bool = False
     #: После обработки пресетом: оставить ли скачанный оригинал. Нет — он
     #: уходит в корзину, когда сжатый файл готов.
     keep_original: bool = True

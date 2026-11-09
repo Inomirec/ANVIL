@@ -47,6 +47,33 @@ const SOUNDS: { value: Sound; label: string; title: string }[] = [
 ]
 
 /** Битрейт при скачивании одного звука. «Лучшее» — сколько даёт сайт. */
+/** Языки озвучки и субтитров. У YouTube у роликов бывают озвучки на
+ *  других языках отдельными дорожками, а субтитры — обычные и автоматические. */
+const LANGUAGES = [
+  ['ru', 'Русский'],
+  ['en', 'Английский'],
+  ['ja', 'Японский'],
+  ['uk', 'Украинский'],
+  ['de', 'Немецкий'],
+  ['fr', 'Французский'],
+  ['es', 'Испанский'],
+  ['it', 'Итальянский'],
+  ['pt', 'Португальский'],
+  ['ko', 'Корейский'],
+  ['zh', 'Китайский'],
+].map(([value, label]) => ({ value, label }))
+const AUDIO_LANGUAGES = [
+  { value: '', label: 'Оригинал', title: 'Дорожка, на которой ролик записан' },
+  ...LANGUAGES.map((item) => ({ ...item, title: 'Если у ролика есть озвучка на этом языке. Нет — скачается оригинал' })),
+]
+const SUBTITLE_LANGUAGES = [
+  { value: '', label: 'Нет' },
+  ...LANGUAGES.map((item) => ({
+    ...item,
+    title: 'Обычные субтитры этого языка, а нет их — автоматические. Нет и тех — ролик скачается без субтитров',
+  })),
+]
+
 const AUDIO_QUALITIES = [
   { value: '0', label: 'Лучшее', title: 'Сколько даёт сайт, без потерь при перекодировании' },
   { value: '320', label: '320 кбит/с' },
@@ -140,6 +167,11 @@ export function DownloadPanel() {
   )
   const [audioQuality, setAudioQuality] = useState(() => loadPrefs().downloadAudioQuality ?? 0)
   const [sound, setSound] = useState<Sound>(() => loadPrefs().downloadSound ?? 'any')
+  // Язык озвучки и субтитры — тоже привычка, а не настройка одной ссылки.
+  const [audioLanguage, setAudioLanguage] = useState(() => loadPrefs().downloadAudioLanguage ?? '')
+  const [subtitles, setSubtitles] = useState(() => loadPrefs().downloadSubtitles ?? '')
+  const [subtitlesFile, setSubtitlesFile] = useState(() => loadPrefs().downloadSubtitlesFile ?? true)
+  const [subtitlesEmbed, setSubtitlesEmbed] = useState(() => loadPrefs().downloadSubtitlesEmbed ?? false)
   // Увеличенная картинка поста — чтобы разглядеть, прежде чем выбрать.
   const [zoomed, setZoomed] = useState<string | null>(null)
   const [autoPreset, setAutoPreset] = useState('')
@@ -317,6 +349,10 @@ export function DownloadPanel() {
     video_codec: codec,
     audio_codec: sound,
     audio_quality: audioFormat === 'best' ? 0 : audioQuality,
+    audio_language: audioLanguage,
+    subtitles: mode === 'audio' ? '' : subtitles,
+    subtitles_file: subtitlesFile,
+    subtitles_embed: subtitlesEmbed,
     keep_original: keepOriginal,
     process_subfolder: processSubfolder,
   }
@@ -593,6 +629,16 @@ export function DownloadPanel() {
                   { value: 'best', label: 'Авто', title: 'Оставить формат источника — без перекодирования' },
                 ]}
               />
+              <Choice
+                label="Язык звука"
+                hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
+                value={audioLanguage}
+                options={AUDIO_LANGUAGES}
+                onChange={(value) => {
+                  setAudioLanguage(value)
+                  savePrefs({ downloadAudioLanguage: value })
+                }}
+              />
               {audioFormat !== 'best' && (
                 <Choice
                   label="Качество"
@@ -663,6 +709,50 @@ export function DownloadPanel() {
                   fit
                 />
               </div>
+              <div className="flex gap-2">
+                <Choice
+                  label="Язык звука"
+                  hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
+                  value={audioLanguage}
+                  options={AUDIO_LANGUAGES}
+                  onChange={(value) => {
+                    setAudioLanguage(value)
+                    savePrefs({ downloadAudioLanguage: value })
+                  }}
+                />
+                <Choice
+                  label="Субтитры"
+                  hint="Обычные субтитры выбранного языка, а нет их — автоматические. У скачанного отрезка — только реплики этого отрезка"
+                  value={subtitles}
+                  options={SUBTITLE_LANGUAGES}
+                  onChange={(value) => {
+                    setSubtitles(value)
+                    savePrefs({ downloadSubtitles: value })
+                  }}
+                />
+              </div>
+              {subtitles && (
+                <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
+                  <Toggle
+                    checked={subtitlesFile}
+                    onChange={(value) => {
+                      setSubtitlesFile(value)
+                      savePrefs({ downloadSubtitlesFile: value })
+                    }}
+                    label="Файлом рядом"
+                    hint="Субтитры файлом .srt рядом с роликом, с тем же именем — плееры подхватывают его сами"
+                  />
+                  <Toggle
+                    checked={subtitlesEmbed}
+                    onChange={(value) => {
+                      setSubtitlesEmbed(value)
+                      savePrefs({ downloadSubtitlesEmbed: value })
+                    }}
+                    label="Вшить в ролик"
+                    hint="Субтитры дорожкой внутри файла: их включают и выключают в плеере. Картинку это не трогает"
+                  />
+                </div>
+              )}
             </Section>
           ) : null}
 
