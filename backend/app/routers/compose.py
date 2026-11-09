@@ -826,3 +826,67 @@ async def build(request: ComposeBuildRequest) -> dict:
     except (PermissionError, FileNotFoundError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return job.to_dict()
+
+
+class PausesRequest(BaseModel):
+    source: str
+    #: Что считать тишиной, дБ: тихая комната — ниже (-45), улица — выше (-30).
+    noise_db: float = -35.0
+    #: Паузы короче этого не в счёт, секунды.
+    min_silence: float = 0.4
+    #: Сколько тишины оставить у речи с обеих сторон, секунды.
+    pad: float = 0.12
+    #: Номер звуковой дорожки файла.
+    track: int = 0
+    #: Звук короче этого между паузами — щелчок, а не речь, секунды.
+    min_speech: float = 0.15
+
+
+@router.post("/pauses")
+async def find_pauses(request: PausesRequest) -> dict:
+    """Паузы и куски речи записи — для нарезки по тишине (`core/sounds.py`)."""
+    from ..core import sounds
+
+    try:
+        path = fsutil.safe_path(request.source)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    try:
+        return await sounds.pauses(
+            path, noise_db=request.noise_db, min_silence=request.min_silence,
+            pad=request.pad, track=request.track, min_speech=request.min_speech,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class OffsetRequest(BaseModel):
+    reference: str
+    other: str
+    #: Насколько далеко искать сдвиг в обе стороны, секунды.
+    max_offset: float = 20.0
+    #: Сколько секунд первой записи сравнивать.
+    window: float = 60.0
+    reference_track: int = 0
+    other_track: int = 0
+
+
+@router.post("/offset")
+async def find_offset(request: OffsetRequest) -> dict:
+    """Насколько вторая запись того же звука сдвинута относительно первой."""
+    from ..core import sounds
+
+    try:
+        reference = fsutil.safe_path(request.reference)
+        other = fsutil.safe_path(request.other)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    try:
+        return await sounds.offset(
+            reference, other,
+            max_offset=max(0.5, min(120.0, request.max_offset)),
+            window=max(5.0, min(300.0, request.window)),
+            reference_track=request.reference_track, other_track=request.other_track,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
