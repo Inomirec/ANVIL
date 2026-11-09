@@ -890,19 +890,18 @@ export function ComposeTimeline({
         // смотреть — ждать сборки незачем.
         if (player.playing || player.preparing) player.stop()
         else player.start()
-      } else if (key === 'l' || key === 'д') {
-        // J / K / L — как в монтажных программах: L — смотреть дальше.
-        event.preventDefault()
-        if (!player.playing && !player.preparing) player.start()
-      } else if (key === 'j' || key === 'о') {
-        // J — назад. Задом наперёд просмотр не играет (куски собираются со
-        // звуком вперёд), поэтому J отматывает на 5 секунд; зажатая — дальше.
-        // Шёл просмотр — продолжается с нового места.
+      } else if ((key === 'j' || key === 'о' || key === 'l' || key === 'д') && !event.shiftKey) {
+        // J / L — перемотка на 5 секунд назад и вперёд, зажатая — дальше.
+        // Просмотр в обратную сторону не играет (куски собираются со звуком
+        // вперёд), поэтому оба — прыжком. Шёл просмотр — продолжается с
+        // нового места. Вперёд — не дальше конца монтажа.
         event.preventDefault()
         const was = player.playing || player.preparing
         if (was) player.stop()
         const state = useCompose.getState()
-        state.setPlayhead(Math.max(0, state.playhead - 5))
+        const end = Math.max(0, ...state.tracks.flatMap((track) => track.clips.map((clip) => clip.start + clip.duration)))
+        const step = key === 'j' || key === 'о' ? -5 : 5
+        state.setPlayhead(Math.min(end, Math.max(0, state.playhead + step)))
         if (was) player.start()
       } else if (key === 'k' || key === 'л') {
         // K — ключ под иглой у настройки с включёнными часиками (Shift+K —
@@ -1156,7 +1155,7 @@ export function ComposeTimeline({
                 ? 'Готовлю просмотр… Нажмите, чтобы отменить'
                 : player.playing
                   ? 'Пауза (пробел или K)'
-                  : 'Смотреть с иглы (пробел, K или L). J — на 5 секунд назад'
+                  : 'Смотреть с иглы (пробел или K). J и L — на 5 секунд назад и вперёд'
             }
             onClick={() => (player.playing || player.preparing ? player.stop() : player.start())}
             active={player.playing}
