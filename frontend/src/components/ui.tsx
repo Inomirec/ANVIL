@@ -371,6 +371,67 @@ export function NumberField({
  * выбрано: иначе, свернув «Разрешение», человек забыл бы, что там стоит.
  * `hint` — пояснение ко всему разделу, при наведении.
  */
+export type ColumnTab = 'main' | 'tools'
+
+/**
+ * Какая вкладка правой колонки открыта — своя у каждого места (`id`) и
+ * запоминается: человек, работающий с субтитрами, не ищет их заново после
+ * каждого нового файла.
+ */
+export function useColumnTab(id: string): [ColumnTab, (tab: ColumnTab) => void] {
+  const key = `sgh.columnTab.${id}`
+  const [tab, setTab] = useState<ColumnTab>(() => {
+    try {
+      return localStorage.getItem(key) === 'tools' ? 'tools' : 'main'
+    } catch {
+      return 'main'
+    }
+  })
+  const choose = (next: ColumnTab) => {
+    setTab(next)
+    try {
+      localStorage.setItem(key, next)
+    } catch {
+      // Не запомним — не беда.
+    }
+  }
+  return [tab, choose]
+}
+
+/**
+ * «Настройки / Инструменты» над правой колонкой: в «Настройках» — то, чем
+ * обрабатывается или собирается файл, в «Инструментах» — отдельные дела
+ * (субтитры по речи и подобное), которым в основной колонке было тесно.
+ * Вкладками с чертой, а не кнопками: кнопок такой формы в колонке и так
+ * много, и переключатель среди них терялся.
+ */
+export function ColumnTabs({ value, onChange }: { value: ColumnTab; onChange: (tab: ColumnTab) => void }) {
+  const tabs: { value: ColumnTab; label: string }[] = [
+    { value: 'main', label: 'Настройки' },
+    { value: 'tools', label: 'Инструменты' },
+  ]
+  return (
+    <div className="flex shrink-0 gap-5 border-b border-line-soft px-4" role="tablist">
+      {tabs.map((tab) => (
+        <button
+          key={tab.value}
+          type="button"
+          role="tab"
+          aria-selected={value === tab.value}
+          onClick={() => onChange(tab.value)}
+          className={`-mb-px border-b-2 py-2.5 text-[12.5px] transition-colors ${
+            value === tab.value
+              ? 'border-accent text-ink'
+              : 'border-transparent text-ink-dim hover:text-ink'
+          }`}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Section({
   title,
   children,

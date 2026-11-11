@@ -24,7 +24,7 @@ import type { TrimState } from './MediaEditor'
 import type { Fades } from './Timeline'
 import { SliderNumber } from './ComposeTextPanel'
 import { initialTracks, TracksSection, type TrackChoice } from './TracksSection'
-import { Button, Dropdown, MarkIcons, QuietHints, Section, Segmented, Toggle } from './ui'
+import { Button, ColumnTabs, Dropdown, MarkIcons, QuietHints, Section, Segmented, Toggle, useColumnTab } from './ui'
 
 /** Частоты кадров на выбор: как в монтаже и ниже — меньше кадров, легче файл. */
 const FPS_STEPS = [10, 12, 15, 20, 24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60000 / 1001, 60, 120]
@@ -449,11 +449,21 @@ export function ExportPanel({
   const fpsOptions = FPS_STEPS.filter((value) => value < sourceFps - 0.01)
   // Кодек, который HDR не держит, переводит цвет в любом случае.
   const hdrKeepable = !video.codec.startsWith('h264')
+  // «Настройки / Инструменты»: в инструментах — субтитры по речи. У гифки
+  // инструментов нет — нет и вкладок.
+  const [columnTab, setColumnTab] = useColumnTab('export')
+  const tools = !gif && columnTab === 'tools'
 
   return (
     <QuietHints>
     <div className="flex h-full flex-col">
+      {!gif && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
+        {tools ? (
+          // Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка.
+          <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />
+        ) : (
+        <>
         {!streamCopy && !isAudio && !toWebp && (
           <Section
             title="Разрешение"
@@ -780,11 +790,12 @@ export function ExportPanel({
           )}
         </Section>
 
-        {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
-        {!gif && <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />}
+        </>
+        )}
       </div>
 
-      {/* Нижняя панель действий */}
+      {/* Нижняя панель действий — у настроек: у инструментов кнопки свои. */}
+      {!tools && (
       <div className="space-y-2 border-t border-line-soft bg-surface px-4 py-3">
         {/* Отрезок пишем, только когда метки что-то отрезают: «весь файл»
             и его вес и так видны над плеером. */}
@@ -827,6 +838,7 @@ export function ExportPanel({
           </p>
         )}
       </div>
+      )}
     </div>
     </QuietHints>
   )

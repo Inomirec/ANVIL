@@ -60,7 +60,7 @@ import { ComposeRecordFolder } from './ComposeRecordFolder'
 import { MasterMeter, METER_DEFAULT } from './MasterMeter'
 import { PREVIEW_QUALITIES, useComposePlayer, type PreviewQuality } from '../hooks/useComposePlayer'
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder'
-import { Button, Dropdown, IconButton, QuietHints, Section, Segmented, SideColumn, Toggle } from './ui'
+import { Button, ColumnTabs, Dropdown, IconButton, QuietHints, Section, Segmented, SideColumn, Toggle, useColumnTab } from './ui'
 
 /** Имя готового файла, если поле оставили пустым. */
 const DEFAULT_NAME = 'Project'
@@ -866,6 +866,9 @@ export function ComposeTab() {
     }
     return undefined
   })()
+  // Колонка про весь монтаж (ничего не выбрано) — у неё две вкладки.
+  const wholeMontage = !textClip && !fillClip && !mediaClip && !trackFx
+  const [columnTab, setColumnTab] = useColumnTab('compose')
 
   // Надпись, которую прямо сейчас видно и можно править в кадре. Её рисует
   // окно, поэтому из собранного программой кадра она убирается — иначе на
@@ -1283,6 +1286,9 @@ export function ComposeTab() {
           обработки: текстом под каждой галочкой они занимали место. */}
       <QuietHints>
       <SideColumn side="right" min={260} max={340} fallback="w-[clamp(260px,22vw,340px)]" className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
+        {/* «Настройки / Инструменты» — когда ничего не выбрано: инструменты
+            (субтитры, поиск по речи) про весь монтаж, а не про клип. */}
+        {wholeMontage && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
         <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
           {/* Пока выделена надпись, здесь её настройки, а не кадра: так их
               не надо искать, и экран просмотра остаётся открытым — цвет и
@@ -1295,6 +1301,9 @@ export function ComposeTab() {
             <ComposeClipPanel clip={mediaClip} />
           ) : trackFx ? (
             <ComposeTrackFxPanel trackId={trackFx} />
+          ) : columnTab === 'tools' ? (
+            // Речь — про весь монтаж, как и сборка: субтитры, поиск по словам.
+            <ComposeSpeech directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
           ) : (
           <>
           {/* Кадр проекта. Без заголовка и без лишних чисел: что выбрано,
@@ -1385,8 +1394,6 @@ export function ComposeTab() {
             loudnorm={loudnorm}
             onLoudnorm={setLoudnorm}
           />
-          {/* Речь — про весь монтаж, как и сборка: субтитры, поиск по словам. */}
-          <ComposeSpeech directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
           </>
           )}
 
