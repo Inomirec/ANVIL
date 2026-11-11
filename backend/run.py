@@ -576,9 +576,11 @@ def launch_window(url: str, port: int) -> bool:
     # по себе до сотен мегабайт. Подрезаем, пока окно не открыто и его файлы
     # никем не заняты.
     with contextlib.suppress(Exception):
-        from app.core import storage
+        # Не `storage`: так в этой функции зовётся папка окна, и импорт
+        # затирал её — окно не открывалось, программа уходила в браузер.
+        from app.core import storage as stores
 
-        freed = storage.trim_window_cache()
+        freed = stores.trim_window_cache()
         if freed:
             logging.getLogger("anvil").info("кэш окна стёрт: %d МБ", freed // 2**20)
 
