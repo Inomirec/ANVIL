@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { dbToGain, gainToDb, MAX_DB, MIN_DB } from '../composeStore'
+import { useMeterLevels } from '../hooks/useComposePlayer'
 
 /**
  * Шина громкости: уровень звука в децибелах и громкость всего монтажа.
@@ -67,15 +68,12 @@ export interface MeterLevels {
 }
 
 export function MasterMeter({
-  levels,
   master,
   onMaster,
   active,
   width,
   onWidth,
 }: {
-  /** Текущий уровень по каналам, дБ. */
-  levels: MeterLevels
   /** Громкость всего монтажа, 0..2. Уходит в готовый файл. */
   master: number
   onMaster: (value: number) => void
@@ -86,6 +84,8 @@ export function MasterMeter({
   onWidth: (value: number) => void
   /** Включено ли выравнивание громкости — его видно прямо на шкале. */
 }) {
+  // Текущий уровень по каналам, дБ — шкала читает его сама, мимо вкладки.
+  const levels = useMeterLevels()
   const [peaks, setPeaks] = useState<MeterLevels>({ left: FLOOR, right: FLOOR })
   const peakAt = useRef<{ left: number; right: number }>({ left: 0, right: 0 })
 

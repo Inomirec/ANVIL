@@ -202,7 +202,15 @@ export function ComposeTab() {
   const width = useCompose((state) => state.width)
   const height = useCompose((state) => state.height)
   const tracks = useCompose((state) => state.tracks)
-  const playhead = useCompose((state) => state.playhead)
+  // Во время просмотра игла движется 25 раз в секунду, а вкладке она нужна
+  // только на паузе: кадр под иглой, рамки и надпись в кадре во время
+  // просмотра не показываются. Поэтому, пока идёт просмотр, вкладка держит
+  // последнее значение и не перерисовывается вся — вместе с таймлайном и
+  // правой колонкой — на каждый шаг иглы.
+  const livePlayhead = useCompose((state) => (state.playbackActive ? null : state.playhead))
+  const pausedAt = useRef(0)
+  if (livePlayhead !== null) pausedAt.current = livePlayhead
+  const playhead = livePlayhead ?? pausedAt.current
   const selected = useCompose((state) => state.selected)
   const quality = useCompose((state) => state.quality)
   const shape = useCompose((state) => state.shape)
@@ -1232,7 +1240,6 @@ export function ComposeTab() {
           </div>
 
           <MasterMeter
-            levels={player.levels}
             master={masterVolume}
             onMaster={setMasterVolume}
             active={player.playing}

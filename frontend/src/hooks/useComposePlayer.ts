@@ -78,6 +78,15 @@ const DRIFT_JUMP = 0.25
  * видно, что этот отрезок будет играть без ожидания. Любая правка монтажа
  * полоску сбрасывает: прежние куски показывают уже не то.
  */
+/**
+ * Показания шкалы громкости во время просмотра — своим маленьким хранилищем.
+ * Прежде они жили в состоянии плеера, а плеер — во вкладке монтажа: 25 раз в
+ * секунду перерисовывалась вся вкладка вместе с таймлайном, и на большом
+ * проекте окно было занято просмотром почти целиком. Теперь показания
+ * читает только сама шкала.
+ */
+export const useMeterLevels = create<MeterLevels>(() => ({ left: -60, right: -60 }))
+
 export const usePreviewReady = create<{
   ranges: { at: number; span: number }[]
   version: number
@@ -209,7 +218,6 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   const [playing, setPlaying] = useState(false)
   const [preparing, setPreparing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [levels, setLevels] = useState<MeterLevels>({ left: -60, right: -60 })
   /** Какое из двух видео сейчас на экране. */
   const [shown, setShown] = useState(0)
   const shownRef = useRef(0)
@@ -504,7 +512,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     current.current = null
     upcoming.current = null
     queue.current = []
-    setLevels({ left: -60, right: -60 })
+    useMeterLevels.setState({ left: -60, right: -60 })
     useCompose.getState().setPlayback(false)
   }, [element])
 
@@ -712,7 +720,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         }
         if (target.paused) void target.play().catch(() => undefined)
       }
-      setLevels({ left: read(audio.current!.left), right: read(audio.current!.right) })
+      useMeterLevels.setState({ left: read(audio.current!.left), right: read(audio.current!.right) })
     }
     // Обычный таймер, а не кадры отрисовки: в свёрнутом окне кадры не
     // приходят вовсе, и игла замирала бы вместе с показаниями.
@@ -836,7 +844,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   }, [])
 
   return {
-    playing, preparing, error, levels, volume, setVolume, loop, setLoop,
+    playing, preparing, error, volume, setVolume, loop, setLoop,
     quality, setQuality, start, stop, shown,
   }
 }
