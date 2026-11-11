@@ -281,6 +281,36 @@ def _audio_effect(effect: ClipEffect) -> str:
         delay = _number(effect, "delay", 300, 20, 1500)
         decay = _number(effect, "decay", 40, 5, 90) / 100
         return f"aecho=0.8:0.9:{delay:.0f}:{decay:.2f}"
+    if kind == "compressor":
+        # Всё, что громче порога, сжимается в `ratio` раз, а затем весь звук
+        # поднимается на `makeup` — громкие места ближе к тихим.
+        threshold = _number(effect, "threshold", -18, -40, 0)
+        ratio = _number(effect, "ratio", 4, 1, 10)
+        makeup = _number(effect, "makeup", 4, 0, 20)
+        return (
+            f"acompressor=threshold={10 ** (threshold / 20):.6f}:ratio={ratio:.1f}"
+            f":attack=10:release=150:makeup={10 ** (makeup / 20):.4f}"
+        )
+    if kind == "gate":
+        # Тише порога — приглушается почти до тишины: гул и дыхание в паузах.
+        threshold = _number(effect, "threshold", -45, -70, -10)
+        return f"agate=threshold={10 ** (threshold / 20):.6f}:ratio=4:attack=5:release=150:range=0.06"
+    if kind == "deesser":
+        # Резкие «с» и «ш».
+        amount = _number(effect, "strength", 50, 0, 100) / 100
+        return f"deesser=i={amount:.2f}:m=0.5:f=0.5"
+    if kind == "eq":
+        low = _number(effect, "low", 0, -12, 12)
+        mid = _number(effect, "mid", 0, -12, 12)
+        high = _number(effect, "high", 0, -12, 12)
+        bands = []
+        if low:
+            bands.append(f"bass=g={low:.1f}:f=100")
+        if mid:
+            bands.append(f"equalizer=f=1000:t=q:w=1:g={mid:.1f}")
+        if high:
+            bands.append(f"treble=g={high:.1f}:f=8000")
+        return ",".join(bands)
     return ""
 
 

@@ -264,6 +264,46 @@ export const EFFECTS: EffectKind[] = [
       { key: 'decay', label: 'Громкость повтора', min: 5, max: 90, unit: '%', default: 40, marks: [{ value: 20, label: 'L', hint: 'тихо' }, { value: 40, label: 'M', hint: 'обычно' }, { value: 70, label: 'H', hint: 'громко' }] },
     ],
   },
+  {
+    type: 'compressor',
+    name: 'Компрессор',
+    target: 'audio',
+    hint: 'Сглаживает разницу между громкими и тихими местами: крик не оглушает, шёпот слышно',
+    params: [
+      { key: 'threshold', label: 'С какой громкости сжимать', hint: 'Всё, что громче, будет сжато. Ниже — сжимается больше звука', min: -40, max: 0, unit: 'дБ', default: -18, marks: [{ value: -30, label: 'L', hint: 'почти всё' }, { value: -18, label: 'M', hint: 'обычно' }, { value: -8, label: 'H', hint: 'только пики' }] },
+      { key: 'ratio', label: 'Насколько сжимать', hint: 'Во сколько раз уменьшается то, что громче порога', min: 1, max: 10, step: 0.5, unit: ':1', default: 4, marks: [{ value: 2, label: 'L', hint: 'мягко' }, { value: 4, label: 'M', hint: 'обычно' }, { value: 8, label: 'H', hint: 'жёстко' }] },
+      { key: 'makeup', label: 'Поднять громкость после', hint: 'Сжатый звук становится тише — здесь его можно вернуть', min: 0, max: 20, unit: 'дБ', default: 4, marks: [{ value: 0, label: 'X', hint: 'не поднимать' }, { value: 4, label: 'M', hint: 'обычно' }, { value: 10, label: 'H', hint: 'сильно' }] },
+    ],
+  },
+  {
+    type: 'gate',
+    name: 'Тишина в паузах',
+    target: 'audio',
+    hint: 'Глушит всё, что тише порога: гул, дыхание, фон между фразами',
+    params: [
+      { key: 'threshold', label: 'Что считать тишиной', hint: 'Звук тише этого приглушается. Выше — глушится больше, но могут пропасть тихие слова', min: -70, max: -10, unit: 'дБ', default: -45, marks: [{ value: -60, label: 'L', hint: 'только шорох' }, { value: -45, label: 'M', hint: 'обычно' }, { value: -30, label: 'H', hint: 'сильно' }] },
+    ],
+  },
+  {
+    type: 'deesser',
+    name: 'Шипящие',
+    target: 'audio',
+    hint: 'Смягчает резкие «с», «ш» и «ц» в голосе',
+    params: [
+      { key: 'strength', label: 'Насколько смягчать', min: 0, max: 100, unit: '%', default: 50, marks: [{ value: 25, label: 'L', hint: 'слегка' }, { value: 50, label: 'M', hint: 'обычно' }, { value: 85, label: 'H', hint: 'сильно' }] },
+    ],
+  },
+  {
+    type: 'eq',
+    name: 'Эквалайзер',
+    target: 'audio',
+    hint: 'Громче или тише низы, середина и верха',
+    params: [
+      { key: 'low', label: 'Низы', hint: 'Бас, гул, «бубнение»', min: -12, max: 12, unit: 'дБ', default: 0, marks: [{ value: -6, label: 'L', hint: 'тише' }, { value: 0, label: 'X', hint: 'без изменений' }, { value: 6, label: 'H', hint: 'громче' }] },
+      { key: 'mid', label: 'Середина', hint: 'Голос, разборчивость', min: -12, max: 12, unit: 'дБ', default: 0, marks: [{ value: -6, label: 'L', hint: 'тише' }, { value: 0, label: 'X', hint: 'без изменений' }, { value: 6, label: 'H', hint: 'громче' }] },
+      { key: 'high', label: 'Верха', hint: 'Звонкость, шипение, тарелки', min: -12, max: 12, unit: 'дБ', default: 0, marks: [{ value: -6, label: 'L', hint: 'тише' }, { value: 0, label: 'X', hint: 'без изменений' }, { value: 6, label: 'H', hint: 'громче' }] },
+    ],
+  },
 ]
 
 export function effectKind(type: string): EffectKind | undefined {

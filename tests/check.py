@@ -495,11 +495,53 @@ async def golden_commands(media: dict[str, Path]) -> dict[str, str]:
     return found
 
 
+async def audio_effect_checks() -> None:
+    """Звуковые эффекты монтажа меняют звук так, как обещают: меряем громкость
+    собранного звука против того же звука без эффекта."""
+    from app.core import compose
+    from app.models import ComposeProject
+
+    base = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
+    sounds = {
+        "bass": ("sine=f=100:d=3", "anull"),
+        "loud": ("sine=f=440:d=3", "volume=7"),
+        "hush": ("anoisesrc=d=3:a=0.001", "anull"),
+        "hiss": ("anoisesrc=d=3:a=0.3:c=white", "anull"),
+    }
+    for name, (source, shape) in sounds.items():
+        run(base + ["-f", "lavfi", "-i", source, "-af", shape, "-ar", "48000", str(MEDIA / f"fx-{name}.wav")])
+    cases = [
+        ("eq", "bass", {"low": 9}, lambda before, after: after > before + 4, "низы +9 дБ — громче"),
+        ("compressor", "loud", {}, lambda before, after: after < before - 3, "громкое — тише"),
+        ("gate", "hush", {"threshold": -45}, lambda before, after: after < before - 10, "тихий шум — глушится"),
+        ("deesser", "hiss", {"strength": 60}, lambda before, after: after < before - 3, "шипение — тише"),
+    ]
+    for kind, sound, params, good, what in cases:
+        loud: list[float] = []
+        for effects in ([], [{"id": "fx", "type": kind, "params": params}]):
+            model = {"width": 640, "height": 360, "fps": 30, "tracks": [{"id": "a", "kind": "audio", "clips": [
+                {"id": "a1", "kind": "audio", "source": str(MEDIA / f"fx-{sound}.wav"), "start": 0, "duration": 3,
+                 "effects": effects}]}]}
+            project = await compose.prepare(ComposeProject.model_validate(model), skip_missing=False, lost=[])
+            target = DATA / f"fx-{kind}-{len(effects)}.wav"
+            args = compose.build_segment(project, target, at=0, span=3, width=640, height=360, preview=False,
+                                         codec=["-c:a", "pcm_s16le"], audio_only=True)
+            out = run(args)
+            if out.returncode:
+                check(f"звуковой эффект «{kind}» собирается", False,
+                      out.stderr.decode("utf-8", "replace").strip().splitlines()[-1])
+                break
+            loud.append(loudness(target))
+        else:
+            check(f"звуковой эффект «{kind}»: {what}", good(*loud), f"{loud[0]:.1f} → {loud[1]:.1f} дБ")
+
+
 def golden_checks(media: dict[str, Path], update: bool) -> None:
     import asyncio
 
     print("\n== Команды сборки монтажа")
     found = asyncio.run(golden_commands(media))
+    asyncio.run(audio_effect_checks())
     GOLDEN.mkdir(exist_ok=True)
     for name, text in found.items():
         target = GOLDEN / f"{name}.txt"
