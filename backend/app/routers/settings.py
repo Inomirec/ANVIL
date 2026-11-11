@@ -444,6 +444,11 @@ async def open_link(payload: PathRequest) -> dict[str, Any]:
     произвольный сайт, даже если она этого захочет.
     """
     url = _ALLOWED_LINKS.get(payload.path)
+    if payload.path == "release-page":
+        # Страница нового выпуска — её адрес сервер знает сам, от GitHub.
+        from ..core import selfupdate
+
+        url = selfupdate.release_page()
     if not url:
         raise HTTPException(404, "Неизвестная ссылка")
     webbrowser.open(url)

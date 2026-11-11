@@ -22,6 +22,7 @@ import {
 import { COLOR_KEY } from './components/ImageEditorTop'
 import type { FileInfo, ImagePreview } from './lib/types'
 import { JobQueue } from './components/JobQueue'
+import { AppUpdate } from './components/AppUpdate'
 import { MediaEditor, type TrimState } from './components/MediaEditor'
 import { emptyFades, type Fades } from './components/Timeline'
 import { SettingsDialog } from './components/SettingsDialog'
@@ -188,6 +189,7 @@ export default function App() {
           {status?.version && (
             <span className="font-mono text-[11px] text-ink-faint">{status.version}</span>
           )}
+          <AppUpdate />
         </div>
 
         {/* Вкладки по центру: в углу их принимали за украшение и не замечали,

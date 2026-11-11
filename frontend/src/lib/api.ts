@@ -210,6 +210,12 @@ export const api = {
   export: (payload: unknown) => post<Job>('/api/export', payload),
   exportFrame: (payload: unknown) => post<Job>('/api/export/frame', payload),
   /** Незаконченное с прошлого запуска: сколько, продолжить, забыть. */
+  /** Новая версия программы на GitHub и обновление одной кнопкой. */
+  appUpdate: () =>
+    request<{ current: string; latest: string | null; newer: boolean; page: string | null; notes: string; canInstall: boolean }>(
+      '/api/update',
+    ),
+  appUpdateInstall: () => post<Job>('/api/update/install'),
   leftover: () => request<{ count: number; titles: string[] }>('/api/queue/leftover'),
   leftoverResume: () =>
     post<{ started: number; failed: { title: string; error: string }[] }>('/api/queue/leftover/resume'),

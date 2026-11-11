@@ -202,6 +202,31 @@ async def events() -> StreamingResponse:
     )
 
 
+@router.get("/update")
+async def app_update(refresh: bool = False) -> dict:
+    """Есть ли новая версия программы на GitHub."""
+    from ..core import selfupdate
+
+    return await selfupdate.check(refresh)
+
+
+@router.post("/update/install")
+async def app_update_install() -> dict:
+    """Скачать новую версию и открыть её обновление — задачей в очереди."""
+    from ..core import selfupdate
+
+    if not selfupdate.can_install():
+        raise HTTPException(400, "Эта копия запущена из папки с исходниками — обновите её через git")
+    job = jobs.manager.submit(
+        kind="download",
+        title="Обновление ANVIL",
+        runner=selfupdate.install,
+        pool="download",
+        meta={"update": True},
+    )
+    return job.to_dict()
+
+
 @router.get("/storage")
 async def storage_summary() -> dict:
     """Сколько занимают запасы в папке данных — по группам."""
