@@ -85,7 +85,7 @@ export function useEvents() {
 
 
         case 'library.changed':
-          scheduleLibraryRefresh()
+          scheduleLibraryRefresh((payload.data as { path?: string } | undefined)?.path)
           break
 
         case 'jobs.cleared':

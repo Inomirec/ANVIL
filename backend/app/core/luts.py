@@ -150,7 +150,9 @@ def prepared(look: str, file: str, strength: float) -> Path | None:
     ``look`` — готовый образ или ``file`` (тогда берётся ``file``). Сила —
     от 0 до 1: на нуле эффекта нет, на единице — образ целиком.
     """
-    strength = max(0.0, min(1.0, strength))
+    # До процента: пока тянут ползунок «сила», каждое новое значение было бы
+    # новой таблицей на 36 тысяч строк (и ~1 МБ в `data\luts`).
+    strength = round(max(0.0, min(1.0, strength)), 2)
     if strength <= 0.001:
         return None
     source: Path | None = None

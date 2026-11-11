@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .. import __version__
-from ..core import appwindow, binaries, filmstrip, jobs, pipeline, presets, scenes, thumbs, updates, waveform
+from ..core import appwindow, binaries, jobs, pipeline, presets, storage, updates
 from ..core.events import bus
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -202,9 +202,14 @@ async def events() -> StreamingResponse:
     )
 
 
-@router.post("/cache/thumbnails/clear")
-async def clear_thumbnails() -> dict:
-    """Чистит миниатюры, ленты кадров и разобранные звуковые волны."""
-    return {
-        "removed": thumbs.clear_cache() + waveform.clear_cache() + filmstrip.clear_cache() + scenes.clear_cache()
-    }
+@router.get("/storage")
+async def storage_summary() -> dict:
+    """Сколько занимают запасы в папке данных — по группам."""
+    return await asyncio.to_thread(storage.summary)
+
+
+@router.post("/storage/clear")
+async def storage_clear() -> dict:
+    """Стирает все запасы, которые программа сделает заново."""
+    freed = await asyncio.to_thread(storage.clear)
+    return {"freed": freed, **await asyncio.to_thread(storage.summary)}

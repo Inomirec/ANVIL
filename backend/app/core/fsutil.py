@@ -70,9 +70,25 @@ def browser_playable(path: str | Path) -> bool:
     }
 
 
+#: Разобранные корни и то, из чего их разбирали: проверку зовут на каждый
+#: клип каждого кадра монтажа, и девять `resolve()` на каждый вызов — это
+#: обращения к диску. Список заново, только когда поменялись настройки.
+_roots_cache: tuple[tuple[str, ...], list[Path]] | None = None
+
+
 def allowed_roots() -> list[Path]:
     """Папки, к которым разрешён доступ через API."""
+    global _roots_cache
     settings = config.load()
+    key = (*settings.workspaces, settings.download.directory or "")
+    if _roots_cache is not None and _roots_cache[0] == key:
+        return _roots_cache[1]
+    roots = _resolve_roots(settings)
+    _roots_cache = (key, roots)
+    return roots
+
+
+def _resolve_roots(settings: config.Settings) -> list[Path]:
     roots: list[Path] = []
     for item in settings.workspaces:
         try:

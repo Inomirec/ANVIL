@@ -165,14 +165,3 @@ async def _decode(source: Path, rate: int, buckets: int, *, normalize: bool = Tr
     if loudest > 0:
         result = [round(min(value / loudest, 1.0), 4) for value in result]
     return result
-
-
-def clear_cache() -> int:
-    removed = 0
-    for file in cache_dir().glob("*.json"):
-        try:
-            file.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed

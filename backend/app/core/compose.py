@@ -1718,6 +1718,38 @@ async def prepare_fills(
         for clip in track.clips
         if span is None or not (clip.end <= at or clip.start >= at + span)
     ))
+    await _prepare_luts(project, at, span)
+
+
+async def _prepare_luts(project: ComposeProject, at: float, span: float | None) -> None:
+    """Таблицы цвета (LUT) — заранее и в отдельном потоке.
+
+    Таблицу с силой эффекта считает Python (36 тысяч строк), и прежде это
+    делалось прямо внутри сборки команды, в обработчике запроса: пока
+    человек тянул ползунок силы, сервер на каждое значение замирал. Здесь
+    таблицы готовятся вне общего потока, а сборка берёт готовые.
+    """
+    from . import luts
+
+    wanted: set[tuple[str, str, float]] = set()
+    for track in project.tracks:
+        clips = [
+            clip for clip in track.clips
+            if span is None or not (clip.end <= at or clip.start >= at + span)
+        ]
+        if not clips:
+            continue
+        for effect in [*track.effects, *(effect for clip in clips for effect in clip.effects)]:
+            if effect.type != "lut" or not effect.on:
+                continue
+            try:
+                strength = float(effect.params.get("strength", 100)) / 100
+            except (TypeError, ValueError):
+                continue
+            wanted.add((str(effect.params.get("look", "warm")), str(effect.params.get("file", "")), strength))
+    for look, file, strength in wanted:
+        with contextlib.suppress(ValueError, OSError):
+            await asyncio.to_thread(luts.prepared, look, file, strength)
 
 
 async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int, frame_h: int) -> None:

@@ -56,6 +56,12 @@ const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 
 /** Кусок файла со звуком на таймлайне монтажа: откуда и где звучит. */
+/** Сколько занимают запасы в папке данных (`/api/storage`). */
+export interface StorageSummary {
+  groups: { id: string; label: string; size: number }[]
+  total: number
+}
+
 export interface SpeechPiece {
   source: string
   begin: number
@@ -73,7 +79,9 @@ export const api = {
   updateTool: (tool: string) =>
     post<{ ok: boolean; output: string; version: string | null }>(`/api/tools/${tool}/update`),
   installFfmpeg: () => post<Job>('/api/tools/ffmpeg/install'),
-  clearThumbnails: () => post<{ removed: number }>('/api/cache/thumbnails/clear'),
+  /** Запасы в папке данных: сколько занимают и очистка. */
+  storage: () => request<StorageSummary>('/api/storage'),
+  storageClear: () => post<StorageSummary & { freed: number }>('/api/storage/clear'),
   toolUpdates: (refresh = false) =>
     request<Record<string, { current: string | null; latest: string | null; state: string }>>(
       `/api/tools/updates?refresh=${refresh}`,

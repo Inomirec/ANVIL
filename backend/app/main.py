@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
@@ -134,6 +135,23 @@ async def _started() -> None:
         bus.publish("tools.changed", {"hardware": found})
 
     asyncio.create_task(probe_gpu())
+
+    # Запасы в папке данных: давно не нужные миниатюры, кадры и волны, копии
+    # стабилизатора, которые заменила более новая. Через минуту после
+    # запуска (не мешать открытию окна) и дальше раз в шесть часов.
+    async def tidy() -> None:
+        from .core import stabilize, storage
+
+        await asyncio.sleep(60)
+        while True:
+            with contextlib.suppress(Exception):
+                freed = await asyncio.to_thread(storage.sweep)
+                pruned = await asyncio.to_thread(stabilize.prune)
+                if freed or pruned:
+                    logger.info("уборка запасов: %d МБ, копий стабилизатора %d", freed // 2**20, pruned)
+            await asyncio.sleep(6 * 3600)
+
+    asyncio.create_task(tidy())
 
     # Заставлять человека искать кнопку в настройках — плохая встреча.
     # Чего не хватает, доустанавливаем сами и сразу.

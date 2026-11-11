@@ -412,8 +412,21 @@ export const useStore = create<State>((set, get) => ({
   },
 }))
 
-/** Дебаунс перезагрузки медиатеки — вызывается из обработчика SSE. */
-export function scheduleLibraryRefresh() {
+/**
+ * Дебаунс перезагрузки медиатеки — вызывается из обработчика SSE.
+ *
+ * ``path`` — папка, где что-то изменилось. Медиатека перечитывается, только
+ * если это открытая папка или что-то внутри неё: обход большой рабочей папки
+ * занимает секунды, а готовая задача в чужой папке показать здесь ничего
+ * нового не может. Без пути — перечитываем всегда.
+ */
+export function scheduleLibraryRefresh(path?: string) {
+  if (path) {
+    const norm = (value: string) => value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    const root = norm(useStore.getState().libraryRoot || '')
+    const changed = norm(path)
+    if (root && changed !== root && !changed.startsWith(root + '\\')) return
+  }
   if (libraryTimer) clearTimeout(libraryTimer)
   libraryTimer = setTimeout(() => void useStore.getState().refreshLibrary(), 400)
 }

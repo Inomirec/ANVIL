@@ -248,14 +248,3 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
             return result
         finally:
             shutil.rmtree(work, ignore_errors=True)
-
-
-def clear_cache() -> int:
-    removed = 0
-    for file in list(cache_dir().glob("*.jpg")) + list(cache_dir().glob("*.json")):
-        try:
-            file.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed

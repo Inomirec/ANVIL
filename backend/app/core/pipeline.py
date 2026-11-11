@@ -78,7 +78,9 @@ async def _loudness(source: Path, request: ExportRequest) -> float | None:
     trim = request.trim
     args = [binaries.ffmpeg(), "-hide_banner", "-nostats", "-vn"]
     args += encode.input_args(trim, str(source), accurate=True)
-    args += ["-map", f"0:a:{request.audio.track}?", "-af", "ebur128", "-f", "null", "-"]
+    # Без построчного вывода: фильтр печатал строку на каждые 0.1 с — у
+    # двухчасового фильма это 72 тысячи строк в памяти ради одной итоговой.
+    args += ["-map", f"0:a:{request.audio.track}?", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
     process = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.DEVNULL,
@@ -243,6 +245,9 @@ def submit_export(request: ExportRequest) -> Job:
             ctx.meta(elapsed=round(time.monotonic() - started, 1))
             ctx.progress(1.0, "Готово")
             bus.publish("library.changed", {"path": str(Path(ctx.job.output or "").parent)})
+            if ctx.job.meta.get("sourceRemoved"):
+                # Исходник ушёл в корзину — его папке тоже есть что показать.
+                bus.publish("library.changed", {"path": str(source.parent)})
         finally:
             # Файл дописан (или задача сорвалась) — дальше имя защищает сам файл.
             if output is not None:

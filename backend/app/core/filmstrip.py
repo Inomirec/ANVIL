@@ -134,14 +134,3 @@ def _read_meta(meta: Path) -> tuple[int, int, int, float] | None:
         return int(parts[0]), int(parts[1]), int(parts[2]), float(parts[3])
     except (OSError, ValueError, IndexError):
         return None
-
-
-def clear_cache() -> int:
-    removed = 0
-    for file in list(cache_dir().glob("*.jpg")) + list(cache_dir().glob("*.txt")):
-        try:
-            file.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed

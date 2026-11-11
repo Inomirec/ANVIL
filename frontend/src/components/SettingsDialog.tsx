@@ -13,7 +13,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, type StorageSummary } from '../lib/api'
 import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { ToolInfo } from '../lib/types'
@@ -332,6 +332,10 @@ export function SettingsDialog({
                 label="Подсказки"
                 hint="Включает или отключает отображение всплывающих подсказок при наведении на объект интерфейса."
               />
+            </Section>
+
+            <Section title="Место на диске">
+              <StorageRow />
             </Section>
 
             </div>
@@ -1211,7 +1215,9 @@ function TimelineFrames() {
 function PreviewOptions() {
   const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
   const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
+  // Описания — в подсказках: с ними глава не влезала в окно 1150 × 720.
   return (
+    <QuietHints>
     <div className="space-y-1">
       <Toggle
         checked={prebuild}
@@ -1229,8 +1235,68 @@ function PreviewOptions() {
           savePrefs({ composeHalfFps: value })
         }}
         label="Просмотр в половинной частоте кадров"
-        hint="Монтаж в 60 кадров в секунду смотрится в 30 (50 — в 25): просмотр собирается быстрее и реже встаёт на слабом компьютере. Готовый файл, кадр под иглой и снимок — в частоте проекта"
+        hint="Монтаж в 60 кадров в секунду смотрится в 30 (50 — в 25): просмотр собирается быстрее и реже встаёт на слабом компьютере. Готовый файл, кадр под иглой и снимок — в частоте проекта. Проекты в 30 кадров и меньше смотрятся как есть"
       />
+    </div>
+    </QuietHints>
+  )
+}
+
+/**
+ * Сколько занимают запасы программы (миниатюры, кадры, надписи, просмотр
+ * монтажа, копии стабилизатора) и кнопка, которая их стирает. Всё это
+ * программа сделает заново, когда понадобится; проекты, настройки и модели
+ * распознавания не трогаются.
+ */
+function StorageRow() {
+  const toast = useStore((state) => state.toast)
+  const [data, setData] = useState<StorageSummary | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void api
+      .storage()
+      .then((found) => alive && setData(found))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+  const clear = async () => {
+    setBusy(true)
+    try {
+      const result = await api.storageClear()
+      setData(result)
+      toast(`Освобождено ${humanSize(result.freed)}`, 'ok')
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  // Без окна по запасам: одна строка, разбивка — в подсказке. Окно
+  // настроек на 1150 × 720 должно обходиться без прокрутки.
+  const own = data ? data.total - (data.groups.find((group) => group.id === 'window')?.size ?? 0) : 0
+  const details = data
+    ? data.groups.map((group) => `${group.label}: ${humanSize(group.size)}`).join('\n') +
+      '\n\nВсё это программа сделает заново, когда понадобится: первое открытие файла или просмотр монтажа будут чуть дольше. Проекты, настройки и модели распознавания не трогаются. Кэш окна программы подрезается сам при запуске.'
+    : undefined
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-[12.5px] text-ink-dim" title={details}>
+        {data ? (
+          <>
+            Запасы программы: <span className="font-mono text-ink">{humanSize(own)}</span>
+          </>
+        ) : (
+          <span className="flex items-center gap-2 text-ink-faint">
+            <Spinner size={12} /> Считаю…
+          </span>
+        )}
+      </span>
+      <Button onClick={() => void clear()} disabled={busy || !data || own === 0} title={details}>
+        {busy ? 'Очищаю…' : 'Очистить'}
+      </Button>
     </div>
   )
 }

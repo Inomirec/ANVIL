@@ -85,15 +85,3 @@ async def get_or_create(source: Path) -> Path | None:
             if not target.exists():
                 return None
         return target
-
-
-def clear_cache() -> int:
-    """Чистит кэш миниатюр, возвращает число удалённых файлов."""
-    removed = 0
-    for file in thumbs_dir().glob("*.jpg"):
-        try:
-            file.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed

@@ -572,6 +572,16 @@ def launch_window(url: str, port: int) -> bool:
     # общие, а своих кук страница программы не держит.
     appwindow.register_login(lambda: _youtube_login(icon), window.clear_cookies)
 
+    # Кэш браузера окна (уже показанные куски просмотра, кадры) растёт сам
+    # по себе до сотен мегабайт. Подрезаем, пока окно не открыто и его файлы
+    # никем не заняты.
+    with contextlib.suppress(Exception):
+        from app.core import storage
+
+        freed = storage.trim_window_cache()
+        if freed:
+            logging.getLogger("anvil").info("кэш окна стёрт: %d МБ", freed // 2**20)
+
     try:
         webview.start(
             debug=False,

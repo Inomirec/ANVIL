@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import math
 import time
 from dataclasses import dataclass
@@ -165,11 +166,85 @@ def _escaped(path: Path) -> str:
 
 
 def _sweep() -> None:
+    """Копии и разметка, к которым не обращались `_KEEP_SECONDS`.
+
+    Свежесть — по времени изменения, которое ставит `_touch` при каждом
+    обращении: время последнего чтения Windows часто не обновляет, и чистка
+    по нему могла не срабатывать вовсе.
+    """
     now = time.time()
     for item in _folder().iterdir():
         with contextlib.suppress(OSError):
-            if now - item.stat().st_atime > _KEEP_SECONDS and str(item) not in _tasks:
+            if item.name == _INDEX:
+                continue
+            if now - item.stat().st_mtime > _KEEP_SECONDS and str(item) not in _tasks:
                 item.unlink()
+    prune()
+
+
+#: Какая копия от какого ролика: имя копии → путь исходника.
+_INDEX = "index.json"
+#: Прежняя копия того же ролика уходит, если ею не пользовались столько.
+_SUPERSEDED_AFTER = 10 * 60
+#: Когда копию последний раз отмечали свежей — чтобы не трогать диск на
+#: каждый кадр под иглой.
+_touched: dict[str, float] = {}
+
+
+def _touch(target: Path) -> None:
+    now = time.time()
+    if now - _touched.get(str(target), 0.0) < 60:
+        return
+    _touched[str(target)] = now
+    with contextlib.suppress(OSError):
+        target.touch(exist_ok=True)
+
+
+def _read_index() -> dict[str, str]:
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads((_folder() / _INDEX).read_text("utf-8"))
+        if isinstance(data, dict):
+            return {str(key): str(value) for key, value in data.items()}
+    return {}
+
+
+def _remember(target: Path, source: str) -> None:
+    index = _read_index()
+    index[target.name] = str(Path(source).resolve())
+    index = {name: owner for name, owner in index.items() if (_folder() / name).exists()}
+    with contextlib.suppress(OSError):
+        (_folder() / _INDEX).write_text(json.dumps(index, ensure_ascii=False), "utf-8")
+
+
+def prune() -> int:
+    """Убирает копии, которые заменила более новая для того же ролика.
+
+    Сменили настройку стабилизатора — посчиталась новая копия, а прежняя
+    так и лежала (сотни мегабайт на ролик). Но в проекте может быть два
+    клипа одного ролика с разными настройками: тогда «одна копия на ролик»
+    заставила бы их бесконечно стирать копии друг друга. Поэтому прежняя
+    уходит, только если ею не пользовались `_SUPERSEDED_AFTER`.
+    """
+    index = _read_index()
+    by_source: dict[str, list[Path]] = {}
+    for name, owner in index.items():
+        path = _folder() / name
+        if path.exists():
+            by_source.setdefault(owner, []).append(path)
+    now = time.time()
+    removed = 0
+    for copies in by_source.values():
+        if len(copies) < 2:
+            continue
+        copies.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        for stale in copies[1:]:
+            if str(stale) in _tasks:
+                continue
+            with contextlib.suppress(OSError):
+                if now - stale.stat().st_mtime > _SUPERSEDED_AFTER:
+                    stale.unlink()
+                    removed += 1
+    return removed
 
 
 async def _run(args: list[str], total: float, base: float, share: float, key: str) -> None:
@@ -254,6 +329,7 @@ async def _make(source: str, settings: Settings) -> None:
         total, base, share, key,
     )
     partial.replace(target)
+    _remember(target, source)
     _progress[key] = 1.0
 
 
@@ -294,6 +370,7 @@ def ready(source: str, settings: Settings) -> Path | None:
     except OSError:
         return None
     if target.exists():
+        _touch(target)
         return target
     if str(target) not in _errors:
         _start(source, settings)
@@ -304,6 +381,7 @@ async def wait(source: str, settings: Settings) -> Path:
     """Ждёт ровную копию — для готового файла, который без неё собирать нельзя."""
     target = target_for(source, settings)
     if target.exists():
+        _touch(target)
         return target
     _errors.pop(str(target), None)
     await asyncio.shield(_start(source, settings))
