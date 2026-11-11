@@ -1662,32 +1662,9 @@ export const useCompose = create<State>((set, get) => ({
    * остальное. Длина — как у картинки по умолчанию, дальше её тянут.
    */
   addText(trackId, at) {
-    let state = get()
-    const video = state.tracks.filter((track) => track.kind === 'video')
-    const asked =
-      state.tracks.find((track) => track.id === trackId && track.kind === 'video') ??
-      video[video.length - 1]
-    const start = Math.round((at ?? state.playhead) * 100) / 100
-    const end = start + DEFAULT_TEXT_SECONDS
-    // Надпись ложится поверх, а не внутрь клипа: на занятом месте она стала
-    // бы переходом с ним. Ищем свободное место на этой дорожке и выше, к
-    // самой верхней; нигде нет — сверху встаёт новая дорожка.
-    const free = (track: ComposeTrack) =>
-      !track.clips.some((clip) => clip.start < end - 1e-6 && clip.start + clip.duration > start + 1e-6)
-    const from = asked ? state.tracks.indexOf(asked) : -1
-    let target = state.tracks
-      .slice(0, from + 1)
-      .reverse()
-      .find((track) => track.kind === 'video' && free(track))
-    let created = false
-    if (!target && asked && state.tracks.length < MAX_TRACKS) {
-      get().mark()
-      target = { id: nextId(), kind: 'video', clips: [], level: 1 }
-      set({ tracks: [target, ...state.tracks] })
-      state = get()
-      created = true
-    }
-    target ??= asked
+    const start = Math.round((at ?? get().playhead) * 100) / 100
+    const { target, created } = freeVideoTrack(trackId, start, DEFAULT_TEXT_SECONDS)
+    const state = get()
     // Надпись ложится там же, где стоит игла, и живёт три секунды — обычная
     // длина субтитра. Дальше её тянут за край, как всё остальное.
     const id = get().addClip(
@@ -1773,18 +1750,17 @@ export const useCompose = create<State>((set, get) => ({
   },
 
   addColor(color, trackId, at) {
+    // Как и надпись — на свободное место, а не внутрь клипа.
+    const start = Math.round((at ?? get().playhead) * 100) / 100
+    const { target, created } = freeVideoTrack(trackId, start, DEFAULT_FILL_SECONDS)
     const state = get()
-    const video = state.tracks.filter((track) => track.kind === 'video')
-    const target =
-      state.tracks.find((track) => track.id === trackId && track.kind === 'video') ??
-      video[video.length - 1]
-    return get().addClip(
+    const id = get().addClip(
       {
         source: '',
         name: 'Заливка',
         kind: 'color',
         color,
-        start: Math.round((at ?? state.playhead) * 100) / 100,
+        start,
         duration: DEFAULT_FILL_SECONDS,
         sourceIn: 0,
         sourceDuration: 0,
@@ -1809,6 +1785,8 @@ export const useCompose = create<State>((set, get) => ({
       },
       target?.id,
     )
+    if (created) history.pop()
+    return id
   },
 
   /**
@@ -3122,4 +3100,36 @@ function changeTrackEffects(trackId: string, change: (list: ClipEffect[]) => Cli
     ),
   })
   save(useCompose.getState())
+}
+
+/**
+ * Видеодорожка, на которой клип без файла (надпись, заливка) встанет на
+ * свободное место: на занятом он стал бы переходом с тем, что там лежит.
+ * Ищем на указанной дорожке и выше, к самой верхней; нигде нет — сверху
+ * заводится новая дорожка (`created`: снимок для отмены, сделанный
+ * `addClip` уже с пустой дорожкой, надо снять, чтобы Ctrl+Z убирал всё
+ * разом).
+ */
+function freeVideoTrack(
+  trackId: string | undefined,
+  start: number,
+  duration: number,
+): { target: ComposeTrack | undefined; created: boolean } {
+  const state = useCompose.getState()
+  const video = state.tracks.filter((track) => track.kind === 'video')
+  const asked =
+    state.tracks.find((track) => track.id === trackId && track.kind === 'video') ?? video[video.length - 1]
+  const end = start + duration
+  const free = (track: ComposeTrack) =>
+    !track.clips.some((clip) => clip.start < end - 1e-6 && clip.start + clip.duration > start + 1e-6)
+  const from = asked ? state.tracks.indexOf(asked) : -1
+  const found = state.tracks
+    .slice(0, from + 1)
+    .reverse()
+    .find((track) => track.kind === 'video' && free(track))
+  if (found || !asked || state.tracks.length >= MAX_TRACKS) return { target: found ?? asked, created: false }
+  state.mark()
+  const target: ComposeTrack = { id: nextId(), kind: 'video', clips: [], level: 1 }
+  useCompose.setState({ tracks: [target, ...state.tracks] })
+  return { target, created: true }
 }
