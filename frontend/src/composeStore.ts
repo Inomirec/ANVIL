@@ -1060,10 +1060,13 @@ function toSaved(state: State): Saved {
  * окна: у того предел около 5 миллионов знаков, и монтаж с субтитрами «слово
  * за словом» переставал сохраняться молча, а запись на каждое движение мыши
  * (≈8 мс на большом проекте) тормозила перетаскивание. Поэтому правки
- * копятся и уходят одной записью через `AUTOSAVE_DELAY` после последней; при
- * уходе со страницы — сразу (`flushAutosave`).
+ * копятся и уходят одной записью не чаще раза в `AUTOSAVE_DELAY`: первая
+ * правка запускает отсчёт, следующие его не сбрасывают — иначе при
+ * непрерывной работе запись откладывалась бы бесконечно. При уходе со
+ * страницы — сразу (`flushAutosave`). Это автосохранение, а не отмена:
+ * десяти секунд хватает.
  */
-const AUTOSAVE_DELAY = 500
+const AUTOSAVE_DELAY = 10_000
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null
 /** Правили ли монтаж с запуска: тогда прочитанное с сервера уже не годится. */
 let editedSinceStart = false
@@ -1072,7 +1075,7 @@ let autosaveWarned = false
 
 function save(_state: State): void {
   editedSinceStart = true
-  if (autosaveTimer) clearTimeout(autosaveTimer)
+  if (autosaveTimer) return
   autosaveTimer = setTimeout(() => void writeAutosave(), AUTOSAVE_DELAY)
 }
 
