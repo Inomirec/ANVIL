@@ -318,6 +318,60 @@ def _project_path(name: str) -> Path:
     return _projects_dir() / f"{stem}{_PROJECT_SUFFIX}"
 
 
+def _autosave_path() -> Path:
+    return paths.data_dir() / "compose-autosave.json"
+
+
+@router.get("/autosave")
+async def read_autosave() -> dict:
+    """Последний монтаж, записанный автосохранением, или пусто."""
+    target = _autosave_path()
+
+    def read() -> dict | None:
+        if not target.is_file():
+            return None
+        try:
+            return json.loads(target.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    data = await asyncio.to_thread(read)
+    return {"project": data.get("project") if data else None, "savedAt": (data or {}).get("savedAt", 0)}
+
+
+class ComposeAutosave(BaseModel):
+    project: dict
+    #: Когда окно записало монтаж (мс, часы окна) — по нему выбирается
+    #: более свежий из файла и запасной копии в окне.
+    savedAt: float = 0
+
+
+@router.post("/autosave")
+async def write_autosave(request: ComposeAutosave) -> dict:
+    """Автосохранение монтажа файлом.
+
+    Прежде монтаж жил в хранилище окна (localStorage): у него предел около
+    5 миллионов знаков, и большой проект переставал сохраняться молча, а
+    запись на каждую правку тормозила перетаскивание. Пишем во временный
+    файл и подменяем: оборванная запись не портит прежний.
+    """
+    target = _autosave_path()
+    body = json.dumps({"savedAt": request.savedAt, "project": request.project}, ensure_ascii=False)
+
+    def write() -> None:
+        partial = target.with_suffix(".part")
+        partial.write_text(body, "utf-8")
+        partial.replace(target)
+
+    # Две записи подряд не должны писать один временный файл разом.
+    async with _autosave_lock:
+        await asyncio.to_thread(write)
+    return {"ok": True}
+
+
+_autosave_lock = asyncio.Lock()
+
+
 @router.get("/projects")
 async def projects() -> dict:
     """Список сохранённых монтажей, новые сверху."""

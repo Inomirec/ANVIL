@@ -308,6 +308,10 @@ export const api = {
   /** Снимок кадра монтажа — уходит в очередь, как «Сохранить кадр». */
   composeSnapshot: (payload: unknown) => post<Job>('/api/compose/snapshot', payload),
 
+  /** Автосохранение монтажа — файлом на сервере. */
+  composeAutosave: () => request<{ project: unknown; savedAt: number }>('/api/compose/autosave'),
+  composeAutosaveWrite: (project: unknown, savedAt: number) =>
+    post<{ ok: boolean }>('/api/compose/autosave', { project, savedAt }),
   /** Сохранённые монтажи: список, сохранение, открытие и удаление. */
   composeProjects: () =>
     request<{ folder: string; projects: { name: string; savedAt: number; clips: number }[] }>(

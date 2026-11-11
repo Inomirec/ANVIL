@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { api } from './lib/api'
+import { useStore } from './store'
 import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
 import { restyled, shiftHighlights, styleOf, wordByWord, type TextHighlight } from './lib/highlights'
@@ -920,6 +922,8 @@ interface State extends Saved {
   snapshot: () => Saved
   /** Открыть сохранённый монтаж вместо нынешнего. */
   loadProject: (data: unknown) => void
+  /** Монтаж из автосохранения при запуске: без отметки для отмены и без записи. */
+  restoreProject: (data: unknown) => void
 
   duration: () => number
   findClip: (id: string | null) => { clip: ComposeClip; track: ComposeTrack } | null
@@ -1049,12 +1053,90 @@ function toSaved(state: State): Saved {
   }
 }
 
-/** Монтаж запоминается сам: закрытое окно не должно стоить часа работы. */
-function save(state: State): void {
+/**
+ * Монтаж запоминается сам: закрытое окно не должно стоить часа работы.
+ *
+ * Пишется файлом на сервере (`data\compose-autosave.json`), а не в хранилище
+ * окна: у того предел около 5 миллионов знаков, и монтаж с субтитрами «слово
+ * за словом» переставал сохраняться молча, а запись на каждое движение мыши
+ * (≈8 мс на большом проекте) тормозила перетаскивание. Поэтому правки
+ * копятся и уходят одной записью через `AUTOSAVE_DELAY` после последней; при
+ * уходе со страницы — сразу (`flushAutosave`).
+ */
+const AUTOSAVE_DELAY = 500
+let autosaveTimer: ReturnType<typeof setTimeout> | null = null
+/** Правили ли монтаж с запуска: тогда прочитанное с сервера уже не годится. */
+let editedSinceStart = false
+/** Об ошибке записи говорим один раз, пока запись снова не пройдёт. */
+let autosaveWarned = false
+
+function save(_state: State): void {
+  editedSinceStart = true
+  if (autosaveTimer) clearTimeout(autosaveTimer)
+  autosaveTimer = setTimeout(() => void writeAutosave(), AUTOSAVE_DELAY)
+}
+
+async function writeAutosave(): Promise<void> {
+  autosaveTimer = null
+  const savedAt = Date.now()
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSaved(state)))
+    await api.composeAutosaveWrite(toSaved(useCompose.getState()), savedAt)
+    autosaveWarned = false
+  } catch (error) {
+    if (autosaveWarned) return
+    autosaveWarned = true
+    useStore
+      .getState()
+      .toast(
+        `Монтаж не сохранился автоматически: ${(error as Error).message}. Сохраните его в «Мои проекты».`,
+        'error',
+        'compose-autosave',
+      )
+  }
+}
+
+/**
+ * Записать то, что ещё ждёт паузы, — сейчас. На уход со страницы запрос
+ * может не успеть, поэтому заодно кладём копию в хранилище окна: при
+ * следующем запуске берётся более свежая из двух.
+ */
+export function flushAutosave(): void {
+  if (!autosaveTimer) return
+  clearTimeout(autosaveTimer)
+  void writeAutosave()
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...toSaved(useCompose.getState()), savedAt: Date.now() }))
   } catch {
-    // Приватный режим браузера — тогда просто не запомним.
+    // Не влезло — остаётся то, что уйдёт запросом.
+  }
+}
+
+/**
+ * При запуске — монтаж из файла автосохранения. Пока он читается, окно
+ * показывает копию из хранилища окна (прежние версии хранили монтаж только
+ * там). Берём более свежий; файла нет — переносим копию окна в файл.
+ */
+export async function restoreAutosave(): Promise<void> {
+  let local: { savedAt?: number } | null = null
+  try {
+    local = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
+  } catch {
+    local = null
+  }
+  try {
+    const remote = await api.composeAutosave()
+    const localAt = local?.savedAt ?? 0
+    if (remote.project && remote.savedAt >= localAt) {
+      if (!editedSinceStart) useCompose.getState().restoreProject(remote.project)
+    } else if (local && !editedSinceStart) {
+      // Копия окна свежее (окно закрыли сразу после правки) или файла ещё
+      // нет — она и остаётся, а файл догоняет её.
+      await api.composeAutosaveWrite(toSaved(useCompose.getState()), Date.now())
+    }
+    // Дальше монтаж живёт в файле; копия окна нужна только на уход со страницы.
+    localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    // Сервер не ответил — работаем с тем, что в окне; запись попробует снова.
   }
 }
 
@@ -2369,6 +2451,10 @@ export const useCompose = create<State>((set, get) => ({
    * Игла и выделение при этом сбрасываются: в чужом монтаже они ничего не
    * значат, а клипа, который был выбран, там может и не быть.
    */
+  restoreProject(data) {
+    set({ ...normalize(data), playhead: 0, selected: [], missing: [], opened: get().opened + 1 })
+  },
+
   loadProject(data) {
     get().mark()
     set({ ...normalize(data), playhead: 0, selected: [], missing: [], opened: get().opened + 1 })
