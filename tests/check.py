@@ -333,6 +333,10 @@ def server_checks(media: dict[str, Path]) -> None:
         check("автосохранение монтажа файлом", status == 200 and status2 == 200
               and isinstance(data, dict) and data.get("savedAt") == 123 and data.get("project", {}).get("fps") == 30)
 
+        print("\n== Очередь после вылета")
+        survive_crash(server, media)
+        server = Server()
+
         print("\n== Запасы")
         status, data = server.call("GET", "/api/storage")
         check("сводка запасов", status == 200 and isinstance(data, dict) and data.get("total", 0) > 0, str(data)[:200])
@@ -340,6 +344,53 @@ def server_checks(media: dict[str, Path]) -> None:
         check("очистка запасов", status == 200 and isinstance(data, dict) and "freed" in data, str(data)[:200])
     finally:
         server.stop()
+
+
+def survive_crash(server: Server, media: dict[str, Path]) -> None:
+    """Пачка, оборванная вылетом программы, продолжается после запуска."""
+    folder = MEDIA / "после вылета"
+    folder.mkdir(exist_ok=True)
+    sources = []
+    for number in range(3):
+        copy = folder / f"кусок {number}.mp4"
+        shutil.copy(media["video"], copy)
+        sources.append(copy)
+    for source in sources:
+        # Медленный кодек: к моменту вылета первая задача ещё идёт.
+        server.call("POST", "/api/export", {"source": str(source), "kind": "video",
+                                            "video": {"speed_preset": "1", "crf": 30}})
+    time.sleep(2.5)
+    # Как выключение компьютера: программа и её ffmpeg обрываются разом, без
+    # закрытия очереди. (При падении одной программы ffmpeg доживает сам, и
+    # его файл до конца занят — тогда продолжение получит «(2)».)
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(server.process.pid)], capture_output=True)
+    server.process.wait(10)
+    time.sleep(0.5)
+    saved = DATA / "queue.json"
+    check("незаконченные задачи записаны в файл", saved.exists())
+
+    again = Server()
+    try:
+        status, data = again.call("GET", "/api/queue/leftover")
+        check("после запуска предлагает продолжить", status == 200 and data.get("count", 0) >= 2,
+              str(data)[:200])
+        status, data = again.call("POST", "/api/queue/leftover/resume")
+        check("продолжение поставило задачи", status == 200 and data.get("started", 0) >= 2 and not data.get("failed"),
+              str(data)[:200])
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            _, jobs = again.call("GET", "/api/jobs")
+            if jobs and all(job["status"] in {"done", "error", "canceled"} for job in jobs.get("jobs", [])):
+                break
+            time.sleep(0.5)
+        results = sorted(p.name for p in (folder / "Обработанное").glob("*.mp4")) if (folder / "Обработанное").exists() else []
+        check("все три файла готовы, огрызков и «(2)» нет",
+              len(results) == 3 and not any("(" in name for name in results), ", ".join(results))
+        time.sleep(1.5)  # очередь пишет файл с паузой в полсекунды
+        _, data = again.call("GET", "/api/queue/leftover")
+        check("после продолжения предлагать нечего", data.get("count") == 0 and not saved.exists())
+    finally:
+        again.stop()
 
 
 # --- монтаж ----------------------------------------------------------------

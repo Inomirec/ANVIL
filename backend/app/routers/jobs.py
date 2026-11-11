@@ -47,6 +47,31 @@ async def clear_jobs() -> dict[str, int]:
     return {"removed": manager.clear_finished()}
 
 
+@router.get("/queue/leftover")
+async def leftover_summary() -> dict[str, Any]:
+    """Незаконченное с прошлого запуска: сколько и что."""
+    from ..core import leftover
+
+    return leftover.summary()
+
+
+@router.post("/queue/leftover/resume")
+async def leftover_resume() -> dict[str, Any]:
+    """Поставить незаконченное с прошлого запуска заново."""
+    from ..core import leftover
+
+    return await leftover.resume()
+
+
+@router.post("/queue/leftover/forget")
+async def leftover_forget() -> dict[str, bool]:
+    """Забыть незаконченное с прошлого запуска."""
+    from ..core import leftover
+
+    leftover.forget()
+    return {"ok": True}
+
+
 @router.post("/export")
 async def export(request: ExportRequest) -> dict[str, Any]:
     """Ставит один файл в очередь обработки."""

@@ -262,6 +262,8 @@ def submit_export(request: ExportRequest) -> Job:
         pool="image" if request.kind == "image" else _video_pool(request.video) if request.kind == "video" else "encode",
         source=str(source),
         meta={"preset": label, "kind": request.kind},
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "export", "request": request.model_dump(mode="json")},
     )
 
 
@@ -330,6 +332,8 @@ def submit_raw_command(request: RawCommandRequest) -> Job:
         pool="encode",
         source=request.source,
         meta={"preset": "команда отредактирована вручную"},
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "raw", "request": request.model_dump(mode="json")},
     )
 
 # --- движущаяся картинка из отрезка ------------------------------------------
@@ -431,6 +435,8 @@ def submit_animation(request: AnimationRequest) -> Job:
         source=str(source),
         # Сравнивать картинку с роликом нечего — как у стоп-кадра.
         meta={"preset": f"{request.format.upper()}{width} · {request.fps:g} к/с", "kind": "image", "frame": True},
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "animation", "request": request.model_dump(mode="json")},
     )
 
 
@@ -512,6 +518,8 @@ def submit_frame_grab(request: FrameGrabRequest) -> Job:
         source=str(source),
         # Кадр — не сжатая копия ролика, сравнивать его с роликом нечего.
         meta={"preset": "стоп-кадр · PNG", "kind": "image", "frame": True},
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "frame", "request": request.model_dump(mode="json")},
     )
 
 
@@ -690,6 +698,8 @@ def submit_compose(request: ComposeBuildRequest, project: ComposeProject) -> Job
             "compose": True,
             "clips": clips,
         },
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "compose", "request": request.model_dump(mode="json")},
     )
 
 
@@ -845,6 +855,8 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
             "target": str(target),
             "section": [item.start, item.end] if section else None,
         },
+        # Вернуть после перезапуска, если не успеет доделаться (`core/leftover.py`).
+        resume={"type": "download", "request": request.model_dump(mode="json"), "item": item.model_dump(mode="json")},
     )
 
 
@@ -945,6 +957,8 @@ def submit_subtitles(
         pool="download",
         source=str(source),
         meta={"speech": "subtitles"},
+        resume={"type": "subtitles", "source": str(source), "language": language, "by_words": by_words,
+                "output": str(output) if output else None, "shape": shape},
     )
 
 

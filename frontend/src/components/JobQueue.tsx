@@ -57,6 +57,37 @@ export function JobQueue() {
   const [compare, setCompare] = useState<Job | null>(null)
   const [errorsOpen, setErrorsOpen] = useState(false)
 
+  // Незаконченное с прошлого запуска (программа вылетела или её закрыли
+  // посреди пачки). Спрашиваем, а не продолжаем сами: человек мог закрыть
+  // программу нарочно. Перечитываем и после переподключения к серверу.
+  const connected = useStore((state) => state.connected)
+  const [leftover, setLeftover] = useState<{ count: number; titles: string[] } | null>(null)
+  useEffect(() => {
+    if (!connected) return
+    void api.leftover().then(setLeftover).catch(() => undefined)
+  }, [connected])
+  async function settleLeftover(go: boolean) {
+    try {
+      if (go) {
+        const result = await api.leftoverResume()
+        if (result.failed.length) {
+          toast(
+            `Не удалось продолжить ${result.failed.length}: ${result.failed[0].title} — ${result.failed[0].error}`,
+            'error',
+            'leftover',
+          )
+        }
+        setOpen(true)
+        await refreshJobs()
+      } else {
+        await api.leftoverForget()
+      }
+      setLeftover(null)
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    }
+  }
+
   const active = jobs.filter((job) => job.status === 'queued' || job.status === 'running')
   const finished = jobs.filter((job) => job.status !== 'queued' && job.status !== 'running')
   const done = jobs.filter((job) => job.status === 'done').length
@@ -175,6 +206,32 @@ export function JobQueue() {
             </>
           )}
         </button>
+
+        {leftover && leftover.count > 0 && (
+          <span
+            className="flex shrink-0 items-center gap-1 rounded-md bg-warn/12 py-0.5 pl-2 pr-0.5 text-[11.5px] text-warn ring-1 ring-warn/25"
+            title={`Программа закрылась, не доделав эти задачи:\n${leftover.titles.join('\n')}${
+              leftover.count > leftover.titles.length ? '\n…' : ''
+            }`}
+          >
+            Не доделано с прошлого раза: {leftover.count}
+            <button
+              type="button"
+              onClick={() => void settleLeftover(true)}
+              className="rounded px-1.5 py-0.5 font-medium hover:bg-warn/20"
+            >
+              Продолжить
+            </button>
+            <button
+              type="button"
+              onClick={() => void settleLeftover(false)}
+              title="Забыть эти задачи. Недописанные файлы от них будут убраны"
+              className="rounded px-1.5 py-0.5 text-ink-dim hover:bg-surface-3"
+            >
+              Забыть
+            </button>
+          </span>
+        )}
 
         {done > 0 && (
           <span

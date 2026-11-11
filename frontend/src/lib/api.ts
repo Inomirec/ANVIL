@@ -209,6 +209,11 @@ export const api = {
 
   export: (payload: unknown) => post<Job>('/api/export', payload),
   exportFrame: (payload: unknown) => post<Job>('/api/export/frame', payload),
+  /** Незаконченное с прошлого запуска: сколько, продолжить, забыть. */
+  leftover: () => request<{ count: number; titles: string[] }>('/api/queue/leftover'),
+  leftoverResume: () =>
+    post<{ started: number; failed: { title: string; error: string }[] }>('/api/queue/leftover/resume'),
+  leftoverForget: () => post<{ ok: boolean }>('/api/queue/leftover/forget'),
   /** GIF или WebP из отрезка видео. */
   exportAnimation: (payload: unknown) => post<Job>('/api/export/animation', payload),
   exportRaw: (command: string, source?: string) =>

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import threading
 import time
 import uuid
 from collections import deque
@@ -20,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .. import config
+from .. import config, paths
 from .events import bus
 from . import failures
 
@@ -59,6 +61,9 @@ class Job:
     finished_at: float | None = None
     meta: dict[str, Any] = field(default_factory=dict)
     log: deque[str] = field(default_factory=lambda: deque(maxlen=_LOG_LIMIT))
+    #: Как поставить задачу заново после перезапуска: вид и запрос
+    #: (`core/leftover.py`). ``None`` — такую задачу не возвращаем.
+    resume: dict[str, Any] | None = None
 
     def to_dict(self, *, with_log: bool = False) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -119,9 +124,18 @@ class JobContext:
     def partial(self, path: Path) -> None:
         """Запоминает недописанный файл — убрать его, если задачу отменят."""
         self.partials.add(path)
+        self._remember()
 
     def track(self, process: asyncio.subprocess.Process) -> None:
         self._processes.add(process)
+        self._remember()
+
+    def _remember(self) -> None:
+        """Задача начала писать файл — переписать файл незаконченного: если
+        программа сейчас вылетит, его огрызок надо будет найти и убрать.
+        Раньше этого места имя результата ещё не известно."""
+        if self.job.resume:
+            self._manager.save_soon()
 
     def untrack(self, process: asyncio.subprocess.Process) -> None:
         self._processes.discard(process)
@@ -203,12 +217,17 @@ class JobManager:
         #: Программа закрывается. Отличает остановку всей очереди от отмены
         #: одной задачи: в первом случае воркер обязан уйти, во втором — нет.
         self._stopping = False
+        #: Незаконченное с прошлого запуска — ждёт ответа «продолжить» или
+        #: «забыть» и до тех пор пишется в файл вместе с нынешним.
+        self.leftover: list[dict[str, Any]] = []
+        self._save_handle: asyncio.TimerHandle | None = None
 
     # --- жизненный цикл --------------------------------------------------
     async def start(self) -> None:
         if self._started:
             return
         self._started = True
+        self.leftover = _read_unfinished()
         settings = config.load()
         # У видео и картинок свои очереди: кодирование видео занимает все ядра
         # само, а картинка маленькая, и на хорошем процессоре их идёт много.
@@ -287,6 +306,7 @@ class JobManager:
         pool: str = "encode",
         source: str | None = None,
         meta: dict[str, Any] | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> Job:
         job = Job(
             id=uuid.uuid4().hex[:12],
@@ -294,6 +314,7 @@ class JobManager:
             title=title,
             source=source,
             meta=meta or {},
+            resume=resume,
         )
         self._jobs[job.id] = job
         self._order.append(job.id)
@@ -301,6 +322,8 @@ class JobManager:
         self._trim_history()
         self._queues[pool if pool in self._queues else "encode"].put_nowait(job.id)
         self.emit(job, event="job.created")
+        if resume:
+            self.save_soon()
         return job
 
     def get(self, job_id: str) -> Job | None:
@@ -325,6 +348,7 @@ class JobManager:
             job.message = "Отменено"
             job.finished_at = time.time()
             self.emit(job)
+        self.save_soon()
         return True
 
     def clear_finished(self) -> int:
@@ -437,6 +461,40 @@ class JobManager:
             self._tasks.pop(job.id, None)
             self._contexts.pop(job.id, None)
             self.emit(job, event="job.finished")
+            # Программа закрывается — файл не трогаем: в нём как раз то, что
+            # не успело доделаться, и это вернём при следующем запуске.
+            if job.resume and not self._stopping:
+                self.save_soon()
+
+    # --- незаконченное между запусками -----------------------------------
+    def save_soon(self) -> None:
+        """Записать незаконченные задачи в файл — с паузой: пачка из сотни
+        файлов меняет очередь сотню раз подряд, а писать хватит одного."""
+        if self._stopping:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            if self._save_handle is None:
+                self._save_handle = loop.call_later(0.5, self._save_now)
+
+    def _save_now(self) -> None:
+        self._save_handle = None
+        items = [*self.leftover]
+        for job_id in self._order:
+            job = self._jobs.get(job_id)
+            if not job or not job.resume or job.status not in {JobStatus.QUEUED, JobStatus.RUNNING}:
+                continue
+            item: dict[str, Any] = {**job.resume, "title": job.title}
+            if job.status is JobStatus.RUNNING:
+                # Оборвётся посередине — останется огрызок; его надо будет убрать.
+                ctx = self._contexts.get(job.id)
+                parts = [str(path) for path in (ctx.partials if ctx else ())]
+                if job.output:
+                    parts.append(job.output)
+                item["partials"] = parts
+            items.append(item)
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(asyncio.to_thread(_write_unfinished, items))
 
 
 def failure_text(lines: list[str], code: int = 1) -> str:
@@ -547,3 +605,30 @@ async def run_ffmpeg(
 
     if code != 0:
         raise RuntimeError(failure_text(stderr_lines, code))
+
+
+def _unfinished_file() -> Path:
+    return paths.data_dir() / "queue.json"
+
+
+def _read_unfinished() -> list[dict[str, Any]]:
+    """Незаконченные задачи прошлого запуска (`JobManager.save_soon`)."""
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(_unfinished_file().read_text("utf-8"))
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict) and item.get("type")]
+    return []
+
+
+_write_lock = threading.Lock()
+
+
+def _write_unfinished(items: list[dict[str, Any]]) -> None:
+    target = _unfinished_file()
+    with _write_lock, contextlib.suppress(OSError):
+        if not items:
+            target.unlink(missing_ok=True)
+            return
+        partial = target.with_suffix(".part")
+        partial.write_text(json.dumps(items, ensure_ascii=False), "utf-8")
+        partial.replace(target)
