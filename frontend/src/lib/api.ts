@@ -340,6 +340,10 @@ export const api = {
       missing?: string[]
     }>('/api/compose/draft', { method: 'POST', body: JSON.stringify(payload), signal }),
 
+  /** Нарисовать надписи и заливки отрезка заранее, без сборки куска. */
+  composeWarm: (payload: unknown, signal?: AbortSignal) =>
+    request<{ ok: boolean }>('/api/compose/warm', { method: 'POST', body: JSON.stringify(payload), signal }),
+
   exportPreview: (payload: unknown) =>
     post<{ summary: string; command: string | null; output?: string }>('/api/export/preview', payload),
   exportPreset: (presetId: string, sources: string[], overrides?: Record<string, unknown>) =>

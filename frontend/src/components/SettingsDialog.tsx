@@ -535,6 +535,9 @@ export function SettingsDialog({
             <Section title="Кадры на таймлайне">
               <TimelineFrames />
             </Section>
+            <Section title="Просмотр монтажа">
+              <PreviewOptions />
+            </Section>
 
             </div>
           </div>
@@ -1202,5 +1205,20 @@ function TimelineFrames() {
         />
       )}
     </div>
+  )
+}
+
+function PreviewOptions() {
+  const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
+  return (
+    <Toggle
+      checked={prebuild}
+      onChange={(value) => {
+        setPrebuild(value)
+        savePrefs({ composePrebuild: value })
+      }}
+      label="Готовить просмотр заранее"
+      hint="Пока вы правите монтаж, программа тихо собирает кусок под иглой — «Смотреть» начинает сразу. На слабом компьютере процессор после каждой правки занят пару секунд: тогда можно выключить"
+    />
   )
 }

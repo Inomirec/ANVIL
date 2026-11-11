@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { api } from '../lib/api'
+import { loadPrefs } from '../lib/prefs'
 import { useCompose, type ComposeClip, type ComposeTrack } from '../composeStore'
 import type { MeterLevels } from '../components/MasterMeter'
 
@@ -28,6 +29,19 @@ import type { MeterLevels } from '../components/MasterMeter'
  * не успевал собраться, пока играет текущий.
  */
 const CHUNK_SECONDS = 12
+
+/**
+ * Первый кусок просмотра — короткий: ждать перед стартом приходится, пока
+ * он собирается, и кусок до отметки сетки (6–18 с) — это 5–9 секунд ожидания
+ * в 1080p. Дальше куски растут по скорости сборки (`pieceLength`), пока не
+ * дойдут до сетки: прежде короткий первый кусок пробовали с обычным вторым
+ * (12 с) — тот не успевал собраться, и просмотр вставал.
+ */
+const FIRST_SECONDS = 2
+/** Запас при разгоне: следующий кусок — не длиннее, чем успеет собраться. */
+const RAMP_SHARE = 0.8
+/** Сколько монтаж должен простоять без правок, чтобы собрать кусок заранее. */
+const PREBUILD_DELAY = 700
 
 /** На сколько секунд вперёд держим собранные куски. */
 const AHEAD_SECONDS = 60
@@ -266,6 +280,15 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   }, [])
   const height = useRef(START_HEIGHT)
   const alive = useRef(true)
+  /** Скорость последней сборки (секунд монтажа за секунду); помним между просмотрами. */
+  const speed = useRef(0)
+  /** Разгон: с какой секунды начали и где кончается — дальше куски по сетке. */
+  const ramp = useRef({ from: 0, edge: 0, last: FIRST_SECONDS })
+  /**
+   * Кусок под иглой, собранный заранее (пока человек думает): «Смотреть»
+   * берёт его, если он подходит, — ключ тот же, что посчитает `start`.
+   */
+  const prebuilt = useRef<{ key: string; promise: Promise<Chunk | null>; control: AbortController } | null>(null)
 
   // Звуковой граф: уровень снимаем до громкости прослушивания, чтобы ползунок
   // не влиял на показания шкалы. Звук всех кусков идёт в один граф.
@@ -336,7 +359,13 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
 
   /** Просит у программы кусок монтажа с указанной секунды. */
   const fetchChunk = useCallback(
-    async (at: number, mine: number, from = at, length = CHUNK_SECONDS): Promise<Chunk | null> => {
+    async (
+      at: number,
+      mine: number,
+      from = at,
+      length = CHUNK_SECONDS,
+      signal?: AbortSignal,
+    ): Promise<Chunk | null> => {
       const started = performance.now()
       const version = usePreviewReady.getState().version
       const edit = usePreviewReady.getState().edit
@@ -351,7 +380,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
           total: useCompose.getState().duration(),
           height: previewHeight(asked === 'auto' ? height.current : asked),
           },
-          aborter.current.signal,
+          signal ?? aborter.current.signal,
         )
         let sound: AudioBuffer | null = null
         if (data.audio) {
@@ -372,6 +401,8 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         // всё собранное, включая только что пришедший кусок: его собирали
         // заново, уже мельче, а просмотр всё это время стоял на чёрном.
         const spent = (performance.now() - started) / 1000
+        // Во сколько раз сборка быстрее показа — по ней растут куски разгона.
+        speed.current = data.span / Math.max(spent, 0.05)
         if (asked === 'auto' && spent > data.span * SLOW_SHARE && height.current > MIN_HEIGHT) {
           height.current = Math.max(MIN_HEIGHT, Math.round(height.current / 1.5))
           // Следующие куски будут мельче; этот — играет как есть.
@@ -391,6 +422,33 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       }
     },
     [snapshot, graph, loopRange],
+  )
+
+  /**
+   * Прогрев отрезка: надписи и заливки рисуются заранее, вне очереди сборок.
+   * Новая надпись с подсветкой слов рисуется при первом обращении 2–3 с — и
+   * кусок, где она впервые появилась, собирался бы столько же, а просмотр
+   * вставал. Ответ не ждём: нарисованное ляжет в общий запас.
+   */
+  const warm = useCallback(
+    (at: number, span: number, signal?: AbortSignal) => {
+      const finish = useCompose.getState().duration()
+      if (at >= finish - 0.05) return
+      const asked = qualityRef.current
+      void api
+        .composeWarm(
+          {
+            project: snapshot(at, span),
+            at,
+            span: Math.min(span, finish - at),
+            total: finish,
+            height: previewHeight(asked === 'auto' ? height.current : asked),
+          },
+          signal ?? aborter.current.signal,
+        )
+        .catch(() => undefined)
+    },
+    [snapshot],
   )
 
   /** Ставит звук куска на звуковые часы: секунда ``offset`` — в момент ``when``. */
@@ -447,6 +505,46 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   }, [loopRange])
 
   /**
+   * Длина следующего куска. Пока идёт разгон — столько, сколько успеет
+   * собраться за показ прежнего (по скорости последней сборки), но до
+   * отметки сетки; хвост короче секунды присоединяем. Дальше — обычные куски
+   * по сетке: они берутся из запаса, с какого бы места ни начать.
+   */
+  const pieceLength = useCallback((at: number): number => {
+    const { from, edge, last } = ramp.current
+    if (at < from - 0.01 || at >= edge - 0.01) return CHUNK_SECONDS
+    const left = edge - at
+    // Не меньше чем в полтора раза длиннее прежнего: скорость первого куска
+    // занижена — в ней и время на запуск сборки, и разгон до сетки иначе
+    // растягивался бы на десяток коротких кусков.
+    const grow = Math.max(FIRST_SECONDS, last * 1.5, last * speed.current * RAMP_SHARE)
+    return grow >= left - 1 ? left : grow
+  }, [])
+
+  /**
+   * Первый кусок просмотра с секунды ``at``: собранный кусок сетки, если он
+   * есть, иначе короткий кусок прямо с иглы. Одна функция и для «Смотреть»,
+   * и для сборки заранее — иначе заранее собиралось бы не то, что попросят.
+   */
+  const firstPiece = useCallback((at: number) => {
+    const cell = Math.floor(at / CHUNK_SECONDS) * CHUNK_SECONDS
+    const ready = usePreviewReady
+      .getState()
+      .ranges.some((range) => Math.abs(range.at - cell) < 0.01 && Math.abs(range.span - CHUNK_SECONDS) < 0.01)
+    let edge = cell + CHUNK_SECONDS
+    if (edge - at < 1) edge += CHUNK_SECONDS
+    const span = edge - at <= FIRST_SECONDS + 1 ? edge - at : FIRST_SECONDS
+    return { ready, cell, edge, span }
+  }, [])
+
+  /** Чем отличается кусок, собранный заранее, от того, что нужен сейчас. */
+  const pieceKey = useCallback((at: number, span: number) => {
+    const asked = qualityRef.current
+    const { version, edit } = usePreviewReady.getState()
+    return [at.toFixed(3), span.toFixed(3), previewHeight(asked === 'auto' ? height.current : asked), version, edit].join('|')
+  }, [])
+
+  /**
    * Ставит следующий кусок встык за играющим: звук — сразу на звуковые часы,
    * видео — во второе видео на первый кадр. Включит его `swap`.
    */
@@ -479,8 +577,14 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         const at = nextStart()
         if (at === null) break
         const version = usePreviewReady.getState().version
-        const next = await fetchChunk(at, mine)
+        const length = pieceLength(at)
+        // Пока собирается этот кусок — рисуем надписи следующего.
+        warm(at + length, CHUNK_SECONDS)
+        const next = await fetchChunk(at, mine, at, length)
         if (!next || mine !== run.current || !alive.current) break
+        if (next.at >= ramp.current.from - 0.01 && next.at < ramp.current.edge - 0.01) {
+          ramp.current = { ...ramp.current, last: next.span }
+        }
         // Пока кусок собирался, монтаж поправили — он показывает уже не то.
         if (
           version !== usePreviewReady.getState().version ||
@@ -495,7 +599,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     } finally {
       filling.current = false
     }
-  }, [fetchChunk, nextStart, schedule, preload])
+  }, [fetchChunk, nextStart, schedule, preload, pieceLength, warm])
 
   const fillRef = useRef(fill)
   fillRef.current = fill
@@ -585,25 +689,31 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     let at = state.playhead
     // Игла осталась в самом конце — начинаем сначала, как любой плеер.
     if (at >= finish - 0.05) at = 0
-    // Первый кусок — прямо с иглы. Прежде он начинался с ровной отметки
-    // до иглы (чтобы годиться для запаса), и до начала просмотра собиралось
-    // то, что человек смотреть не собирался, — иногда десяток секунд пустоты.
-    // Короткий первый кусок тоже пробовали: следующий не успевал собраться
-    // за время его показа, и просмотр тут же вставал снова.
-    //
-    // Но кончается он на ближайшей ровной отметке сетки кусков (через 6–18
-    // секунд — совсем короткий кусок не успевал бы смениться следующим):
-    // дальше куски идут по сетке и берутся из запаса, с какого бы места ни
-    // начать. Прежде сетка шла от иглы, и старт на секунду позже собирал всё
-    // заново — на линейке полоски собранного ложились одна поверх другой.
-    // Кусок сетки под иглой уже собран — его и берём, с нужного места.
-    const cell = Math.floor(at / CHUNK_SECONDS) * CHUNK_SECONDS
-    const ready = usePreviewReady
-      .getState()
-      .ranges.some((range) => Math.abs(range.at - cell) < 0.01 && Math.abs(range.span - CHUNK_SECONDS) < 0.01)
-    let edge = cell + CHUNK_SECONDS
-    if (edge - at < CHUNK_SECONDS / 2) edge += CHUNK_SECONDS
-    const first = ready ? await fetchChunk(cell, mine, at) : await fetchChunk(at, mine, at, edge - at)
+    // Первый кусок — прямо с иглы и короткий (`FIRST_SECONDS`): прежде он
+    // шёл до ближайшей отметки сетки (6–18 с), и столько же приходилось ждать
+    // перед стартом. Дальше куски растут сами (`pieceLength`) до отметки
+    // сетки, а за ней идут по сетке и берутся из запаса. Кусок сетки под
+    // иглой уже собран — его и берём, с нужного места. Собран заранее, пока
+    // человек думал, — берём готовый.
+    const plan = firstPiece(at)
+    ramp.current = { from: at, edge: plan.edge, last: plan.span }
+    // Пока собирается первый кусок — надписи того, что пойдёт за ним.
+    warm(at + plan.span, CHUNK_SECONDS)
+    let first: Chunk | null
+    const early = prebuilt.current
+    if (plan.ready) {
+      first = await fetchChunk(plan.cell, mine, at)
+    } else if (early && early.key === pieceKey(at, plan.span)) {
+      first = await early.promise
+      // Сборка заранее могла оборваться — тогда собираем как обычно.
+      if (!first && mine === run.current) first = await fetchChunk(at, mine, at, plan.span)
+    } else {
+      // Заранее собиралось не то — отзываем, иначе сервер занят им, а не
+      // нужным куском.
+      early?.control.abort()
+      prebuilt.current = null
+      first = await fetchChunk(at, mine, at, plan.span)
+    }
     if (!first || !alive.current || mine !== run.current) {
       if (mine === run.current) setPreparing(false)
       return
@@ -654,7 +764,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     useCompose.getState().setPlayback(true)
     setPlaying(true)
     void fill()
-  }, [fetchChunk, graph, load, element, sound, reveal, fill])
+  }, [fetchChunk, graph, load, element, sound, reveal, fill, firstPiece, pieceKey, warm])
 
   /** Пока играет — двигаем иглу, держим видео вровень со звуком, снимаем уровень. */
   useEffect(() => {
@@ -744,8 +854,65 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
    */
   const playingRef = useRef(false)
   playingRef.current = playing
+  const preparingRef = useRef(false)
+  preparingRef.current = preparing
   const startRef = useRef(start)
   startRef.current = start
+
+  /**
+   * Кусок под иглой — заранее, пока человек думает: монтаж простоял без
+   * правок `PREBUILD_DELAY`, просмотр не идёт — тихо просим тот самый кусок,
+   * который попросит «Смотреть». Нажали — он уже готов или почти готов, и
+   * просмотр начинается сразу. Сдвинули иглу или поправили монтаж — прежний
+   * запрос отзывается (сервер бросает брошенную сборку). Выключается в
+   * настройках (`composePrebuild`): на слабой машине процессор после каждой
+   * правки занят пару секунд.
+   */
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const plan = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        if (playingRef.current || preparingRef.current || !alive.current) return
+        if (loadPrefs().composePrebuild === false) return
+        const state = useCompose.getState()
+        const finish = state.duration()
+        if (finish <= 0) return
+        const at = state.playhead >= finish - 0.05 ? 0 : state.playhead
+        const piece = firstPiece(at)
+        if (piece.ready) return
+        const key = pieceKey(at, piece.span)
+        if (prebuilt.current?.key === key) return
+        prebuilt.current?.control.abort()
+        const control = new AbortController()
+        // Номер -1: ошибка сборки заранее никому не показывается.
+        prebuilt.current = { key, control, promise: fetchChunk(at, -1, at, piece.span, control.signal) }
+        // И надписи того, что пойдёт следом: иначе просмотр начинался сразу,
+        // но через пару секунд вставал на холодной надписи следующего куска.
+        warm(at + piece.span, CHUNK_SECONDS, control.signal)
+      }, PREBUILD_DELAY)
+    }
+    const offCompose = useCompose.subscribe((state, prev) => {
+      if (
+        state.playhead !== prev.playhead ||
+        state.tracks !== prev.tracks ||
+        state.width !== prev.width ||
+        state.height !== prev.height ||
+        state.fps !== prev.fps ||
+        state.masterVolume !== prev.masterVolume
+      ) {
+        plan()
+      }
+    })
+    plan()
+    return () => {
+      if (timer) clearTimeout(timer)
+      offCompose()
+      prebuilt.current?.control.abort()
+      prebuilt.current = null
+    }
+  }, [fetchChunk, firstPiece, pieceKey, warm])
 
   useEffect(
     () =>

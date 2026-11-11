@@ -182,6 +182,26 @@ def _draft_contents(project, at: float, span: float) -> str:
     return json.dumps([head, tracks], sort_keys=True, default=str)
 
 
+@router.post("/warm")
+async def warm(request: ComposeDraftRequest) -> dict:
+    """Заранее рисует надписи, заливки и маски отрезка — без сборки куска.
+
+    Сама сборка куска стоит доли секунды, а надпись с подсветкой «слово за
+    словом» при первом обращении рисуется целиком, со всеми состояниями, —
+    около двух-трёх секунд. Пока собирается один кусок просмотра (сборки идут
+    по одной), окно просит прогреть следующий: картинки рисуются вне очереди
+    сборок, и следующий кусок собирается без этой задержки. Картинки лежат в
+    общем запасе, поэтому нарисованное здесь потом просто берётся.
+    """
+    try:
+        project = await compose.prepare(request.project, skip_missing=True, lost=[])
+    except FileNotFoundError:
+        return {"ok": False}
+    width = round(request.height * project.width / project.height)
+    await compose.prepare_fills(project, width, request.height, at=request.at, span=request.span)
+    return {"ok": True}
+
+
 @router.post("/draft")
 async def draft(request: ComposeDraftRequest, http: Request) -> dict:
     """Собирает кусок монтажа для просмотра и отдаёт ссылку на него.
