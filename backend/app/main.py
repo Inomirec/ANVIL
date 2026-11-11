@@ -80,13 +80,43 @@ def foreign_request(method: str, path: str, headers) -> str | None:
     return None
 
 
+#: Почему сервер не поднялся — запускалка (`run.py`) покажет это в окошке:
+#: сервер работает в своём потоке, и его падение иначе видно только в журнале.
+startup_error: str | None = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    global startup_error
+    try:
+        _startup()
+        await _started()
+    except Exception as exc:
+        startup_error = f"{type(exc).__name__}: {exc}"
+        logger.exception("сервер не смог запуститься")
+        raise
+    try:
+        yield
+    finally:
+        await manager.stop()
+
+
+def _startup() -> None:
+    """Подготовка, которая может упасть до начала работы."""
     ensure_dirs()
     current = config.load()
-    # Рабочая папка должна существовать, иначе медиатека покажет пустоту без объяснений.
-    Path(current.resolved_workspace()).mkdir(parents=True, exist_ok=True)
+    # Рабочая папка должна существовать, иначе медиатека покажет пустоту без
+    # объяснений. Но если она на диске, которого сейчас нет (вынутая флешка,
+    # внешний диск), создать её нельзя — и это не повод не запускаться:
+    # медиатека сама скажет, что папка недоступна.
+    try:
+        Path(current.resolved_workspace()).mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("рабочая папка недоступна: %s", exc)
 
+
+async def _started() -> None:
+    """Очередь, проверка инструментов и видеокарты."""
     detected = binaries.detect_all()
     for name, info in detected.items():
         state = f"OK ({info.version})" if info.available else f"НЕ НАЙДЕН — {info.error}"
@@ -119,10 +149,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if not (deno and deno.available):
             logger.info("Deno не найден — запускаю автоматическую установку")
             pipeline.submit_deno_install()
-    try:
-        yield
-    finally:
-        await manager.stop()
 
 
 def create_app() -> FastAPI:
@@ -225,15 +251,20 @@ def _mount_frontend(app: FastAPI) -> None:
 
     root = static.resolve()
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def spa(full_path: str) -> FileResponse:
+    @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
+    async def spa(full_path: str) -> FileResponse | JSONResponse:
         """Любой неизвестный путь отдаём в React — маршрутизация на стороне клиента.
 
         Отдаём строго из папки с интерфейсом. Раньше проверялось только то,
         что файл существует, и адрес вида ``/../../файл`` уводил за её
         пределы: так читался любой файл на диске мимо проверки рабочих папок,
         которая стоит на всех остальных путях.
+
+        Неизвестный адрес под ``/api`` — ошибка, а не страница: окно ждёт
+        JSON и на HTML показывало бы «Unexpected token <».
         """
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Нет такого адреса"})
         try:
             candidate = (static / full_path).resolve()
         except OSError:

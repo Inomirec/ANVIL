@@ -177,10 +177,15 @@ def bring_to_front(window) -> bool:
     return True
 
 
-def wait_until_up(host: str, port: int, timeout: float = 20.0) -> bool:
-    """Ждёт, пока сервер начнёт принимать соединения."""
+def wait_until_up(host: str, port: int, timeout: float = 20.0, thread=None) -> bool:
+    """Ждёт, пока сервер начнёт принимать соединения.
+
+    Упавший при старте сервер (его поток завершился) ждать незачем.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if thread is not None and not thread.is_alive():
+            return False
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(0.4)
             if probe.connect_ex((host, port)) == 0:
@@ -705,8 +710,21 @@ def main() -> int:
     url = f"http://{args.host}:{port}"
 
     server = run_server(args.host, port, log_level=args.log_level)
-    if not wait_until_up(args.host, port):
-        print("Сервер не запустился. Смотрите сообщения выше.", file=sys.stderr)
+    if not wait_until_up(args.host, port, thread=getattr(server, "sgh_thread", None)):
+        # Оконная программа консоли не имеет: без окошка человек дважды
+        # нажал на значок — и ничего.
+        from app import main as app_main
+
+        reason = app_main.startup_error or "сервер не ответил за 20 секунд"
+        report_fatal(
+            "ANVIL не смог запуститься."
+            + chr(10) * 2
+            + reason
+            + chr(10) * 2
+            + "Подробности — в файле:"
+            + chr(10)
+            + str(log_file())
+        )
         return 1
 
 

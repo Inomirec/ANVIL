@@ -113,17 +113,25 @@ async def browse(path: str | None = None) -> dict[str, Any]:
         }
 
     current = Path(path).expanduser()
-    if not current.exists() or not current.is_dir():
-        raise HTTPException(404, "Папка не найдена")
 
-    entries: list[dict[str, str]] = []
-    try:
+    def read() -> list[dict[str, str]] | None:
+        # Уснувший или сетевой диск отвечает секундами — в отдельном потоке,
+        # чтобы на это время не вставала вся программа.
+        if not current.exists() or not current.is_dir():
+            return None
+        found: list[dict[str, str]] = []
         with os.scandir(current) as it:
             for entry in it:
                 if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
-                    entries.append({"name": entry.name, "path": entry.path})
+                    found.append({"name": entry.name, "path": entry.path})
+        return found
+
+    try:
+        entries = await asyncio.to_thread(read)
     except PermissionError as exc:
         raise HTTPException(403, "Нет доступа к этой папке") from exc
+    if entries is None:
+        raise HTTPException(404, "Папка не найдена")
 
     entries.sort(key=lambda item: item["name"].lower())
     parent = str(current.parent) if current.parent != current else None

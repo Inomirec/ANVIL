@@ -3,8 +3,6 @@ import {
   ClipboardPaste,
   Download,
   Film,
-  FileX2,
-  FolderInput,
   FolderOpen,
   Images,
   ListVideo,
@@ -20,22 +18,12 @@ import {
 import { api } from '../lib/api'
 import { plural, timecode } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
-import type { GalleryItem, Preset } from '../lib/types'
+import type { GalleryItem } from '../lib/types'
 import { useStore } from '../store'
 import { Choice } from './ComposeRender'
 import { FolderPicker } from './FolderPicker'
 import { LinkPreview } from './LinkPreview'
 import { Button, MarkIcons, Modal, QuietHints, Section, Segmented, SideColumn, Toggle } from './ui'
-
-/**
- * Обработка пресетом сразу после скачивания — выключена. Качество и кодек
- * теперь выбираются при самой загрузке, и сжимать уже сжатое незачем.
- * Раздел целиком на месте и собирается вместе с программой: чтобы вернуть
- * его, достаточно поставить здесь true. Список пресетов сам подстраивается
- * под «Что скачать», после обработки можно убрать оригинал и выбрать, куда
- * положить результат (`_chain_processing` на сервере).
- */
-const PRESETS_AFTER_DOWNLOAD = false
 
 type Container = 'mp4' | 'mkv' | 'webm' | 'auto'
 type Sound = 'any' | 'aac' | 'opus'
@@ -143,7 +131,6 @@ function parseTime(raw: string): number | null {
 
 export function DownloadPanel() {
   const settings = useStore((state) => state.settings)
-  const presets = useStore((state) => state.presets)
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
   const status = useStore((state) => state.status)
@@ -158,8 +145,6 @@ export function DownloadPanel() {
     () => loadPrefs().downloadContainer ?? (settings?.download.force_mp4 === false ? 'auto' : 'mp4'),
   )
   const [codec, setCodec] = useState<Codec>(() => loadPrefs().downloadCodec ?? 'any')
-  const [keepOriginal, setKeepOriginal] = useState(() => loadPrefs().downloadKeepOriginal ?? true)
-  const [processSubfolder, setProcessSubfolder] = useState(() => loadPrefs().downloadSubfolder ?? true)
   // H.264 в WebM не кладётся — тогда собираем в MP4.
   const shownContainer: Container = container === 'webm' && codec === 'h264' ? 'mp4' : container
   const [audioFormat, setAudioFormat] = useState<'opus' | 'mp3' | 'm4a' | 'best'>(
@@ -174,7 +159,6 @@ export function DownloadPanel() {
   const [subtitlesEmbed, setSubtitlesEmbed] = useState(() => loadPrefs().downloadSubtitlesEmbed ?? false)
   // Увеличенная картинка поста — чтобы разглядеть, прежде чем выбрать.
   const [zoomed, setZoomed] = useState<string | null>(null)
-  const [autoPreset, setAutoPreset] = useState('')
   const [busy, setBusy] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewRow, setPreviewRow] = useState<number | null>(null)
@@ -187,39 +171,6 @@ export function DownloadPanel() {
   const filled = rows.filter((row) => row.url.trim())
   const ytdlpReady = status?.tools['yt-dlp']?.available ?? false
   const galleryReady = status?.tools['gallery-dl']?.available ?? false
-
-  // Показываем только те пресеты, которые подходят к выбранному типу
-  // загрузки: выбрав «Кадры», человек раньше видел в списке сжатие видео
-  // и звука, выбирал его — и не понимал, почему ничего не происходит.
-  //
-  // «Без сжатия» в списке не нужен вовсе: это то же самое, что «Просто
-  // скачать». К видео добавляем звук — бывает, что из ролика нужен один звук.
-  const videoPresets = (presets.video ?? []).filter((preset) => !preset.options.stream_copy)
-  const groups: { title: string; items: Preset[] }[] =
-    mode === 'images'
-      ? [{ title: 'Картинки', items: presets.image ?? [] }]
-      : mode === 'audio'
-        ? [{ title: 'Звук', items: presets.audio ?? [] }]
-        : mode === 'video'
-          ? [
-              { title: 'Видео', items: videoPresets },
-              { title: 'Звук', items: presets.audio ?? [] },
-            ]
-          // В «Авто» тип заранее неизвестен — всё, но разложенное по видам.
-          : [
-              { title: 'Видео', items: videoPresets },
-              { title: 'Звук', items: presets.audio ?? [] },
-              { title: 'Картинки', items: presets.image ?? [] },
-            ]
-  const autoPresets = groups.flatMap((group) => group.items)
-
-  // Сменили тип — выбранный пресет мог стать неподходящим, снимаем его.
-  useEffect(() => {
-    if (autoPreset && !autoPresets.some((preset) => preset.id === autoPreset)) {
-      setAutoPreset('')
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
 
   function patchRow(id: number, patch: Partial<Row>) {
     setRows((current) => current.map((row) => (row.id === id ? { ...row, ...patch } : row)))
@@ -342,8 +293,7 @@ export function DownloadPanel() {
     }
   }
 
-  // Общие для любой загрузки: кодек, формат файла и что делать с оригиналом
-  // после пресета.
+  // Общие для любой загрузки: кодек, формат файла, язык и субтитры.
   const downloadOptions = {
     container: shownContainer,
     video_codec: codec,
@@ -353,8 +303,6 @@ export function DownloadPanel() {
     subtitles: mode === 'audio' ? '' : subtitles,
     subtitles_file: subtitlesFile,
     subtitles_embed: subtitlesEmbed,
-    keep_original: keepOriginal,
-    process_subfolder: processSubfolder,
   }
 
   async function start() {
@@ -389,7 +337,6 @@ export function DownloadPanel() {
         mode,
         max_height: maxHeight,
         audio_format: audioFormat,
-        auto_process_preset: autoPreset || null,
         ...downloadOptions,
       })
       if (result.errors.length) toast(result.errors[0].error, 'error')
@@ -437,7 +384,6 @@ export function DownloadPanel() {
         items: [{ url: gallery.url }],
         mode: 'images',
         selection: picked,
-        auto_process_preset: autoPreset || null,
         ...downloadOptions,
       })
       toast('Выбранные картинки добавлены в очередь', 'ok')
@@ -756,58 +702,6 @@ export function DownloadPanel() {
             </Section>
           ) : null}
 
-          {PRESETS_AFTER_DOWNLOAD && (
-          <Section
-            title="После скачивания"
-            id="download.process"
-            summary={autoPresets.find((preset) => preset.id === autoPreset)?.label ?? 'просто скачать'}
-          >
-            <Choice
-              label="Пресет"
-              hint="Скачанный файл сразу уйдёт в обработку с этим пресетом"
-              value={autoPreset}
-              onChange={setAutoPreset}
-              options={[
-                { value: '', label: 'Просто скачать' },
-                // Виды разделены строками, которые нельзя выбрать. Одного вида —
-                // разделитель не нужен. Чем жмёт пресет — в подсказке пункта.
-                ...groups.flatMap((group) => [
-                  ...(groups.length > 1
-                    ? [{ value: `--${group.title}`, label: `──── ${group.title} ────`, disabled: true }]
-                    : []),
-                  ...group.items.map((preset) => ({
-                    value: preset.id,
-                    label: preset.label,
-                    title: preset.tech ? `${preset.tech}. ${preset.hint}` : preset.hint,
-                  })),
-                ]),
-              ]}
-            />
-            {autoPreset && (
-              <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
-                <Toggle
-                  checked={keepOriginal}
-                  onChange={(value) => {
-                    setKeepOriginal(value)
-                    savePrefs({ downloadKeepOriginal: value })
-                  }}
-                  label="Оставить скачанный оригинал"
-                  hint="Если выключить, после обработки скачанный файл уйдёт в корзину Windows и останется только обработанный. Если обработка не удалась или результат вышел тяжелее, оригинал останется."
-                />
-                <Toggle
-                  checked={processSubfolder}
-                  onChange={(value) => {
-                    setProcessSubfolder(value)
-                    savePrefs({ downloadSubfolder: value })
-                  }}
-                  label="Положить результат в подпапку"
-                  hint="Обработанный файл ляжет в подпапку рядом со скачанным. Имя подпапки задаётся в настройках. Если выключить — рядом со скачанным."
-                />
-              </div>
-            )}
-          </Section>
-          )}
-
           <Section title="Куда скачивать">
             {/* Папку меняют часто — значит она должна быть на виду,
                 а не строчкой мелким шрифтом под кнопкой. */}
@@ -831,8 +725,6 @@ export function DownloadPanel() {
                 marks={[
                   ...((settings?.download.embed_metadata ?? true) ? [{ icon: Tags, label: 'Метаданные и обложка' }] : []),
                   ...(settings?.download.download_playlists ? [{ icon: ListVideo, label: 'Плейлисты целиком' }] : []),
-                  ...(autoPreset && !keepOriginal ? [{ icon: FileX2, label: 'Оригинал уйдёт в корзину', danger: true }] : []),
-                  ...(autoPreset && processSubfolder ? [{ icon: FolderInput, label: 'Результат — в подпапку' }] : []),
                 ]}
               />
             }
@@ -910,7 +802,7 @@ export function DownloadPanel() {
           if (previewRow !== null) patchRow(previewRow, { start, end })
         }}
         // Отрезок качается с теми же настройками, что выбраны справа.
-        options={{ max_height: maxHeight, auto_process_preset: autoPreset || null, ...downloadOptions }}
+        options={{ max_height: maxHeight, ...downloadOptions }}
       />
     </div>
   )

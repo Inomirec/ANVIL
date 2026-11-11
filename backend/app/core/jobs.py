@@ -492,6 +492,9 @@ async def run_ffmpeg(
         stderr=asyncio.subprocess.PIPE,
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
+        # Ручная команда без `-nostats` пишет строку статистики без перевода
+        # строки, и она растёт; при обычном пределе в 64 КБ чтение падало.
+        limit=1024 * 1024,
     )
     ctx.track(process)
 
@@ -534,6 +537,13 @@ async def run_ffmpeg(
         code = await process.wait()
     finally:
         ctx.untrack(process)
+        # Чтение вывода упало — задача станет «Ошибкой», а ffmpeg не должен
+        # остаться дописывать файл в фоне.
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            with contextlib.suppress(Exception):
+                await process.wait()
 
     if code != 0:
         raise RuntimeError(failure_text(stderr_lines, code))

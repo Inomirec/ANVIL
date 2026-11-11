@@ -223,7 +223,9 @@ def submit_export(request: ExportRequest) -> Job:
                 # В корзину, а не насовсем: галочка запоминается между файлами,
                 # и человек легко забудет, что она включена.
                 try:
-                    trash.to_trash(source)
+                    # Корзина Windows — вызов системы, занимающий мгновения;
+                    # на пачке из сотни файлов сервер всё это время молчал бы.
+                    await asyncio.to_thread(trash.to_trash, source)
                     ctx.log(f"Исходник убран в корзину: {source.name}")
                     # Пометка для очереди: сравнивать «до и после» больше не с чем,
                     # и кнопку сравнения у такой задачи показывать нечестно.
@@ -355,6 +357,8 @@ def submit_frame_grab(request: FrameGrabRequest) -> Job:
             "-i", str(source),
             "-frames:v", "1",
             "-c:v", "png",
+            # «%d» в имени ролика иначе стал бы номером кадра.
+            "-update", "1",
             str(output),
         ]
         ctx.log("$ " + encode.to_display_string(args))
@@ -365,26 +369,30 @@ def submit_frame_grab(request: FrameGrabRequest) -> Job:
             creationflags=binaries.CREATE_NO_WINDOW,
             env=binaries.subprocess_env(),
         )
-        ctx.track(process)
+        # Имя занято заранее — освобождаем его и при неудаче, иначе следующий
+        # кадр без причины получил бы «(2)».
         try:
-            _, err = await process.communicate()
-        finally:
-            ctx.untrack(process)
+            ctx.track(process)
+            try:
+                _, err = await process.communicate()
+            finally:
+                ctx.untrack(process)
 
-        if process.returncode != 0 or not output.exists():
-            raise RuntimeError(
-                failure_text(err.decode("utf-8", "replace").splitlines())
-                or "не удалось получить кадр"
+            if process.returncode != 0 or not output.exists():
+                raise RuntimeError(
+                    failure_text(err.decode("utf-8", "replace").splitlines())
+                    or "не удалось получить кадр"
+                )
+
+            info = await probe(output)
+            stream = info.video if info else None
+            ctx.meta(
+                sizeAfter=output.stat().st_size,
+                width=stream.width if stream else 0,
+                height=stream.height if stream else 0,
             )
-
-        info = await probe(output)
-        stream = info.video if info else None
-        ctx.meta(
-            sizeAfter=output.stat().st_size,
-            width=stream.width if stream else 0,
-            height=stream.height if stream else 0,
-        )
-        fsutil.release_path(output)
+        finally:
+            fsutil.release_path(output)
         ctx.progress(1.0, "Готово")
         bus.publish("library.changed", {"path": str(directory)})
 
@@ -712,12 +720,6 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
         ctx.progress(1.0, f"Готово · {len(files)} файл(ов) · {fsutil.human_size(total)}")
         bus.publish("library.changed", {"path": str(target)})
 
-        if request.auto_process_preset:
-            _chain_processing(
-                files, request.auto_process_preset,
-                keep_original=request.keep_original, subfolder=request.process_subfolder,
-            )
-
     title = url
     if section:
         from ..core.encode import _fmt_time  # локально, чтобы не тянуть цикл импортов
@@ -736,42 +738,6 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
             "section": [item.start, item.end] if section else None,
         },
     )
-
-
-def _chain_processing(
-    files: list[Path], preset_id: str, *, keep_original: bool = True, subfolder: bool = True
-) -> None:
-    """Автоматически ставит скачанные файлы в очередь сжатия.
-
-    Оригинал после сжатия уходит в корзину, если человек его не оставляет, —
-    так же, как галочка «Удалить оригинал» в медиатеке: только когда
-    результат готов и не тяжелее исходника. Без подпапки результат ложится
-    рядом со скачанным.
-    """
-    preset = presets.get(preset_id)
-    if not preset:
-        return
-    for file in files:
-        kind = fsutil.media_kind(file)
-        if kind == "other":
-            continue
-        if preset["kind"] != kind:
-            continue
-        payload: dict[str, object] = {
-            "source": str(file),
-            "kind": kind,
-            "preset_label": preset["label"],
-            "replace_original": not keep_original,
-        }
-        if not subfolder:
-            payload["output_dir"] = str(file.parent)
-        options = preset.get("options", {})
-        for section in ("video", "audio", "image"):
-            if section in options:
-                payload[section] = options[section]
-        if options.get("stream_copy"):
-            payload["stream_copy"] = True
-        submit_export(ExportRequest.model_validate(payload))
 
 
 # --- установка инструментов ------------------------------------------------

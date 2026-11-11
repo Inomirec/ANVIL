@@ -1165,16 +1165,16 @@ export function ComposeTab() {
                   <img src={frameUrl} alt="" className="h-full w-full object-fill" />
                 )}
                 {/* Сравнение: левая половина — тот же кадр без эффектов. */}
-                {!player.playing && compare && frameUrl && (
+                {/* Без эффектов второго кадра нет — и черты с подписями тоже:
+                    одинаковые половины выглядели бы так, будто эффекты есть. */}
+                {!player.playing && compare && frameUrl && rawUrl && (
                   <>
-                    {rawUrl && (
-                      <img
-                        src={rawUrl}
-                        alt=""
-                        className="absolute inset-0 h-full w-full object-fill"
-                        style={{ clipPath: 'inset(0 50% 0 0)' }}
-                      />
-                    )}
+                    <img
+                      src={rawUrl}
+                      alt=""
+                      className="absolute inset-0 h-full w-full object-fill"
+                      style={{ clipPath: 'inset(0 50% 0 0)' }}
+                    />
                     <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/70" />
                     <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/85">
                       Без эффектов

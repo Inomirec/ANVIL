@@ -35,6 +35,8 @@ interface State {
   folderPath: string
   parentFolder: string | null
   libraryLoading: boolean
+  /** Открытой папки нет на диске (диск отключён, папку удалили). */
+  libraryMissing: boolean
   /** Показывать всё вложенное одним списком, не заходя в папки. */
   flat: boolean
   filter: FilterKind
@@ -89,6 +91,8 @@ const toastTimers = new Map<number, ReturnType<typeof setTimeout>>()
 const TOAST_LIMIT = 3
 /** Библиотеку перезагружаем не чаще раза в 400 мс: событий от задач много. */
 let libraryTimer: ReturnType<typeof setTimeout> | null = null
+/** Номер последнего запроса списка медиатеки (см. `refreshLibrary`). */
+let librarySeq = 0
 
 export const useStore = create<State>((set, get) => ({
   ready: false,
@@ -104,6 +108,7 @@ export const useStore = create<State>((set, get) => ({
   folderPath: '',
   parentFolder: null,
   libraryLoading: false,
+  libraryMissing: false,
   flat: localStorage.getItem('sgh.flatLibrary') === '1',
   filter: 'all',
   search: '',
@@ -160,6 +165,10 @@ export const useStore = create<State>((set, get) => ({
 
   async refreshLibrary() {
     const { filter, search, settings, currentFolder, flat } = get()
+    // Обход большой папки идёт секунды. Перешли за это время в другую папку
+    // или допечатали поиск — прежний ответ придёт позже нового и затрёт его.
+    // Берём только ответ на последний запрос.
+    const mine = ++librarySeq
     set({ libraryLoading: true })
     try {
       // Поиск всегда идёт по всему дереву: иначе непонятно, почему файл
@@ -171,6 +180,7 @@ export const useStore = create<State>((set, get) => ({
         search: search || undefined,
         recursive,
       })
+      if (mine !== librarySeq) return
       set({
         files: data.files,
         folders: data.folders ?? [],
@@ -178,6 +188,7 @@ export const useStore = create<State>((set, get) => ({
         libraryRoot: data.root,
         folderPath: data.relative ?? '',
         parentFolder: data.parent ?? null,
+        libraryMissing: data.exists === false,
       })
 
       // Если открытый файл исчез (удалили, переименовали) — снимаем выбор.
@@ -187,9 +198,9 @@ export const useStore = create<State>((set, get) => ({
         if (!stillExists) set({ activePath: null, activeInfo: null })
       }
     } catch (error) {
-      get().toast((error as Error).message, 'error')
+      if (mine === librarySeq) get().toast((error as Error).message, 'error')
     } finally {
-      set({ libraryLoading: false })
+      if (mine === librarySeq) set({ libraryLoading: false })
     }
   },
 

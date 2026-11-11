@@ -480,8 +480,9 @@ def audio_extension(codec: str) -> str:
     return _AUDIO_EXT.get(codec, ".m4a").lstrip(".")
 
 
-def audio_codec_args(options: AudioOptions) -> list[str]:
-    """Аргументы кодека звука."""
+def audio_codec_args(options: AudioOptions, channels: int | None = None) -> list[str]:
+    """Аргументы кодека звука. ``channels`` — сколько каналов в исходнике,
+    если известно."""
     codec = options.codec
     if codec == "none":
         return ["-an"]
@@ -503,8 +504,9 @@ def audio_codec_args(options: AudioOptions) -> list[str]:
     elif codec == "mp3":
         args = ["-c:a", "libmp3lame", "-b:a", f"{options.bitrate_kbps}k"]
         # Больше двух каналов MP3 не держит: звук 5.1 сводим в стерео, иначе
-        # кодировщик отказывается.
-        if not options.mono:
+        # кодировщик отказывается. Моно так и остаётся моно — прежде из него
+        # получалось стерео с двумя одинаковыми каналами.
+        if not options.mono and (channels is None or channels > 2):
             args += ["-ac", "2"]
     elif codec == "flac":
         args = ["-c:a", "flac"]
@@ -799,7 +801,13 @@ def build_command(
                 args += SDR_TAGS
 
         if has_audio:
-            args += audio_codec_args(request.audio)
+            # Каналов у выбранной дорожки (у «Все» — у самой многоканальной).
+            tracks = info.audio_tracks if info else []
+            chosen = request.audio.track
+            single = not request.audio.tracks and chosen < len(tracks)
+            picked = [tracks[chosen]] if single else tracks
+            counts = [s.channels for s in picked if s.channels]
+            args += audio_codec_args(request.audio, max(counts) if counts else None)
             if audio_filters:
                 args += ["-af", ",".join(audio_filters)]
         else:
@@ -845,7 +853,14 @@ def describe(request: ExportRequest) -> dict[str, Any]:
             parts.append("нормализация")
         return {"summary": " · ".join(parts)}
 
-    parts = [resolve_codec(request.video).replace("_", " ").upper(), f"CRF {request.video.crf}"]
+    # Задан битрейт — он и решает вес, а не CRF (очередь писала «CRF 43»
+    # при любом битрейте).
+    weight = (
+        f"{request.video.bitrate_kbps} кбит/с"
+        if request.video.bitrate_kbps
+        else f"CRF {request.video.crf}"
+    )
+    parts = [resolve_codec(request.video).replace("_", " ").upper(), weight]
     if request.video.max_height:
         parts.append(f"{request.video.max_height}p")
     if request.video.max_fps:

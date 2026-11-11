@@ -80,6 +80,7 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
   const filter = useStore((state) => state.filter)
   const search = useStore((state) => state.search)
   const loading = useStore((state) => state.libraryLoading)
+  const missing = useStore((state) => state.libraryMissing)
   const activePath = useStore((state) => state.activePath)
   const checked = useStore((state) => state.checked)
   const root = useStore((state) => state.libraryRoot)
@@ -368,7 +369,11 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
       >
         {files.length === 0 && folders.length === 0 && !loading && (
           <p className="px-3 py-8 text-center text-[12px] leading-relaxed text-ink-faint">
-            {search ? 'Ничего не нашлось.' : 'В этой папке пока нет медиафайлов. Скачайте что-нибудь на вкладке «Загрузка» или выберите другую папку.'}
+            {missing
+              ? 'Папка недоступна — диск отключён? Подключите его или выберите другую папку.'
+              : search
+                ? 'Ничего не нашлось.'
+                : 'В этой папке пока нет медиафайлов. Скачайте что-нибудь на вкладке «Загрузка» или выберите другую папку.'}
           </p>
         )}
 

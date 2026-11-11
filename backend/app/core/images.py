@@ -333,6 +333,11 @@ def build_args(
     else:
         raise ValueError(f"Неизвестный формат изображения: {fmt}")
 
+    if fmt in {"jpg", "png"}:
+        # image2 читает «%d», «%03d» в имени как номер кадра: «photo%20dog.png»
+        # (так сохраняются файлы из интернета) писался под чужим именем, и
+        # задача падала. `-update 1` велит взять имя как есть.
+        args += ["-update", "1"]
     args.append(str(output))
     return args
 

@@ -64,8 +64,6 @@ export interface Prefs {
   downloadSubtitles?: string
   downloadSubtitlesFile?: boolean
   downloadSubtitlesEmbed?: boolean
-  downloadKeepOriginal?: boolean
-  downloadSubfolder?: boolean
   /** Качество предпросмотра в окне разметки — высота кадра. */
   previewHeight?: number
 }
