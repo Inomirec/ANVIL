@@ -1210,15 +1210,27 @@ function TimelineFrames() {
 
 function PreviewOptions() {
   const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
+  const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
   return (
-    <Toggle
-      checked={prebuild}
-      onChange={(value) => {
-        setPrebuild(value)
-        savePrefs({ composePrebuild: value })
-      }}
-      label="Готовить просмотр заранее"
-      hint="Пока вы правите монтаж, программа тихо собирает кусок под иглой — «Смотреть» начинает сразу. На слабом компьютере процессор после каждой правки занят пару секунд: тогда можно выключить"
-    />
+    <div className="space-y-1">
+      <Toggle
+        checked={prebuild}
+        onChange={(value) => {
+          setPrebuild(value)
+          savePrefs({ composePrebuild: value })
+        }}
+        label="Готовить просмотр заранее"
+        hint="Пока вы правите монтаж, программа тихо собирает кусок под иглой — «Смотреть» начинает сразу. На слабом компьютере процессор после каждой правки занят пару секунд: тогда можно выключить"
+      />
+      <Toggle
+        checked={half}
+        onChange={(value) => {
+          setHalf(value)
+          savePrefs({ composeHalfFps: value })
+        }}
+        label="Просмотр в половинной частоте кадров"
+        hint="Монтаж в 60 кадров в секунду смотрится в 30 (50 — в 25): просмотр собирается быстрее и реже встаёт на слабом компьютере. Готовый файл, кадр под иглой и снимок — в частоте проекта"
+      />
+    </div>
   )
 }

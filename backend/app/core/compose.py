@@ -373,15 +373,23 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
     """
     if clip.kind == "text":
         # Слой уже размером с кадр — подгонять нечего, остаётся написать.
+        # Готовая картинка надписи — сразу в RGB с прозрачностью (gbrap), в
+        # котором слои и сводятся (`overlay=format=gbrp`), и до размножения
+        # кадров: перевод делается один раз на картинку, размноженные кадры —
+        # ссылки на неё. Прежде слой уходил в yuva420p после размножения, и
+        # каждый из 60 кадров в секунду переводился дважды — туда и обратно в
+        # RGB у наложения. Кусок с субтитрами собирается в 1.5–1.9 раза
+        # быстрее, картинка та же (PSNR 59 дБ). Только у надписей: у роликов
+        # и заливок пометки цвета разные, и там такая замена сдвигала цвет.
         if clip.text_image.endswith(".mkv"):
             # Кадр на состояние: размножаем по частоте монтажа и вырезаем
             # кусок, начиная с ``skip`` секунды надписи.
             return (
-                f"fps={rate(fps)},trim=start={skip:.4f},setpts=PTS-STARTPTS,"
-                "format=yuva420p,setsar=1"
+                f"format=gbrap,fps={rate(fps)},trim=start={skip:.4f},setpts=PTS-STARTPTS,"
+                "setsar=1"
             )
         if clip.text_image:
-            return f"format=yuva420p,setsar=1,fps={rate(fps)}"
+            return f"format=gbrap,setsar=1,fps={rate(fps)}"
         if text_layered(clip):
             return f"{text_layers(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
         return f"{text_filter(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
@@ -999,9 +1007,33 @@ _MEASURE_SIZE = 100
 _highlight_cache: dict[str, list[HighlightMark]] = {}
 
 
+#: Сколько кусков строки меряет один запуск ffmpeg (`_advances`).
+_ADVANCE_BATCH = 8
+
+
 async def _advances(where: str, pieces: list[str]) -> list[float] | None:
     """Ширина каждого куска строки в долях размера букв — так, как её кладёт
     `drawtext`, со всеми сближениями букв.
+
+    Куски меряются пачками по `_ADVANCE_BATCH`, пачки — разом. Холст растёт
+    и от длины самого длинного куска, и от их числа: у субтитра в 40 кусков
+    он выходил 8000 × 12000 точек, и замер одного субтитра «слово за словом»
+    занимал секунду — больше, чем вся остальная подготовка куска просмотра.
+    Пачками — 0.15–0.2 с, ширины те же до точки.
+    """
+    if len(pieces) > _ADVANCE_BATCH:
+        parts = await asyncio.gather(*(
+            _advances_batch(where, pieces[start:start + _ADVANCE_BATCH])
+            for start in range(0, len(pieces), _ADVANCE_BATCH)
+        ))
+        if any(part is None for part in parts):
+            return None
+        return [width for part in parts for width in part]  # type: ignore[union-attr]
+    return await _advances_batch(where, pieces)
+
+
+async def _advances_batch(where: str, pieces: list[str]) -> list[float] | None:
+    """Ширины кусков строки одним запуском ffmpeg (см. `_advances`).
 
     Один запуск на все куски: каждый рисуется своей строкой холста с
     подложкой (`box`), подложка начинается там, где начинается строка, и
@@ -1169,15 +1201,22 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
                     wanted.add((number, spot))
         pieces_of.append(found)
     order = sorted(wanted)
-    widths = await _advances(where, [lines[number][:spot] for number, spot in order])
-    band = await _glyph_band(where, text)
     words = sorted({
         lines[number][a:b]
         for item, found in zip(clip.highlights, pieces_of)
         if item.box
         for number, a, b in found
     })
-    edges = await _ink_edges(where, words) if words else []
+
+    async def no_words() -> list[tuple[float, float]]:
+        return []
+
+    # Три замера независимы — разом, а не по очереди.
+    widths, band, edges = await asyncio.gather(
+        _advances(where, [lines[number][:spot] for number, spot in order]),
+        _glyph_band(where, text),
+        _ink_edges(where, words) if words else no_words(),
+    )
     if widths is None or band is None or edges is None:
         return []
     advance = dict(zip(order, widths))

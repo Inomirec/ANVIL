@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { loadPrefs } from '../lib/prefs'
+import { loadPrefs, onPrefs } from '../lib/prefs'
 import { useCompose, type ComposeClip, type ComposeTrack } from '../composeStore'
 import type { MeterLevels } from '../components/MasterMeter'
 
@@ -221,6 +221,19 @@ function silence(slot: Slot | null) {
  * Высота кадра просмотра. Выше качества проекта не собираем — крупнее он не
  * станет; у «Своего» размера — сколько выбрали.
  */
+/**
+ * Частота кадров просмотра. С галочкой «Просмотр в половинной частоте»
+ * (настройки, «Быстродействие») монтаж в 60 к/с собирается для просмотра в
+ * 30 (59.94 — в 29.97, 50 — в 25): каждый слой размножается и сводится вдвое
+ * реже, и кусок собирается в 1.2–1.6 раза быстрее. Готовый файл, кадр под
+ * иглой и снимок кадра — в частоте проекта. Время клипов и ключей не
+ * меняется, сдвиг появления в просмотре — не больше 1/60 с.
+ */
+function previewFps(fps: number): number {
+  if (loadPrefs().composeHalfFps !== true || fps <= 30.5) return fps
+  return Math.round((fps / 2) * 1000) / 1000
+}
+
 function previewHeight(asked: number): number {
   const { custom, quality, width, height } = useCompose.getState()
   if (custom) return asked
@@ -323,7 +336,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     return {
       width: state.width,
       height: state.height,
-      fps: state.fps,
+      fps: previewFps(state.fps),
       // Громкость монтажа идёт и в просмотр: иначе на слух он отличался бы
       // от готового файла. Выравнивание громкости всего монтажа — нет: оно
       // подстраивается заново в начале каждого куска, и на стыках громкость
@@ -541,7 +554,14 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   const pieceKey = useCallback((at: number, span: number) => {
     const asked = qualityRef.current
     const { version, edit } = usePreviewReady.getState()
-    return [at.toFixed(3), span.toFixed(3), previewHeight(asked === 'auto' ? height.current : asked), version, edit].join('|')
+    return [
+      at.toFixed(3),
+      span.toFixed(3),
+      previewHeight(asked === 'auto' ? height.current : asked),
+      previewFps(useCompose.getState().fps),
+      version,
+      edit,
+    ].join('|')
   }, [])
 
   /**
@@ -858,6 +878,18 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   preparingRef.current = preparing
   const startRef = useRef(start)
   startRef.current = start
+
+  // Сменили частоту просмотра — собранные куски в прежней частоте больше не
+  // «готовы»: полоска на линейке и выбор первого куска смотрят на них.
+  useEffect(() => {
+    let half = loadPrefs().composeHalfFps === true
+    return onPrefs(() => {
+      const now = loadPrefs().composeHalfFps === true
+      if (now === half) return
+      half = now
+      usePreviewReady.getState().clear()
+    })
+  }, [])
 
   /**
    * Кусок под иглой — заранее, пока человек думает: монтаж простоял без
