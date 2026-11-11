@@ -209,6 +209,8 @@ export const api = {
 
   export: (payload: unknown) => post<Job>('/api/export', payload),
   exportFrame: (payload: unknown) => post<Job>('/api/export/frame', payload),
+  /** GIF или WebP из отрезка видео. */
+  exportAnimation: (payload: unknown) => post<Job>('/api/export/animation', payload),
   exportRaw: (command: string, source?: string) =>
     post<Job>('/api/export/raw', { command, source }),
   exportBatch: (items: unknown[]) =>

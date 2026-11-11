@@ -70,6 +70,10 @@ export interface Prefs {
   composePrebuild?: boolean
   /** Монтаж: просмотр в половинной частоте кадров (60 → 30), готовый файл как в проекте. */
   composeHalfFps?: boolean
+  /** GIF / WebP из отрезка: формат, ширина (0 — как у ролика), кадров в секунду. */
+  animFormat?: 'webp' | 'gif'
+  animWidth?: number
+  animFps?: number
 }
 
 /** Событие окна: настройки поменялись — кто их показывает, перечитывает. */

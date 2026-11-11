@@ -287,6 +287,18 @@ def server_checks(media: dict[str, Path]) -> None:
         check("«Сохранить кадр» → PNG 640×360", bool(out) and (video or {}).get("width") == 640,
               job.get("error") or str(job.get("status")))
 
+        from app.core.probe import moves
+
+        for fmt in ("webp", "gif"):
+            status, data = server.call("POST", "/api/export/animation", {
+                "source": str(media["video"]), "start": 1.0, "end": 3.0, "format": fmt, "width": 320, "fps": 10})
+            job = server.wait(data) if status == 200 else {"status": f"отказ {status}: {str(data)[:200]}"}
+            out = done_file(job)
+            frame = stream(probe(out), "video") if out else {}
+            check(f"{fmt.upper()} из отрезка: 320 px и движется",
+                  bool(out) and out.suffix == f".{fmt}" and (frame or {}).get("width") == 320 and moves(out),
+                  job.get("error") or str(job.get("status")))
+
         status, data = server.call("POST", "/api/export", {"source": str(media["video"]), "kind": "video",
                                                            "video": {"speed_preset": "2", "crf": 20}})
         if status == 200:

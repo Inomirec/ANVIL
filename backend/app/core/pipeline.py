@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import config
 from ..models import (
+    AnimationRequest,
     AudioOptions,
     ComposeBuildRequest,
     ComposeProject,
@@ -330,6 +331,108 @@ def submit_raw_command(request: RawCommandRequest) -> Job:
         source=request.source,
         meta={"preset": "команда отредактирована вручную"},
     )
+
+# --- движущаяся картинка из отрезка ------------------------------------------
+
+#: Дольше этого GIF и WebP из ролика не делаем: картинка выйдет на десятки
+#: мегабайт, а для длинного куска есть обычное видео.
+ANIMATION_LIMIT = 60.0
+
+
+def animation_args(request: AnimationRequest, source: Path, output: Path, duration: float) -> list[str]:
+    """Команда ffmpeg для GIF или WebP из отрезка.
+
+    GIF держит 256 цветов, поэтому палитру собираем по самому отрезку
+    (`palettegen` + `paletteuse`, кадры описываются разницей с прежним —
+    меньше вес), иначе ffmpeg берёт общую палитру, и лица идут пятнами.
+    WebP цвета не режет и обычно в разы легче GIF того же отрезка.
+    Качество WebP — `-qscale:v`: `-quality` встроенный ffmpeg не читает.
+    """
+    start = request.start or 0.0
+    span = max(0.05, duration - start if request.end is None else request.end - start)
+    scale = f",scale={request.width}:-2:flags=lanczos" if request.width else ""
+    rate = compose.rate(request.fps)
+    args = [binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-ss", f"{start:.3f}", "-t", f"{span:.3f}", "-i", str(source), "-an"]
+    if request.format == "gif":
+        args += [
+            "-vf",
+            f"fps={rate}{scale},split[a][b];[a]palettegen=stats_mode=diff[p];"
+            "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle",
+            "-loop", "0",
+        ]
+    else:
+        args += [
+            "-vf", f"fps={rate}{scale}",
+            "-c:v", "libwebp", "-qscale:v", "75", "-compression_level", "4", "-loop", "0",
+        ]
+    args.append(str(output))
+    return args
+
+
+def submit_animation(request: AnimationRequest) -> Job:
+    """GIF или WebP из отрезка видео — обычной задачей в очереди картинок."""
+    source = fsutil.safe_path(request.source)
+    if request.start is not None and request.end is not None and request.end <= request.start:
+        raise ValueError("Конец отрезка раньше начала")
+
+    async def runner(ctx: JobContext) -> None:
+        info = await probe(source)
+        duration = info.duration if info and info.duration else 0.0
+        start = request.start or 0.0
+        end = request.end if request.end is not None else duration
+        if end - start > ANIMATION_LIMIT + 0.01:
+            raise ValueError(
+                f"Отрезок длиннее {int(ANIMATION_LIMIT)} секунд — картинка вышла бы на десятки "
+                "мегабайт. Поставьте метки I и O покороче или сохраните отрезок обычным видео."
+            )
+        directory = (
+            Path(request.output_dir).expanduser()
+            if request.output_dir
+            else fsutil.default_output_dir(source, "image")
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = fsutil.sanitize_name(f"{source.stem}{request.suffix}", fallback="анимация")
+        output = fsutil.unique_path(directory / f"{stem}.{request.format}", reserve=True)
+        ctx.job.output = str(output)
+        try:
+            ctx.progress(0.1, "Собираю картинку")
+            args = animation_args(request, source, output, duration)
+            ctx.log("$ " + encode.to_display_string(args))
+            process = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=binaries.CREATE_NO_WINDOW,
+                env=binaries.subprocess_env(),
+            )
+            ctx.track(process)
+            try:
+                _, err = await process.communicate()
+            finally:
+                ctx.untrack(process)
+            if process.returncode != 0 or not output.exists():
+                raise RuntimeError(
+                    failure_text(err.decode("utf-8", "replace").splitlines()) or "не удалось собрать картинку"
+                )
+            # Только вес: сравнивать картинку с роликом незачем, «−99%» вводило бы в заблуждение.
+            ctx.meta(sizeAfter=output.stat().st_size)
+        finally:
+            fsutil.release_path(output)
+        ctx.progress(1.0, "Готово")
+        bus.publish("library.changed", {"path": str(directory)})
+
+    width = f" · {request.width} px" if request.width else ""
+    return manager.submit(
+        kind="image",
+        title=f"{request.format.upper()} из «{source.name}»",
+        runner=runner,
+        pool="image",
+        source=str(source),
+        # Сравнивать картинку с роликом нечего — как у стоп-кадра.
+        meta={"preset": f"{request.format.upper()}{width} · {request.fps:g} к/с", "kind": "image", "frame": True},
+    )
+
 
 # --- стоп-кадр из видео -------------------------------------------------
 

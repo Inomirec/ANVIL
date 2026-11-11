@@ -337,6 +337,23 @@ class FrameGrabRequest(BaseModel):
     suffix: str = "_кадр"
 
 
+class AnimationRequest(BaseModel):
+    """Движущаяся картинка (WebP или GIF) из отрезка видео."""
+
+    source: str
+    #: Отрезок ролика, секунды. ``None`` — от начала / до конца.
+    start: float | None = Field(default=None, ge=0)
+    end: float | None = Field(default=None, ge=0)
+    format: Literal["webp", "gif"] = "webp"
+    #: Ширина картинки в точках; 0 — как у ролика.
+    width: int = Field(default=480, ge=0, le=3840)
+    #: Кадров в секунду: у движущихся картинок их держат меньше, чем у видео.
+    fps: float = Field(default=15, gt=0, le=60)
+    #: Куда сохранить. ``None`` = подпапка рядом с исходником.
+    output_dir: str | None = None
+    suffix: str = "_anvil"
+
+
 class ImagePreviewRequest(BaseModel):
     """Просчёт превью: те же настройки, что и у экспорта, но без очереди."""
 

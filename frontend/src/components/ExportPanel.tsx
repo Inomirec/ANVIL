@@ -1,3 +1,4 @@
+import { MediaAnimation } from './MediaAnimation'
 import { MediaSubtitles } from './MediaSubtitles'
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeftRight, AudioLines, ChevronDown, FileX2, FolderInput, Headphones, Play, Speaker, Sun, Terminal, Zap } from 'lucide-react'
@@ -460,8 +461,20 @@ export function ExportPanel({
       {!gif && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
         {tools ? (
-          // Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка.
+          <>
+          {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
           <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />
+          {/* Движущаяся картинка — из отрезка открытого ролика. */}
+          {file.kind === 'video' && (
+            <MediaAnimation
+              source={file.path}
+              start={trim.in}
+              end={trim.out}
+              total={total}
+              outputDir={intoSubfolder ? null : parentDir(file.path)}
+            />
+          )}
+          </>
         ) : (
         <>
         {!streamCopy && !isAudio && !toWebp && (

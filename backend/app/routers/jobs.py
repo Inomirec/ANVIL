@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from ..core import encode, fsutil, images, pipeline, presets
 from ..core.jobs import manager
 from ..models import (
+    AnimationRequest,
     BatchExportRequest,
     ExportRequest,
     FrameGrabRequest,
@@ -76,6 +77,16 @@ async def export_frame(request: FrameGrabRequest) -> dict[str, Any]:
     """Сохраняет стоп-кадр из видео как отдельную сжатую картинку."""
     try:
         job = pipeline.submit_frame_grab(request)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return job.to_dict()
+
+
+@router.post("/export/animation")
+async def export_animation(request: AnimationRequest) -> dict[str, Any]:
+    """GIF или WebP из отрезка видео."""
+    try:
+        job = pipeline.submit_animation(request)
     except (PermissionError, FileNotFoundError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return job.to_dict()
