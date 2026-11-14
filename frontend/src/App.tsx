@@ -123,12 +123,22 @@ export default function App() {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
     }
+    // Окно получило бросок, но не смогло узнать путь к файлу.
+    const onLost = (event: Event) => {
+      const names = (event as CustomEvent<string[]>).detail ?? []
+      toast(
+        `Не удалось принять «${names[0] ?? 'файл'}» из проводника. Откройте его папку в медиатеке и перетащите оттуда`,
+        'error',
+      )
+    }
     window.addEventListener('sgh:drop', onDrop)
+    window.addEventListener('sgh:drop-lost', onLost)
     document.addEventListener('dragenter', allow)
     document.addEventListener('dragover', allow)
     document.addEventListener('drop', allow)
     return () => {
       window.removeEventListener('sgh:drop', onDrop)
+      window.removeEventListener('sgh:drop-lost', onLost)
       document.removeEventListener('dragenter', allow)
       document.removeEventListener('dragover', allow)
       document.removeEventListener('drop', allow)

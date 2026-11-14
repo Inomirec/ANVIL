@@ -109,6 +109,17 @@ def running_instance(host: str, port: int) -> bool:
     import urllib.error
     import urllib.request
 
+    # Порт свободен — значит, никого там нет. Это мгновенно, а подключение к
+    # пустому порту Windows отвергает только через ~2 с: запуск ждал лишние
+    # полторы секунды. Без SO_REUSEADDR: с ним Windows дала бы занять и
+    # чужой порт.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, port))
+            return False
+        except OSError:
+            pass
+
     try:
         with urllib.request.urlopen(f"http://{host}:{port}/api/status", timeout=1.5) as answer:
             data = json.loads(answer.read().decode("utf-8", "replace"))
@@ -420,6 +431,23 @@ def _enable_file_drop(window) -> None:
     if _drop_ready:
         return
 
+    # pywebview сверяет имя брошенного файла с путём из окна через
+    # `unquote`: «картинка%3F.webp» превращается в «картинка?.webp», имя не
+    # совпадает, и файл молча теряется (а у пути с «%20» в папке портится и
+    # сам путь). Окно кладёт пути в общий список — пусть знак «%» ложится
+    # туда уже как «%25»: `unquote` вернёт ровно исходное имя и путь.
+    with contextlib.suppress(Exception):
+        from webview.dom import _dnd_state
+
+        class _PercentSafe(list):
+            def __iadd__(self, items):
+                return super().__iadd__(
+                    [tuple(str(part).replace("%", "%25") for part in item) for item in items]
+                )
+
+        if not isinstance(_dnd_state.get("paths"), _PercentSafe):
+            _dnd_state["paths"] = _PercentSafe(_dnd_state.get("paths") or [])
+
     def on_drop(event) -> None:
         """Достаёт пути и отдаёт их странице обычным событием."""
         try:
@@ -445,6 +473,12 @@ def _enable_file_drop(window) -> None:
                     log.warning(
                         "путь не пришёл: окно получило путей %s, ждали для %s",
                         len(_dnd_state.get("paths", [])), names,
+                    )
+                # Иначе в окне просто ничего не происходит, и непонятно почему.
+                if names:
+                    window.evaluate_js(
+                        "window.dispatchEvent(new CustomEvent('sgh:drop-lost',"
+                        f" {{ detail: {json.dumps(names, ensure_ascii=False)} }}))"
                     )
                 return
             payload = json.dumps(paths, ensure_ascii=False)
