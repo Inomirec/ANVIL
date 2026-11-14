@@ -66,7 +66,6 @@ import {
   FOLLOW_EDGE,
   FOLLOW_MAX,
   heightOf,
-  MAX_FADE_RATIO,
   PLAYHEAD_SNAP,
   rowAtOffset,
   RULER_HEIGHT,
@@ -442,7 +441,11 @@ export function ComposeTimeline({
 
       if (current.kind === 'fade') {
         const clip = current.clip
-        const limit = clip.duration * MAX_FADE_RATIO
+        // Появление и уход вместе — не длиннее клипа.
+        const limit = Math.max(
+          0,
+          clip.duration - (current.side === 'in' ? clip.fadeOut : clip.fadeIn),
+        )
         const value =
           current.side === 'in' ? at - clip.start : clip.start + clip.duration - at
         state.updateClip(clip.id, {

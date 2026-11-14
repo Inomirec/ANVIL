@@ -43,8 +43,6 @@ export const emptyFades: Fades = { video: { in: 0, out: 0 }, audio: { in: 0, out
 
 const STRIP_HEIGHT = 72
 const WAVE_HEIGHT = 56
-/** Дальше этой доли отрезка затухание тянуть нельзя — иначе оно съест весь фрагмент. */
-const MAX_FADE_RATIO = 0.5
 /** Самый мелкий видимый кусок таймлайна. Мельче размечать уже нечего. */
 const MIN_VISIBLE_SECONDS = 0.4
 
@@ -274,7 +272,9 @@ export function Timeline({
         onChangeOut(Math.max(withSnap(time), limit))
       } else if (mode.kind === 'fade' && onFadesChange) {
         const raw = mode.side === 'in' ? time - from : to - time
-        const value = clamp(raw, 0, trimSpan * MAX_FADE_RATIO)
+        // Появление и уход вместе — не длиннее отрезка.
+        const other = activeFades[mode.lane][mode.side === 'in' ? 'out' : 'in'] ?? 0
+        const value = clamp(raw, 0, Math.max(0, trimSpan - other))
         onFadesChange({
           ...activeFades,
           [mode.lane]: {

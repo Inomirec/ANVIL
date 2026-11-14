@@ -53,8 +53,8 @@ class AudioOptions(BaseModel):
     loudnorm_tp: float = -1.5
     #: Диапазон громкости, LU.
     loudnorm_lra: float = 11.0
-    fade_in: float = Field(default=0.0, ge=0, le=30)
-    fade_out: float = Field(default=0.0, ge=0, le=30)
+    fade_in: float = Field(default=0.0, ge=0)
+    fade_out: float = Field(default=0.0, ge=0)
     #: Форма появления и ухода (`core/fades.py`); пусто — как раньше.
     fade_in_curve: FadeCurve = ""
     fade_out_curve: FadeCurve = ""
@@ -113,8 +113,8 @@ class VideoOptions(BaseModel):
     #: Перемещать индекс в начало файла — обязательно для быстрого старта.
     faststart: bool = True
     #: Плавное появление из чёрного и уход в чёрный, в секундах.
-    fade_in: float = Field(default=0.0, ge=0, le=30)
-    fade_out: float = Field(default=0.0, ge=0, le=30)
+    fade_in: float = Field(default=0.0, ge=0)
+    fade_out: float = Field(default=0.0, ge=0)
     #: Форма появления и ухода (`core/fades.py`); пусто — как раньше.
     fade_in_curve: FadeCurve = ""
     fade_out_curve: FadeCurve = ""
@@ -535,8 +535,8 @@ class ComposeClip(ComposeModel):
     #: звуком в одном ухе так можно вывести в другое.
     pan: float = Field(default=0.0, ge=-1.0, le=1.0)
     #: Плавное появление и уход звука, в секундах.
-    fade_in: float = Field(default=0.0, ge=0, le=30)
-    fade_out: float = Field(default=0.0, ge=0, le=30)
+    fade_in: float = Field(default=0.0, ge=0)
+    fade_out: float = Field(default=0.0, ge=0)
     #: Форма появления и ухода (`core/fades.py`); пусто — как раньше.
     fade_in_curve: FadeCurve = ""
     fade_out_curve: FadeCurve = ""

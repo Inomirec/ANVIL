@@ -186,7 +186,9 @@ const PAN_MARKS = [
 function SoundCard({ clip }: { clip: ComposeClip }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
-  const half = Math.max(0, Math.round((clip.duration / 2) * 100) / 100)
+  // Появление и уход вместе — не длиннее клипа: без ухода появление
+  // может идти через весь клип, и наоборот.
+  const whole = Math.max(0, Math.floor(clip.duration * 100) / 100)
   const put = (patch: Partial<ComposeClip>) => updateClip(clip.id, patch)
   return (
     <Card id="sound" title="Звук" icon={<Volume2 size={13} />}>
@@ -217,20 +219,20 @@ function SoundCard({ clip }: { clip: ComposeClip }) {
           unit="с"
           value={clip.fadeIn}
           min={0}
-          max={half}
+          max={whole}
           step={0.05}
           reset={0}
-          onChange={(fadeIn) => put({ fadeIn: Math.min(half, Math.max(0, fadeIn)) })}
+          onChange={(fadeIn) => put({ fadeIn: Math.min(whole - clip.fadeOut, Math.max(0, fadeIn)) })}
         />
         <SliderNumber
           label="Уход"
           unit="с"
           value={clip.fadeOut}
           min={0}
-          max={half}
+          max={whole}
           step={0.05}
           reset={0}
-          onChange={(fadeOut) => put({ fadeOut: Math.min(half, Math.max(0, fadeOut)) })}
+          onChange={(fadeOut) => put({ fadeOut: Math.min(whole - clip.fadeIn, Math.max(0, fadeOut)) })}
         />
       </div>
     </Card>
@@ -245,7 +247,9 @@ function SoundCard({ clip }: { clip: ComposeClip }) {
 function PictureCard({ clip }: { clip: ComposeClip }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
-  const half = Math.max(0, Math.round((clip.duration / 2) * 100) / 100)
+  // Появление и уход вместе — не длиннее клипа: без ухода появление
+  // может идти через весь клип, и наоборот.
+  const whole = Math.max(0, Math.floor(clip.duration * 100) / 100)
   const put = (patch: Partial<ComposeClip>) => updateClip(clip.id, patch)
   return (
     <Card id="picture" title="Видимость" icon={<Blend size={13} />}>
@@ -258,20 +262,20 @@ function PictureCard({ clip }: { clip: ComposeClip }) {
           unit="с"
           value={clip.fadeIn}
           min={0}
-          max={half}
+          max={whole}
           step={0.05}
           reset={0}
-          onChange={(fadeIn) => put({ fadeIn: Math.min(half, Math.max(0, fadeIn)) })}
+          onChange={(fadeIn) => put({ fadeIn: Math.min(whole - clip.fadeOut, Math.max(0, fadeIn)) })}
         />
         <SliderNumber
           label="Уход"
           unit="с"
           value={clip.fadeOut}
           min={0}
-          max={half}
+          max={whole}
           step={0.05}
           reset={0}
-          onChange={(fadeOut) => put({ fadeOut: Math.min(half, Math.max(0, fadeOut)) })}
+          onChange={(fadeOut) => put({ fadeOut: Math.min(whole - clip.fadeIn, Math.max(0, fadeOut)) })}
         />
       </div>
     </Card>

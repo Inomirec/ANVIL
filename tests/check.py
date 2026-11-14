@@ -535,6 +535,34 @@ async def audio_effect_checks() -> None:
         else:
             check(f"звуковой эффект «{kind}»: {what}", good(*loud), f"{loud[0]:.1f} → {loud[1]:.1f} дБ")
 
+    # Уход через весь клип: прежде затухание упиралось в половину клипа, а
+    # дольше 30 секунд модель не принимала вовсе.
+    long_fade = ComposeProject.model_validate({"width": 640, "height": 360, "fps": 30, "tracks": [
+        {"id": "a", "kind": "audio", "clips": [{"id": "a1", "kind": "audio", "source": "x.wav",
+                                                "start": 0, "duration": 60, "fadeOut": 60}]}]})
+    check("затухание длиннее 30 секунд принимается", long_fade.tracks[0].clips[0].fade_out == 60)
+    loud = []
+    for fade in (0, 3):
+        model = {"width": 640, "height": 360, "fps": 30, "tracks": [{"id": "a", "kind": "audio", "clips": [
+            {"id": "a1", "kind": "audio", "source": str(MEDIA / "fx-loud.wav"), "start": 0, "duration": 3,
+             "fadeOut": fade}]}]}
+        project = await compose.prepare(ComposeProject.model_validate(model), skip_missing=False, lost=[])
+        target = DATA / f"fade-whole-{fade}.wav"
+        run(compose.build_segment(project, target, at=0, span=3, width=640, height=360, preview=False,
+                                  codec=["-c:a", "pcm_s16le"], audio_only=True))
+        loud.append(loudness(target))
+    check("уход через весь клип слышен", loud[1] < loud[0] - 2.4, f"{loud[0]:.1f} → {loud[1]:.1f} дБ")
+
+    # Обработка: уход ровно во весь отрезок прежде молча выбрасывался.
+    from app.core import encode
+    from app.models import AudioOptions, VideoOptions
+
+    picture = encode.build_video_filters(VideoOptions(fade_out=4), None, duration=4)
+    sound = encode.build_audio_filters(AudioOptions(fade_out=4), duration=4)
+    check("обработка: уход во весь отрезок в команде",
+          any(item.startswith("fade=t=out") for item in picture)
+          and any(item.startswith("afade=t=out") for item in sound), f"{picture} {sound}")
+
 
 def golden_checks(media: dict[str, Path], update: bool) -> None:
     import asyncio

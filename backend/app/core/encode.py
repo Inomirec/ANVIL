@@ -124,7 +124,7 @@ def build_video_filters(
         return filters
     if options.fade_in > 0:
         filters.append(f"fade=t=in:st=0:d={options.fade_in:g}")
-    if options.fade_out > 0 and duration and duration > options.fade_out:
+    if options.fade_out > 0 and duration:
         start = max(duration - options.fade_out, 0.0)
         filters.append(f"fade=t=out:st={start:.3f}:d={options.fade_out:g}")
 
@@ -245,7 +245,7 @@ def build_audio_filters(
             f"afade=t=in:curve={fades.afade_curve(options.fade_in_curve, 'in')}:st=0:d={options.fade_in:g}"
         )
 
-    if options.fade_out > 0 and duration and duration > options.fade_out:
+    if options.fade_out > 0 and duration:
         start = max(duration - options.fade_out, 0.0)
         filters.append(
             f"afade=t=out:curve={fades.afade_curve(options.fade_out_curve, 'out')}"
@@ -885,7 +885,7 @@ def _shaped_fades(options: VideoOptions, duration: float | None) -> str:
         share = f"T/{options.fade_in:g}"
         gain.append(f"if(lt(T,{options.fade_in:g}),{fades.expression(options.fade_in_curve or 'linear', share)},1)")
         when.append(f"lt(t,{options.fade_in:g})")
-    if options.fade_out > 0 and duration and duration > options.fade_out:
+    if options.fade_out > 0 and duration:
         start = max(duration - options.fade_out, 0.0)
         left = f"({duration:.3f}-T)/{options.fade_out:g}"
         curve = fades.expression(options.fade_out_curve or "linear", f"1-{left}")
