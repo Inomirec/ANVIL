@@ -450,9 +450,10 @@ class JobManager:
             job.error = str(exc)
             # Разбираем всё, а не только вывод ffmpeg: «[WinError 2] Не удается
             # найти указанный файл» приходит от самой Windows и объяснения
-            # требует не меньше. Загрузчики объясняют себя сами — там в тексте
-            # уже есть «Что делать», второй раз не нужно.
-            if "Что делать" not in job.error:
+            # требует не меньше. Загрузчики приносят объяснение сами,
+            # отдельно от вывода (`download.ExplainedFailure`).
+            job.hint = getattr(exc, "hint", None)
+            if not job.hint and "Что делать" not in job.error:
                 job.hint = failures.hint(job.error)
             job.message = "Ошибка"
             ctx.log(str(exc))

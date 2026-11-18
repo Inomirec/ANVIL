@@ -584,6 +584,29 @@ def golden_checks(media: dict[str, Path], update: bool) -> None:
               f"новая — в {WORK / (name + '.new.txt')}; если так и задумано — --update")
 
 
+def failure_checks() -> None:
+    """Ошибки загрузчиков: код ответа сайта узнаётся на любом сайте, а
+    объяснение идёт отдельно от вывода загрузчика."""
+    from app.core import download
+
+    print("\n== Объяснения ошибок загрузки")
+    reddit = ("[cookies][info] Extracted 392 cookies from Firefox\n"
+              "[reddit][error] HttpError: '403 Blocked' for 'https://www.reddit.com/r/a/s/b'")
+    cases = [
+        (reddit, 403),
+        ("ERROR: [vk] 1: Unable to download webpage: HTTP Error 404: Not Found", 404),
+        ("[twitter][error] HttpError: '429 Too Many Requests' for 'https://x.com/a'", 429),
+        ("ERROR: unable to download video data: HTTP Error 503: Service Unavailable", 503),
+        ("ERROR: [generic] https://site.com/video_403_cut.mp4 Unable to extract title", None),
+    ]
+    for text, code in cases:
+        check(f"код ответа {code} узнаётся", download.http_status(text) == code, text.splitlines()[-1])
+    error = download.failure(reddit)
+    check("объяснение 403 — отдельно от вывода",
+          getattr(error, "hint", "").startswith("Сайт отказал в доступе") and str(error) == reddit,
+          str(getattr(error, "hint", None))[:80])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")
     parser.add_argument("--golden", action="store_true", help="только команды монтажа")
@@ -597,6 +620,7 @@ def main() -> int:
         if not args.golden:
             server_checks(media)
         golden_checks(media, args.update)
+        failure_checks()
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)

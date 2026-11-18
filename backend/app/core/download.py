@@ -659,7 +659,7 @@ async def run_ytdlp(
 
     if code != 0 and not files:
         tail = "\n".join(errors[-4:]) or f"yt-dlp завершился с кодом {code}"
-        raise RuntimeError(explain_failure(tail))
+        raise failure(tail)
     if subtitles and (subtitles_file or subtitles_embed) and files:
         await _finish_subtitles(ctx, files, subtitles, section, subtitles_file, subtitles_embed)
     return files
@@ -758,6 +758,29 @@ async def _finish_subtitles(
         if not keep_file:
             for sub in subs:
                 sub.unlink(missing_ok=True)
+
+
+class ExplainedFailure(RuntimeError):
+    """Ошибка загрузчика с объяснением отдельно от его вывода.
+
+    Склеенные в одну строку, они показывались одинаково — мелким красным
+    моноширинным, и объяснение тонуло в английском выводе. Очередь кладёт
+    ``hint`` в своё поле (`job.hint`), а сам текст ошибки остаётся выводом
+    загрузчика: по нему же другие места узнают, что случилось.
+    """
+
+    def __init__(self, raw: str, hint: str) -> None:
+        super().__init__(raw)
+        self.hint = hint
+
+
+def failure(text: str) -> RuntimeError:
+    """Ошибка для очереди: с объяснением, если оно нашлось."""
+    explained = explain_failure(text)
+    # Каждое объяснение — это «что случилось и что делать» плюс сам вывод.
+    if explained != text and explained.endswith(text):
+        return ExplainedFailure(text, explained[: -len(text)].strip())
+    return RuntimeError(text)
 
 
 def explain_failure(text: str) -> str:
@@ -902,7 +925,97 @@ def explain_failure(text: str) -> str:
             + text
         )
 
+    status = http_status(text)
+    if status:
+        return _explain_status(status, low) + text
+
     return text
+
+
+#: Код ответа сайта в выводе загрузчиков. Пишут его по-разному:
+#: «HTTP Error 403: Forbidden», «HttpError: '403 Blocked'», «status code 429»,
+#: «404 Client Error: Not Found». Число без таких слов рядом не берём: в
+#: ссылках и именах файлов цифр полно.
+_STATUS_MARKS = (
+    re.compile(r"http\s*error\W{0,4}([45]\d\d)\b", re.IGNORECASE),
+    re.compile(r"status(?:\s*code)?\W{0,4}([45]\d\d)\b", re.IGNORECASE),
+    re.compile(
+        r"\b([45]\d\d)\W{0,3}(?:client error|server error|forbidden|blocked|unauthorized|"
+        r"not found|gone|too many requests|bad gateway|service unavailable|gateway timeout|"
+        r"internal server error)",
+        re.IGNORECASE,
+    ),
+)
+
+
+def http_status(text: str) -> int | None:
+    """Код ответа сайта (4xx или 5xx), если он есть в тексте ошибки."""
+    for pattern in _STATUS_MARKS:
+        found = pattern.search(text)
+        if found:
+            return int(found.group(1))
+    return None
+
+
+def _explain_status(status: int, low: str) -> str:
+    """Что значит код ответа сайта — одинаково для любого сайта."""
+    settings = config.load().download
+    with_cookies = bool(settings.cookies_file) or bool(settings.cookies_from_browser) or (
+        "cookies from" in low
+    )
+    if status in (401, 403):
+        blocked = "blocked" in low
+        head = (
+            f"Сайт отказал в доступе (ошибка {status}"
+            + (", «Blocked»" if blocked else "")
+            + ").\n\n"
+        )
+        if with_cookies:
+            return (
+                head
+                + "Вход программе передан, но сайт всё равно не пускает. Так бывает, "
+                "когда сайт не любит программы для скачивания или не доверяет "
+                "вашей сети — например, VPN или общему адресу провайдера.\n\n"
+                "Что делать:\n"
+                "  1. Откройте ссылку в браузере: если и там просит войти или "
+                "показывает ошибку — пост закрыт или удалён.\n"
+                "  2. Если в браузере открывается — попробуйте с включённым VPN, "
+                "а если он уже включён, то без него.\n"
+                "  3. Обновите загрузчики: «Настройки» → вкладка «Скачивание» → "
+                "раздел «Инструменты» → «Обновить».\n"
+                "  4. Подождите час-другой: часть сайтов блокирует ненадолго.\n\n"
+            )
+        return (
+            head
+            + "Чаще всего сайт пускает только вошедших в аккаунт или не любит "
+            "программы для скачивания.\n\n"
+            "Что делать:\n"
+            "  1. Откройте сайт в Firefox и войдите в свой аккаунт.\n"
+            "  2. Включите куки из Firefox: " + _SETTINGS_PLACE + " → «Firefox».\n"
+            "  3. Повторите загрузку.\n\n"
+            "Если и со входом не пускает — попробуйте включить или выключить "
+            "VPN: сайт может не доверять вашей сети.\n\n"
+        )
+    if status in (404, 410):
+        return (
+            f"Сайт не нашёл эту страницу (ошибка {status}).\n\n"
+            "Пост или ролик удалён, скрыт автором или ссылка скопирована не "
+            "целиком. Откройте её в браузере и проверьте.\n\n"
+        )
+    if status == 429:
+        return (
+            "Сайт просит не так часто (ошибка 429): программа сделала слишком "
+            "много запросов подряд.\n\n"
+            "Что делать: подождите 10–30 минут и повторите. Если качаете много "
+            "сразу — по нескольку штук. Со входом в аккаунт (куки) такие "
+            "ограничения обычно мягче.\n\n"
+        )
+    if status >= 500:
+        return (
+            f"Сбой на стороне сайта (ошибка {status}) — программа тут ни при "
+            "чём.\n\nПовторите загрузку чуть позже.\n\n"
+        )
+    return f"Сайт ответил ошибкой {status}.\n\n"
 
 
 #: Страница, по которой видно, признан ли вход. YouTube сам пишет в неё
@@ -1263,5 +1376,5 @@ async def run_gallery_dl(
 
     if code != 0 and not files:
         tail = "\n".join(errors[-4:]) or f"gallery-dl завершился с кодом {code}"
-        raise RuntimeError(explain_failure(tail))
+        raise failure(tail)
     return files

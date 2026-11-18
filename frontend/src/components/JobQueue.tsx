@@ -622,14 +622,13 @@ function ErrorsModal({
           <div key={job.id} className="rounded-xl bg-surface-2 px-3 py-2.5">
             <div className="flex items-start gap-2">
               <AlertCircle size={14} className="mt-0.5 shrink-0 text-danger" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[12.5px] text-ink" title={job.title}>
-                  {job.title}
-                </p>
-                {job.source && (
-                  <p className="truncate font-mono text-[10.5px] text-ink-faint" title={job.source}>
-                    {job.source}
-                  </p>
+              {/* Всё в карточке выделяется: из неё копируют ссылку, имя
+                  файла, кусок ошибки. Длинные строки переносятся, а не
+                  обрезаются многоточием — иначе не видно, что копируешь. */}
+              <div className="min-w-0 flex-1 select-text">
+                <p className="break-all text-[12.5px] text-ink">{job.title}</p>
+                {job.source && job.source !== job.title && (
+                  <p className="break-all font-mono text-[10.5px] text-ink-faint">{job.source}</p>
                 )}
                 <ErrorText hint={job.hint} text={job.error} />
               </div>
