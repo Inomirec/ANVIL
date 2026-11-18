@@ -205,29 +205,48 @@ def wait_until_up(host: str, port: int, timeout: float = 20.0, thread=None) -> b
     return False
 
 
-def run_server(host: str, port: int, *, log_level: str = "info"):
-    """Поднимает uvicorn в фоновом потоке и возвращает объект сервера."""
-    import uvicorn
+class ServerHandle:
+    """Сервер, который поднимается в фоновом потоке.
 
-    # Сервер пускает только запросы на свой адрес (см. app.main.foreign_request).
-    os.environ["SGH_HOST"] = host
-    from app.main import app
+    Загрузка самого сервера (FastAPI и вся программа) занимает около
+    секунды. Делаем её в том же потоке, что и работу сервера: окно тем
+    временем уже создаётся, и движок окна разогревается параллельно.
+    """
 
-    config = uvicorn.Config(
-        app,
-        host=host,
-        port=port,
-        log_level=log_level,
-        access_log=False,
-        # SSE-поток живёт долго: не даём воркеру рвать соединение по таймауту.
-        timeout_keep_alive=75,
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name="uvicorn", daemon=True)
-    thread.start()
-    # Выходу нужно дождаться сервера — держим поток при нём.
-    server.sgh_thread = thread  # type: ignore[attr-defined]
-    return server
+    def __init__(self, host: str, port: int, log_level: str) -> None:
+        self.server = None
+        self.thread = threading.Thread(
+            target=self._run, args=(host, port, log_level), name="uvicorn", daemon=True
+        )
+        self.thread.start()
+
+    def _run(self, host: str, port: int, log_level: str) -> None:
+        import uvicorn
+
+        # Сервер пускает только запросы на свой адрес (см. app.main.foreign_request).
+        os.environ["SGH_HOST"] = host
+        from app.main import app
+
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=log_level,
+            access_log=False,
+            # SSE-поток живёт долго: не даём воркеру рвать соединение по таймауту.
+            timeout_keep_alive=75,
+        )
+        self.server = uvicorn.Server(config)
+        self.server.run()
+
+    def stop(self) -> None:
+        if self.server is not None:
+            self.server.should_exit = True
+
+
+def run_server(host: str, port: int, *, log_level: str = "info") -> ServerHandle:
+    """Поднимает сервер в фоновом потоке и сразу возвращается."""
+    return ServerHandle(host, port, log_level)
 
 
 def _set_window_icon(window, icon: Path) -> None:
@@ -521,12 +540,56 @@ def _minimum_size() -> tuple[int, int]:
     return MIN_WIDTH + 20, MIN_HEIGHT + 18
 
 
-def launch_window(url: str, port: int) -> bool:
-    """Пытается открыть нативное окно. Возвращает False, если PyWebView недоступен."""
+#: Что окно показывает, пока поднимается сервер: просто фон программы.
+#: Без него окно пришлось бы создавать только после сервера, и движок окна
+#: (около секунды) разогревался бы уже после, а не одновременно.
+_SPLASH = (
+    "<!doctype html><html><body style='margin:0;background:#1b1b1b'></body></html>"
+)
+
+
+def _open_when_ready(window, url: str, server_up, server_failed, outcome: dict) -> None:
+    """Открывает интерфейс, когда сервер ответит. Идёт отдельным потоком."""
+    if not server_up():
+        outcome["value"] = "failed"
+        server_failed()
+        with contextlib.suppress(Exception):
+            window.destroy()
+        return
+    # Сначала заставка: если открыть адрес раньше, чем движок окна готов,
+    # он, проснувшись, сам перейдёт на заставку — и интерфейс не появится.
+    window.events.loaded.wait(20)
+    window.load_url(url)
+
+
+def _on_app_page(window, url: str, action):
+    """Обработчик, который срабатывает только на странице программы.
+
+    Окно загружает две страницы: заставку, потом сам интерфейс. Разовые
+    настройки страницы (перетаскивание файлов) на заставке потерялись бы
+    вместе с ней.
+    """
+
+    def handler() -> None:
+        current = ""
+        with contextlib.suppress(Exception):
+            current = str(window.get_current_url() or "")
+        if current.startswith(url):
+            action()
+
+    return handler
+
+
+def launch_window(url: str, port: int, server_up, server_failed) -> str:
+    """Открывает окно программы и держит его до закрытия.
+
+    ``shown`` — окно было и закрыто; ``failed`` — сервер не поднялся (об этом
+    уже сказано человеку); ``unavailable`` — окна нет, нужен браузер.
+    """
     try:
         import webview  # type: ignore[import-not-found]
     except ImportError:
-        return False
+        return "unavailable"
 
     from app import __version__
 
@@ -559,7 +622,7 @@ def launch_window(url: str, port: int) -> bool:
     title = f"ANVIL {__version__}"
     window = webview.create_window(
         title,
-        url,
+        html=_SPLASH,
         # Точки интерфейса, как и наименьший размер: на масштаб умножает окно.
         width=START_WIDTH + 16,
         height=START_HEIGHT + 16,
@@ -593,10 +656,10 @@ def launch_window(url: str, port: int) -> bool:
 
     # Перетаскивание файлов из проводника. Ждём именно загрузки страницы:
     # обработчик вешается на её document, а до этого вешать не на что.
-    window.events.loaded += lambda: _enable_file_drop(window)
+    window.events.loaded += _on_app_page(window, url, lambda: _enable_file_drop(window))
     # Микрофон для записи голоса в монтаже — без окошка с вопросом.
     if sys.platform == "win32":
-        window.events.loaded += lambda: _allow_microphone(window)
+        window.events.loaded += _on_app_page(window, url, lambda: _allow_microphone(window))
 
     # Чтобы вторая копия могла попросить это окно показаться.
     from app.core import appwindow
@@ -618,8 +681,11 @@ def launch_window(url: str, port: int) -> bool:
         if freed:
             logging.getLogger("anvil").info("кэш окна стёрт: %d МБ", freed // 2**20)
 
+    outcome = {"value": "shown"}
     try:
         webview.start(
+            _open_when_ready,
+            (window, url, server_up, server_failed, outcome),
             debug=False,
             private_mode=False,
             storage_path=str(storage),
@@ -627,8 +693,8 @@ def launch_window(url: str, port: int) -> bool:
         )
     except Exception:  # WebView2 может отсутствовать на голой системе
         logging.getLogger("anvil").exception("Не удалось открыть окно приложения")
-        return False
-    return True
+        return "unavailable"
+    return outcome["value"]
 
 
 def bootstrap_tools() -> int:
@@ -756,7 +822,11 @@ def main() -> int:
     url = f"http://{args.host}:{port}"
 
     server = run_server(args.host, port, log_level=args.log_level)
-    if not wait_until_up(args.host, port, thread=getattr(server, "sgh_thread", None)):
+
+    def server_up() -> bool:
+        return wait_until_up(args.host, port, thread=server.thread)
+
+    def server_failed() -> None:
         # Оконная программа консоли не имеет: без окошка человек дважды
         # нажал на значок — и ничего.
         from app import main as app_main
@@ -771,8 +841,6 @@ def main() -> int:
             + chr(10)
             + str(log_file())
         )
-        return 1
-
 
     from app import __version__
 
@@ -781,23 +849,25 @@ def main() -> int:
     print("  Остановить: Ctrl+C\n")
 
     try:
-        if args.headless:
-            while True:
-                time.sleep(0.5)
-        elif args.window:
-            if not launch_window(url, port):
+        # Окно не ждёт сервера: пока тот поднимается, движок окна уже
+        # разогревается, а интерфейс окно откроет само, когда сервер ответит.
+        outcome = launch_window(url, port, server_up, server_failed) if args.window else "none"
+        if outcome == "failed":
+            return 1
+        if outcome != "shown":
+            if not server_up():
+                server_failed()
+                return 1
+            if args.window:
                 print("PyWebView недоступен — открываю в браузере.")
+            if not args.headless:
                 webbrowser.open(url)
-                while True:
-                    time.sleep(0.5)
-        else:
-            webbrowser.open(url)
             while True:
                 time.sleep(0.5)
     except KeyboardInterrupt:
         print("\nЗавершение…")
     finally:
-        server.should_exit = True
+        server.stop()
         with contextlib.suppress(Exception):
             time.sleep(0.5)
     if args.window:
@@ -806,9 +876,7 @@ def main() -> int:
         # процесс живым с занятым портом: следующий запуск видел «уже
         # запущено» и не открывал ничего. Даём серверу пару секунд закончить
         # работу — остановить кодировщики и дописать журнал, — и выходим.
-        thread = getattr(server, "sgh_thread", None)
-        if thread is not None:
-            thread.join(timeout=5)
+        server.thread.join(timeout=5)
         logging.shutdown()
         os._exit(0)
     return 0

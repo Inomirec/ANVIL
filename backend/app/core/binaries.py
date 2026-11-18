@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -131,11 +132,24 @@ def _ffmpeg_features(path: str) -> dict[str, bool]:
     return {key: (needle in encoders) for key, needle in wanted.items()}
 
 
+#: Проверку зовут сразу из нескольких мест: при запуске она идёт в фоне, а
+#: первая обработка может попросить путь к ffmpeg раньше, чем та кончилась.
+#: Второй ждёт первого, а не запускает всё заново.
+_detect_lock = threading.Lock()
+
+
 def detect_all(refresh: bool = False) -> dict[str, BinaryInfo]:
     """Проверяет наличие всех внешних инструментов."""
-    global _cache
     if _cache is not None and not refresh:
         return _cache
+    with _detect_lock:
+        if _cache is not None and not refresh:
+            return _cache
+        return _detect_all()
+
+
+def _detect_all() -> dict[str, BinaryInfo]:
+    global _cache
 
     overrides = config.load().binaries
     result: dict[str, BinaryInfo] = {}
@@ -210,6 +224,13 @@ def invalidate() -> None:
 
 def require(name: str) -> str:
     """Возвращает путь к инструменту или бросает понятную ошибку."""
+    if _cache is None:
+        # Проверка версий при запуске идёт в фоне. Ждать её ради пути к
+        # файлу незачем: найти сам файл — мгновенно, а ждать пришлось бы
+        # всему серверу (зовут отсюда прямо в обработчиках запросов).
+        quick = _lookup(name, getattr(config.load().binaries, name.replace("-", "_"), None))
+        if quick:
+            return quick
     info = detect_all().get(name)
     if not info or not info.available or not info.path:
         raise RuntimeError(

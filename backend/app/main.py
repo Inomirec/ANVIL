@@ -7,6 +7,7 @@ import contextlib
 import logging
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -45,6 +46,48 @@ def _allowed_names() -> set[str]:
     # собственный адрес тоже свой.
     extra = os.environ.get("SGH_HOST", "").strip().lower()
     return LOCAL_NAMES | ({extra} if extra and extra != "0.0.0.0" else set())
+
+
+_page_ready_noted = False
+
+
+def _process_age() -> float | None:
+    """Сколько секунд назад Windows запустила этот процесс."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    created, finished, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    kernel32 = ctypes.windll.kernel32
+    # Описатель — 64-битный: без явных типов ctypes обрежет его до 32 бит.
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    handle = kernel32.GetCurrentProcess()
+    if not kernel32.GetProcessTimes(
+        handle, ctypes.byref(created), ctypes.byref(finished), ctypes.byref(kernel), ctypes.byref(user)
+    ):
+        return None
+    # FILETIME — сотни наносекунд с 1601 года.
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return time.time() - (ticks / 10_000_000 - 11_644_473_600)
+
+
+def _note_page_ready() -> None:
+    """Первый запрос страницы окна: интерфейс загрузился и начал работать.
+
+    Пишем в журнал, через сколько секунд после запуска это случилось, —
+    по журналу видно, быстро ли открывается программа у человека, без
+    замеров со стороны.
+    """
+    global _page_ready_noted
+    if _page_ready_noted:
+        return
+    _page_ready_noted = True
+    with contextlib.suppress(Exception):
+        age = _process_age()
+        if age is not None:
+            logger.info("интерфейс открылся через %.2f с после запуска", age)
 
 
 def foreign_request(method: str, path: str, headers) -> str | None:
@@ -118,12 +161,33 @@ def _startup() -> None:
 
 async def _started() -> None:
     """Очередь, проверка инструментов и видеокарты."""
-    detected = binaries.detect_all()
-    for name, info in detected.items():
-        state = f"OK ({info.version})" if info.available else f"НЕ НАЙДЕН — {info.error}"
-        logger.info("%s: %s", name, state)
+    # Версии ffmpeg, загрузчиков и Deno — около секунды запусков. Окну они
+    # не нужны: интерфейс открывается, пока идёт проверка, а первая
+    # обработка, если опередит её, подождёт (`binaries.detect_all`).
+    async def check_tools() -> None:
+        detected = await asyncio.to_thread(binaries.detect_all)
+        for name, info in detected.items():
+            state = f"OK ({info.version})" if info.available else f"НЕ НАЙДЕН — {info.error}"
+            logger.info("%s: %s", name, state)
 
+        # Заставлять человека искать кнопку в настройках — плохая встреча.
+        # Чего не хватает, доустанавливаем сами и сразу.
+        if sys.platform == "win32":
+            from .core import pipeline
+
+            ffmpeg = detected.get("ffmpeg")
+            if not (ffmpeg and ffmpeg.available):
+                logger.info("ffmpeg не найден — запускаю автоматическую установку")
+                pipeline.submit_ffmpeg_install()
+
+            deno = detected.get("deno")
+            if not (deno and deno.available):
+                logger.info("Deno не найден — запускаю автоматическую установку")
+                pipeline.submit_deno_install()
+
+    # После очереди: доустановка ставит задачу в неё.
     await manager.start()
+    asyncio.create_task(check_tools())
 
     # Проверка видеокарты занимает пару секунд — делаем её в фоне, чтобы
     # окно открывалось сразу, а галочка «на видеокарте» появилась чуть позже.
@@ -153,20 +217,6 @@ async def _started() -> None:
 
     asyncio.create_task(tidy())
 
-    # Заставлять человека искать кнопку в настройках — плохая встреча.
-    # Чего не хватает, доустанавливаем сами и сразу.
-    if sys.platform == "win32":
-        from .core import pipeline
-
-        ffmpeg = detected.get("ffmpeg")
-        if not (ffmpeg and ffmpeg.available):
-            logger.info("ffmpeg не найден — запускаю автоматическую установку")
-            pipeline.submit_ffmpeg_install()
-
-        deno = detected.get("deno")
-        if not (deno and deno.available):
-            logger.info("Deno не найден — запускаю автоматическую установку")
-            pipeline.submit_deno_install()
 
 
 def create_app() -> FastAPI:
@@ -200,8 +250,10 @@ def create_app() -> FastAPI:
         имена содержат размер и время файла, поэтому они кэшируются надолго
         и остаются верными.
         """
-        response = await call_next(request)
         path = request.url.path
+        if path.startswith("/api") and request.headers.get("referer"):
+            _note_page_ready()
+        response = await call_next(request)
         if path.startswith("/api") and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
