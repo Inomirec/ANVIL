@@ -162,6 +162,55 @@ def child_env() -> dict[str, str]:
     return env
 
 
+def _process_started(pid: int | None = None) -> tuple[float, str] | None:
+    """Когда Windows запустила процесс и из какого он файла."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    handle = kernel32.GetCurrentProcess() if pid is None else kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
+            return None
+        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        name = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(name))
+        kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+        return ticks / 10_000_000 - 11_644_473_600, name.value
+    finally:
+        if pid is not None:
+            kernel32.CloseHandle(handle)
+
+
+def clicked_at() -> float | None:
+    """Когда человек запустил ANVIL.exe.
+
+    Собранный в один файл, он запускается дважды: сначала распаковывает
+    себя во временную папку, потом из неё же работает уже вторым процессом.
+    Начало — у первого, это наш родитель с тем же файлом.
+    """
+    with contextlib.suppress(Exception):
+        own = _process_started()
+        if not own:
+            return None
+        parent = _process_started(os.getppid())
+        if parent and Path(parent[1]).name.lower() == Path(own[1]).name.lower():
+            return min(own[0], parent[0])
+        return own[0]
+    return None
+
+
 def start_app(folder: Path, extra: list[str] | None = None) -> None:
     """Открывает саму программу, передавая ей наши аргументы.
 
@@ -169,9 +218,16 @@ def start_app(folder: Path, extra: list[str] | None = None) -> None:
     и без передачи дальше он бы просто потерялся.
     """
     python = installed_python(folder) or folder / "runtime" / "pythonw.exe"
+    env = os.environ.copy()
+    # Программа пишет в журнал, через сколько после запуска ANVIL.exe
+    # открылся интерфейс, — с распаковкой запускалки, которой ей не видно.
+    started = clicked_at()
+    if started:
+        env["SGH_CLICKED_AT"] = f"{started:.3f}"
     subprocess.Popen(
         [str(python), str(folder / "backend" / "run.py"), "--window", *(extra or [])],
         cwd=str(folder),
+        env=env,
         creationflags=CREATE_NO_WINDOW,
     )
 

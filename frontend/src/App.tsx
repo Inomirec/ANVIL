@@ -1,8 +1,10 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clapperboard, Download, Film, FolderTree, Info, Settings as SettingsIcon, WifiOff, X } from 'lucide-react'
 import { api } from './lib/api'
 import { useEvents } from './hooks/useEvents'
 import { useStore } from './store'
+import { ComposeTab } from './components/ComposeTab'
+import { DownloadPanel } from './components/DownloadPanel'
 import { ExportPanel } from './components/ExportPanel'
 import { FolderPicker } from './components/FolderPicker'
 import { setTooltipsEnabled } from './lib/tooltips'
@@ -23,35 +25,15 @@ import { JobQueue } from './components/JobQueue'
 import { AppUpdate } from './components/AppUpdate'
 import { MediaEditor, type TrimState } from './components/MediaEditor'
 import { emptyFades, type Fades } from './components/Timeline'
+import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
 import { TextContextMenu } from './components/TextContextMenu'
 import { Empty, SideColumn, Spinner } from './components/ui'
-
-// Монтаж, загрузка и окно настроек — отдельными кусками: при запуске окно
-// читает только то, что нужно для первого экрана, и открывается быстрее.
-// Остальное догружается само через пару секунд (`preloadParts`).
-const loadCompose = () => import('./components/ComposeTab')
-const loadDownload = () => import('./components/DownloadPanel')
-const loadSettings = () => import('./components/SettingsDialog')
-const ComposeTab = lazy(() => loadCompose().then((part) => ({ default: part.ComposeTab })))
-const DownloadPanel = lazy(() => loadDownload().then((part) => ({ default: part.DownloadPanel })))
-const SettingsDialog = lazy(() => loadSettings().then((part) => ({ default: part.SettingsDialog })))
-
-function preloadParts() {
-  for (const load of [loadCompose, loadDownload, loadSettings]) void load().catch(() => undefined)
-}
 
 type Tab = 'library' | 'download' | 'compose'
 
 export default function App() {
   useEvents()
-
-  // Первый экран уже нарисован — догружаем остальные вкладки, чтобы переход
-  // на них не ждал загрузки.
-  useEffect(() => {
-    const timer = setTimeout(preloadParts, 1500)
-    return () => clearTimeout(timer)
-  }, [])
 
   const bootstrap = useStore((state) => state.bootstrap)
   const ready = useStore((state) => state.ready)
@@ -281,13 +263,9 @@ export default function App() {
 
         <main className="min-w-0 flex-1 overflow-hidden">
           {tab === 'download' ? (
-            <Suspense fallback={null}>
-              <DownloadPanel />
-            </Suspense>
+            <DownloadPanel />
           ) : tab === 'compose' ? (
-            <Suspense fallback={null}>
-              <ComposeTab />
-            </Suspense>
+            <ComposeTab />
           ) : infoLoading ? (
             <div className="flex h-full items-center justify-center">
               <Spinner size={20} />
@@ -366,16 +344,14 @@ export default function App() {
 
       <TextContextMenu />
 
-      <Suspense fallback={null}>
-        <SettingsDialog
-          open={settingsOpen}
-          tab={settingsTab}
-          onClose={() => {
-            setSettingsOpen(false)
-            setSettingsTab(null)
-          }}
-        />
-      </Suspense>
+      <SettingsDialog
+        open={settingsOpen}
+        tab={settingsTab}
+        onClose={() => {
+          setSettingsOpen(false)
+          setSettingsTab(null)
+        }}
+      />
       <FolderPicker
         open={workspacePicker}
         onClose={() => setWorkspacePicker(false)}

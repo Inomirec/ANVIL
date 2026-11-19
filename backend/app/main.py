@@ -7,7 +7,6 @@ import contextlib
 import logging
 import os
 import sys
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -18,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, config
+from . import __version__, clock, config
 from .core import binaries
 from .core.events import bus
 from .core.jobs import manager
@@ -51,28 +50,6 @@ def _allowed_names() -> set[str]:
 _page_ready_noted = False
 
 
-def _process_age() -> float | None:
-    """Сколько секунд назад Windows запустила этот процесс."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    created, finished, kernel, user = (wintypes.FILETIME() for _ in range(4))
-    kernel32 = ctypes.windll.kernel32
-    # Описатель — 64-битный: без явных типов ctypes обрежет его до 32 бит.
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    handle = kernel32.GetCurrentProcess()
-    if not kernel32.GetProcessTimes(
-        handle, ctypes.byref(created), ctypes.byref(finished), ctypes.byref(kernel), ctypes.byref(user)
-    ):
-        return None
-    # FILETIME — сотни наносекунд с 1601 года.
-    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
-    return time.time() - (ticks / 10_000_000 - 11_644_473_600)
-
-
 def _note_page_ready() -> None:
     """Первый запрос страницы окна: интерфейс загрузился и начал работать.
 
@@ -84,10 +61,7 @@ def _note_page_ready() -> None:
     if _page_ready_noted:
         return
     _page_ready_noted = True
-    with contextlib.suppress(Exception):
-        age = _process_age()
-        if age is not None:
-            logger.info("интерфейс открылся через %.2f с после запуска", age)
+    clock.note("интерфейс открылся")
 
 
 def foreign_request(method: str, path: str, headers) -> str | None:
@@ -216,6 +190,8 @@ async def _started() -> None:
             await asyncio.sleep(6 * 3600)
 
     asyncio.create_task(tidy())
+
+    clock.note("сервер готов")
 
 
 

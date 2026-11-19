@@ -654,6 +654,11 @@ def launch_window(url: str, port: int, server_up, server_failed) -> str:
     if sys.platform == "win32":
         window.events.shown += lambda: _custom_titlebar(window)
 
+    # Когда окно стало видно — для записи о скорости открытия в журнале.
+    from app import clock
+
+    window.events.shown += lambda: clock.note("окно показалось")
+
     # Перетаскивание файлов из проводника. Ждём именно загрузки страницы:
     # обработчик вешается на её document, а до этого вешать не на что.
     window.events.loaded += _on_app_page(window, url, lambda: _enable_file_drop(window))
