@@ -241,7 +241,11 @@ export function Segmented<T extends string>({
     ] ?? 'grid-cols-4'
 
   return (
-    <div className={`${fit ? 'flex' : `grid ${columns}`} gap-1 rounded-xl bg-surface-2 p-1 ${className}`}>
+    <div
+      className={`${fit ? 'flex' : `grid ${columns}`} ${
+        perRow > 4 ? 'gap-0.5' : 'gap-1'
+      } rounded-xl bg-surface-2 p-1 ${className}`}
+    >
       {options.map((option) => (
         <button
           key={option.value}
@@ -252,8 +256,10 @@ export function Segmented<T extends string>({
           className={`flex min-w-0 ${fit ? 'flex-auto' : ''} rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
             stacked
               ? 'flex-col items-center justify-center gap-0.5 px-1 py-2 text-[12px]'
-              : `items-center justify-center gap-1 px-1 py-1.5 ${
-                  perRow > 4 ? 'text-[11px]' : 'text-[12px]'
+              : `items-center justify-center gap-1 ${
+                  perRow > 4
+                    ? 'px-0.5 py-1.5 text-[11px] tracking-tight'
+                    : 'px-1 py-1.5 text-[12px]'
                 }`
           } ${
             value === option.value

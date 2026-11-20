@@ -156,8 +156,6 @@ export function DownloadPanel() {
   // Язык озвучки и субтитры — тоже привычка, а не настройка одной ссылки.
   const [audioLanguage, setAudioLanguage] = useState(() => loadPrefs().downloadAudioLanguage ?? '')
   const [subtitles, setSubtitles] = useState(() => loadPrefs().downloadSubtitles ?? '')
-  const [subtitlesFile, setSubtitlesFile] = useState(() => loadPrefs().downloadSubtitlesFile ?? true)
-  const [subtitlesEmbed, setSubtitlesEmbed] = useState(() => loadPrefs().downloadSubtitlesEmbed ?? false)
   // Увеличенная картинка поста — чтобы разглядеть, прежде чем выбрать.
   const [zoomed, setZoomed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -301,9 +299,14 @@ export function DownloadPanel() {
     audio_codec: sound,
     audio_quality: audioFormat === 'best' ? 0 : audioQuality,
     audio_language: audioLanguage,
-    subtitles: mode === 'audio' || mode === 'images' ? '' : (subtitles || (mode === 'subtitles' ? 'ru' : '')),
-    subtitles_file: mode === 'subtitles' ? true : subtitlesFile,
-    subtitles_embed: mode === 'subtitles' ? false : subtitlesEmbed,
+    subtitles:
+      mode === 'audio' || mode === 'images'
+        ? ''
+        : mode === 'subtitles'
+          ? (subtitles || 'ru')
+          : subtitles,
+    subtitles_file: mode === 'subtitles',
+    subtitles_embed: mode !== 'subtitles' && Boolean(subtitles),
   }
 
   async function start() {
@@ -582,7 +585,7 @@ export function DownloadPanel() {
                 ]}
               />
               <Choice
-                label="Язык звука"
+                label="Озвучка"
                 hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
                 value={audioLanguage}
                 options={AUDIO_LANGUAGES}
@@ -679,7 +682,7 @@ export function DownloadPanel() {
               </div>
               <div className="flex gap-2">
                 <Choice
-                  label="Язык звука"
+                  label="Озвучка"
                   hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
                   value={audioLanguage}
                   options={AUDIO_LANGUAGES}
@@ -690,7 +693,7 @@ export function DownloadPanel() {
                 />
                 <Choice
                   label="Субтитры"
-                  hint="Обычные субтитры выбранного языка, а нет их — автоматические. У скачанного отрезка — только реплики этого отрезка"
+                  hint="Обычные субтитры выбранного языка, а нет их — автоматические. Вшиваются дорожкой прямо в ролик"
                   value={subtitles}
                   options={SUBTITLE_LANGUAGES}
                   onChange={(value) => {
@@ -699,28 +702,6 @@ export function DownloadPanel() {
                   }}
                 />
               </div>
-              {subtitles && (
-                <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
-                  <Toggle
-                    checked={subtitlesFile}
-                    onChange={(value) => {
-                      setSubtitlesFile(value)
-                      savePrefs({ downloadSubtitlesFile: value })
-                    }}
-                    label="Файлом рядом"
-                    hint="Субтитры файлом .srt рядом с роликом, с тем же именем — плееры подхватывают его сами"
-                  />
-                  <Toggle
-                    checked={subtitlesEmbed}
-                    onChange={(value) => {
-                      setSubtitlesEmbed(value)
-                      savePrefs({ downloadSubtitlesEmbed: value })
-                    }}
-                    label="Вшить в ролик"
-                    hint="Субтитры дорожкой внутри файла: их включают и выключают в плеере. Картинку это не трогает"
-                  />
-                </div>
-              )}
             </Section>
           ) : null}
 

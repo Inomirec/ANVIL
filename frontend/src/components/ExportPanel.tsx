@@ -464,16 +464,7 @@ export function ExportPanel({
           <>
           {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
           <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />
-          {/* Движущаяся картинка — из отрезка открытого ролика. */}
-          {file.kind === 'video' && (
-            <MediaAnimation
-              source={file.path}
-              start={trim.in}
-              end={trim.out}
-              total={total}
-              outputDir={intoSubfolder ? null : parentDir(file.path)}
-            />
-          )}
+          {/* GIF / WebP скрыт из инструментов до переноса в ручные настройки видеокодеков */}
           </>
         ) : (
         <>
