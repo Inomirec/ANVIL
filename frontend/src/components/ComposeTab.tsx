@@ -65,6 +65,12 @@ import { Button, ColumnTabs, Dropdown, IconButton, QuietHints, Section, Segmente
 /** Имя готового файла, если поле оставили пустым. */
 const DEFAULT_NAME = 'Project'
 
+function shortDirName(path: string | null): string {
+  if (!path) return 'Папка'
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : path
+}
+
 /**
  * Значок занятости у курсора.
  *
@@ -1406,45 +1412,51 @@ export function ComposeTab() {
           {/* Добавить эффект, обрезку, маску — неброско, над сборкой: большая
               кнопка наверху колонки забирала на себя всё внимание. */}
           {mediaClip && !textClip && !fillClip && <ClipAddBar clip={mediaClip} />}
-          {/* Имя и папка — одной строкой: это про один и тот же файл. */}
-          <div className="flex items-center gap-2">
-            <input
-              className="field min-w-0 flex-1"
-              value={outputName}
-              onChange={(event) => setOutputName(event.target.value)}
-              placeholder={DEFAULT_NAME}
-              title={`Имя готового файла. Пустое — «${DEFAULT_NAME}»`}
-            />
-            <button
-              type="button"
-              onClick={() => setPickingFolder(true)}
-              title={`Куда сохранить: ${outputDir ?? defaultOut ?? 'папку выберет программа'}`}
-              className="field flex w-[42px] shrink-0 items-center justify-center px-0 hover:border-line"
-            >
-              <FolderOpen size={15} className="text-accent-soft" />
-            </button>
-          </div>
-          <div className="flex items-center gap-1">
-            <p
-              className="min-w-0 flex-1 truncate text-[10.5px] text-ink-faint"
-              title={outputDir ?? defaultOut ?? undefined}
-            >
-              {outputDir ?? defaultOut ?? 'папку выберет программа'}
-            </p>
-            {outputDir && (
-              <button
-                type="button"
-                title="Вернуть папку рядом с первым файлом монтажа"
-                onClick={() => {
-                  setOutputDir(null)
-                  localStorage.removeItem('sgh.composeOut')
-                }}
-                className="shrink-0 rounded p-0.5 text-ink-faint hover:text-ink-dim"
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
+          {/* Имя и папка в одно поле: папка слева, имя файла и расширение справа */}
+          {(() => {
+            const targetDir = outputDir ?? defaultOut
+            return (
+              <div className="field flex items-center p-0 overflow-hidden focus-within:border-accent hover:border-line">
+                <div className="flex max-w-[45%] shrink-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => setPickingFolder(true)}
+                    title={`Куда сохранить: ${targetDir ?? 'папка по умолчанию'}. Нажмите, чтобы выбрать другую`}
+                    className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-ink-dim hover:bg-surface-3 hover:text-ink transition-colors"
+                  >
+                    <FolderOpen size={14} className="shrink-0 text-accent-soft" />
+                    <span className="truncate font-mono text-[11.5px]">
+                      {shortDirName(targetDir)}
+                    </span>
+                  </button>
+                  {outputDir && (
+                    <button
+                      type="button"
+                      title="Вернуть папку по умолчанию"
+                      onClick={() => {
+                        setOutputDir(null)
+                        localStorage.removeItem('sgh.composeOut')
+                      }}
+                      className="mr-1 rounded p-0.5 text-ink-faint hover:text-ink"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+                <span className="h-4 w-px bg-line-soft shrink-0" />
+                <input
+                  className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-[12.5px] text-ink outline-none"
+                  value={outputName}
+                  onChange={(event) => setOutputName(event.target.value)}
+                  placeholder={DEFAULT_NAME}
+                  title={`Имя готового файла. Пустое — «${DEFAULT_NAME}»`}
+                />
+                <span className="pr-2.5 select-none font-mono text-[11px] text-ink-faint">
+                  .{render.container}
+                </span>
+              </div>
+            )
+          })()}
         </div>
 
         <div className="flex items-stretch gap-2 border-t border-line-soft px-4 py-3">
