@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { Search, Sparkles, X } from 'lucide-react'
 import {
   captionsFromSpeech,
   openSettings,
@@ -15,14 +15,15 @@ import { Button, Section, Segmented, Spinner, Toggle } from './ui'
 import { Choice } from './ComposeRender'
 import { PhraseShapeFields, shapeFields, usePhraseShape } from './PhraseShape'
 
-const WORDS_KEY = 'sgh.speechWords'
 const TIMED_KEY = 'sgh.speechTimed'
+const TARGET_KEY = 'sgh.speechTarget'
 
-function remembered(key: string): boolean {
+function remembered(key: string, fallback = false): boolean {
   try {
-    return localStorage.getItem(key) === '1'
+    const val = localStorage.getItem(key)
+    return val !== null ? val === '1' : fallback
   } catch {
-    return false
+    return fallback
   }
 }
 
@@ -33,6 +34,8 @@ function remember(key: string, value: boolean) {
     // Без памяти выбор проживёт до перезапуска.
   }
 }
+
+type SpeechTarget = 'timeline' | 'srt'
 
 /**
  * Речь монтажа: субтитры на таймлайн и файлом, поиск по словам.
@@ -46,8 +49,14 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const setPlayhead = useCompose((state) => state.setPlayhead)
   const fps = useCompose((state) => state.fps)
   const marked = useCompose((state) => state.renderIn !== null || state.renderOut !== null)
-  const [words, setWords] = useState(() => remembered(WORDS_KEY))
   const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
+  const [target, setTarget] = useState<SpeechTarget>(() => {
+    try {
+      return localStorage.getItem(TARGET_KEY) === 'srt' ? 'srt' : 'timeline'
+    } catch {
+      return 'timeline'
+    }
+  })
   const [shape, setShape] = usePhraseShape()
   const languageCode = useCompose((state) => state.speechLanguage)
   const setLanguage = useCompose((state) => state.setSpeechLanguage)
@@ -70,6 +79,33 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   async function find() {
     if (!query.trim()) return
     setHits(await searchSpeech(query))
+  }
+
+  const chooseTarget = (next: SpeechTarget) => {
+    setTarget(next)
+    try {
+      localStorage.setItem(TARGET_KEY, next)
+    } catch {
+      // Без памяти выбор проживёт до перезапуска.
+    }
+  }
+
+  const handleCreate = () => {
+    const isOneWord = shape.limit === 1
+    if (target === 'timeline') {
+      void captionsFromSpeech({
+        words: isOneWord,
+        timed: timed && !isOneWord,
+        ...shapeFields(shape),
+      })
+    } else {
+      void srtFromSpeech({
+        words: isOneWord,
+        directory,
+        name,
+        ...shapeFields(shape),
+      })
+    }
   }
 
   return (
@@ -105,19 +141,10 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               onChange={setTrack}
             />
           </div>
-          <Segmented
-            value={words ? 'words' : 'phrases'}
-            onChange={(value) => {
-              setWords(value === 'words')
-              remember(WORDS_KEY, value === 'words')
-            }}
-            options={[
-              { value: 'phrases', label: 'Фразами', title: 'Субтитр — фраза: до конца предложения, паузы или двух строк' },
-              { value: 'words', label: 'По слову', title: 'Субтитр — одно слово, как в коротких роликах' },
-            ]}
-          />
-          {!words && <PhraseShapeFields shape={shape} onChange={setShape} />}
-          {!words && (
+
+          <PhraseShapeFields shape={shape} onChange={setShape} />
+
+          {shape.limit !== 1 && (
             <Toggle
               checked={timed}
               onChange={(value) => {
@@ -128,25 +155,42 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
             />
           )}
-          <div className="grid grid-cols-2 gap-1.5">
+
+          <div className="space-y-1.5 pt-0.5">
+            <Segmented<SpeechTarget>
+              value={target}
+              onChange={chooseTarget}
+              options={[
+                {
+                  value: 'timeline',
+                  label: 'На таймлайн',
+                  title: 'Надписи фразами речи — новой дорожкой сверху монтажа',
+                },
+                {
+                  value: 'srt',
+                  label: 'Файлом .srt',
+                  title: 'Субтитры отдельным файлом рядом с готовым роликом',
+                },
+              ]}
+            />
             <Button
+              tone="primary"
               disabled={busy}
-              title={`Надписи по ${words ? 'словам' : 'фразам'} речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`}
-              onClick={() => void captionsFromSpeech({ words, timed, ...shapeFields(shape) })}
+              onClick={handleCreate}
+              className="w-full py-2.5 font-medium"
+              title={
+                target === 'timeline'
+                  ? `Надписи по речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`
+                  : `Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`
+              }
             >
-              {busy && <Spinner size={13} />}
-              На таймлайн
-            </Button>
-            <Button
-              disabled={busy}
-              title={`Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`}
-              onClick={() => void srtFromSpeech({ words, directory, name, ...shapeFields(shape) })}
-            >
-              Файлом .srt
+              {busy ? <Spinner size={14} /> : <Sparkles size={14} className="text-white" />}
+              Создать субтитры
             </Button>
           </div>
+
           <form
-            className="flex items-center gap-1.5"
+            className="flex items-center gap-1.5 pt-1"
             onSubmit={(event) => {
               event.preventDefault()
               void find()

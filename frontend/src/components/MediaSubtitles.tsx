@@ -63,8 +63,8 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
             options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
             onChange={setLanguage}
           />
-          <Button onClick={() => void run()} className="w-full">
-            <FileText size={13} />
+          <Button tone="primary" onClick={() => void run()} className="w-full py-2.5 font-medium">
+            <FileText size={14} />
             {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}
           </Button>
         </div>
