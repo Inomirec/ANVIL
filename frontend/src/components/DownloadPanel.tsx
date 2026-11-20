@@ -86,7 +86,7 @@ const CONTAINERS: { value: Container; label: string; title: string }[] = [
   { value: 'mp4', label: 'MP4', title: 'Открывается везде, в том числе во встроенном плеере программы' },
   { value: 'mkv', label: 'MKV', title: 'Берёт любые дорожки сайта без переупаковки. Телефоны и монтажные программы открывают его хуже' },
   { value: 'webm', label: 'WebM', title: 'Для сайтов: внутри только VP9 или AV1 с Opus. Если у ролика таких дорожек нет, файл соберётся в MKV' },
-  { value: 'auto', label: 'Как у сайта', title: 'Без приведения: файл в том виде, в каком его отдаёт сайт' },
+  { value: 'auto', label: 'Авто', title: 'Без приведения: файл в том виде, в каком его отдаёт сайт' },
 ]
 
 const CODECS: { value: Codec; label: string; title: string }[] = [
@@ -547,9 +547,9 @@ export function DownloadPanel() {
                 { value: 'video', label: 'Видео' },
                 { value: 'audio', label: 'Звук' },
                 {
-                  // «Кадры» — как в фильтре медиатеки: «Картинки» не влезали.
+                  // «Картинки» не влезали, а «Кадры» не говорили, что речь о картинках.
                   value: 'images',
-                  label: 'Кадры',
+                  label: 'Пикчи',
                   title: 'Картинки: по ссылке на пост — его картинки, по ссылке на видео — превью ролика',
                 },
               ]}
@@ -702,21 +702,6 @@ export function DownloadPanel() {
             </Section>
           ) : null}
 
-          <Section title="Куда скачивать">
-            {/* Папку меняют часто — значит она должна быть на виду,
-                а не строчкой мелким шрифтом под кнопкой. */}
-            <button
-              type="button"
-              onClick={() => setFolderPicker(true)}
-              className="flex w-full items-center gap-2 rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-surface-3"
-            >
-              <FolderOpen size={14} className="shrink-0 text-ink-faint" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-dim">
-                {settings?.download.directory ?? `${settings?.resolvedWorkspace ?? ''}\Скачанное`}
-              </span>
-            </button>
-          </Section>
-
           <Section
             title="Доп настройки"
             id="download.extra"
@@ -748,7 +733,21 @@ export function DownloadPanel() {
           </Section>
 
         </div>
-        <div className="border-t border-line-soft bg-surface px-4 py-3">
+        <div className="space-y-2 border-t border-line-soft bg-surface px-4 py-3">
+        {/* Куда скачивать — над кнопкой, как папка готового файла в монтаже:
+            среди кодеков и галочек её не находили и не понимали, куда
+            всё скачалось. */}
+        <button
+          type="button"
+          onClick={() => setFolderPicker(true)}
+          title="Куда скачивать — нажмите, чтобы выбрать другую папку"
+          className="field flex w-full items-center gap-2 text-left hover:border-line"
+        >
+          <FolderOpen size={15} className="shrink-0 text-accent-soft" />
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-dim">
+            {settings?.download.directory ?? `${settings?.resolvedWorkspace ?? ''}\Скачанное`}
+          </span>
+        </button>
         <Button
           tone="primary"
           className="w-full py-2.5"

@@ -840,7 +840,7 @@ export function ExportPanel({
                 : 'Перевести в видео'
               : streamCopy
               ? 'Обрезать без сжатия'
-              : 'Обрезать и сжать'}
+              : 'Обработать'}
         </Button>
 
         {others.length > 0 && (

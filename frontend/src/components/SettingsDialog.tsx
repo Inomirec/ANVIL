@@ -1286,7 +1286,7 @@ function StorageRow() {
       <span className="text-[12.5px] text-ink-dim" title={details}>
         {data ? (
           <>
-            Запасы программы: <span className="font-mono text-ink">{humanSize(own)}</span>
+            Временные файлы: <span className="font-mono text-ink">{humanSize(own)}</span>
           </>
         ) : (
           <span className="flex items-center gap-2 text-ink-faint">

@@ -63,7 +63,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
     label: `${number} · ${track.name || (track.kind === 'audio' ? 'Звук' : 'Видео')}`,
   }))
   const listenedLabel =
-    trackOptions.find((item) => item.value === listened)?.label ?? 'В монтаже нет звука'
+    trackOptions.find((item) => item.value === listened)?.label ?? 'Отсутствует'
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<{ time: number; text: string }[] | null>(null)
 

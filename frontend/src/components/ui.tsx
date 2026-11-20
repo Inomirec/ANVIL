@@ -411,7 +411,9 @@ export function ColumnTabs({ value, onChange }: { value: ColumnTab; onChange: (t
     { value: 'tools', label: 'Инструменты' },
   ]
   return (
-    <div className="flex shrink-0 gap-5 border-b border-line-soft px-4" role="tablist">
+    // Две равные половины во всю ширину колонки: переключатель главнее всего,
+    // что под ним, и в углу он терялся.
+    <div className="flex shrink-0 border-b border-line-soft px-4" role="tablist">
       {tabs.map((tab) => (
         <button
           key={tab.value}
@@ -419,7 +421,7 @@ export function ColumnTabs({ value, onChange }: { value: ColumnTab; onChange: (t
           role="tab"
           aria-selected={value === tab.value}
           onClick={() => onChange(tab.value)}
-          className={`-mb-px border-b-2 py-2.5 text-[12.5px] transition-colors ${
+          className={`-mb-px flex-1 border-b-2 py-2.5 text-center text-[13.5px] font-semibold transition-colors ${
             value === tab.value
               ? 'border-accent text-ink'
               : 'border-transparent text-ink-dim hover:text-ink'

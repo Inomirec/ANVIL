@@ -12,7 +12,7 @@ import {
   Play,
   RotateCw,
   Search,
-  Trash2,
+  Eraser,
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
@@ -1469,15 +1469,15 @@ export function ComposeTab() {
           </Button>
           <Button
             className="w-[42px] shrink-0 px-0"
-            title="Очистить таймлайн"
+            title="Очистить таймлайн: убрать все клипы. Сохранённые проекты и сами файлы остаются"
             disabled={!clips}
             onClick={() => {
-              if (confirm('Убрать с таймлайна все клипы? Сами файлы останутся на месте.')) {
+              if (confirm('Убрать с таймлайна все клипы? Сами файлы и сохранённые проекты останутся на месте.')) {
                 clearAll()
               }
             }}
           >
-            <Trash2 size={15} />
+            <Eraser size={15} />
           </Button>
         </div>
       </SideColumn>

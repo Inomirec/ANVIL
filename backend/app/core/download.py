@@ -907,7 +907,7 @@ def explain_failure(text: str) -> str:
         if found and looks_like_video(found.group(0)):
             return (
                 "Это ссылка на видео, а не на пост с картинками.\n"
-                "Выберите вверху «Видео» вместо «Кадров» и попробуйте снова.\n\n"
+                "Выберите вверху «Видео», а не «Пикчи», и попробуйте снова.\n\n"
                 + text
             )
         return (
