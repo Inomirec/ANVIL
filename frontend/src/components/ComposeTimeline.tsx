@@ -1245,7 +1245,7 @@ export function ComposeTimeline({
             volume={player.volume}
             muted={player.volume === 0}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}% — на готовый файл не влияет`}
-            popupClassName="@[800px]:hidden"
+            popupClassName="@[700px]:hidden"
             onMute={() => {
               if (player.volume > 0) {
                 heardBefore.current = player.volume
@@ -1261,7 +1261,7 @@ export function ComposeTimeline({
             value={Math.round(player.volume * 100)}
             onChange={(event) => player.setVolume(Number(event.target.value) / 100)}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}%`}
-            className="ml-0.5 hidden w-[64px] @[800px]:block"
+            className="ml-0.5 hidden w-[64px] @[700px]:block"
           />
         </div>
 

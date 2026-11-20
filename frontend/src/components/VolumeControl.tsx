@@ -58,14 +58,12 @@ export function VolumeControl({
         {shown === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
       </IconButton>
       {(open || dragging) && (
-        // Отступ снизу — прозрачный мостик: курсор идёт от значка к
-        // ползунку и не теряет его по дороге.
-        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 pb-1 ${popupClassName}`}>
-          <span className="flex w-[34px] select-none flex-col items-center gap-1.5 rounded-xl border border-line bg-surface-2 px-1 pb-2 pt-1.5 shadow-xl">
+        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 ${popupClassName}`}>
+          <span className="flex w-[34px] select-none flex-col items-center gap-1.5 border border-line bg-surface-2 px-1 pb-2 pt-1.5 shadow-xl">
             <span className="font-mono text-[10px] tabular-nums text-ink-dim">{Math.round(shown * 100)}</span>
             <div
               ref={bar}
-              className="relative h-24 w-1.5 cursor-pointer rounded-full bg-surface-3"
+              className="relative h-24 w-1.5 cursor-pointer bg-surface-3"
               onPointerDown={(event) => {
                 event.currentTarget.setPointerCapture(event.pointerId)
                 setDragging(true)
@@ -77,13 +75,15 @@ export function VolumeControl({
               onPointerUp={() => setDragging(false)}
               onLostPointerCapture={() => setDragging(false)}
             >
-              <div className="absolute inset-x-0 bottom-0 rounded-full bg-accent" style={{ height: `${shown * 100}%` }} />
+              <div className="absolute inset-x-0 bottom-0 bg-accent" style={{ height: `${shown * 100}%` }} />
               <div
-                className="absolute left-1/2 h-3 w-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-ink shadow"
+                className="absolute left-1/2 h-1.5 w-3.5 -translate-x-1/2 translate-y-1/2 bg-ink shadow"
                 style={{ bottom: `${shown * 100}%` }}
               />
             </div>
           </span>
+          {/* Мостик до самой иконки, чтобы перехватывать курсор и не цеплять край таймлайна */}
+          <span className="absolute -bottom-1.5 inset-x-0 h-1.5 bg-transparent" />
         </span>
       )}
     </span>
