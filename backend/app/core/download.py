@@ -360,11 +360,12 @@ def _with_tracks(
         if preferred:
             args[index] = f"{preferred}/{selector}"
     if subtitles and (as_file or embed):
+        sub_langs = "all" if subtitles == "all" else ",".join(_SUB_VARIANTS.get(subtitles, [subtitles]))
         args += [
             "--write-subs", "--write-auto-subs",
             # Коды — списком, а не шаблоном: yt-dlp сравнивает без учёта
             # регистра, и «ru-[A-Z]…» ловил и переводы «ru-ar».
-            "--sub-langs", ",".join(_SUB_VARIANTS.get(subtitles, [subtitles])),
+            "--sub-langs", sub_langs,
             # Рядом — обычным .srt: его открывает любой плеер и монтажная
             # программа, в отличие от .vtt и .json3, которые отдаёт сайт.
             "--convert-subs", "srt",
@@ -457,6 +458,9 @@ def build_ytdlp_args(
     if mode == "thumbnail":
         # Превью ролика вместо ролика: «Картинки» по ссылке на видео.
         args += ["--skip-download", "--write-thumbnail"]
+    elif mode == "subtitles":
+        # Только субтитры, без ролика: режим «Сабы».
+        args += ["--skip-download"]
     elif mode == "audio":
         args += ["-f", "bestaudio/best", "-x"]
         if audio_format != "best":
@@ -587,7 +591,14 @@ async def run_ytdlp(
     # Только верхний уровень: превью ложится рядом с роликом, а обходить всё
     # «Скачанное» ради него незачем.
     pictures = mode == "thumbnail"
-    before = await asyncio.to_thread(_pictures_in, output_dir) if pictures else set()
+    only_subs = mode == "subtitles"
+    before = (
+        await asyncio.to_thread(_pictures_in, output_dir)
+        if pictures
+        else await asyncio.to_thread(_subs_in, output_dir)
+        if only_subs
+        else set()
+    )
     handle, tmp_name = tempfile.mkstemp(suffix=".txt", prefix="sgh-dl-")
     os.close(handle)
     print_file = Path(tmp_name)
@@ -656,11 +667,23 @@ async def run_ytdlp(
     if pictures:
         fresh = await asyncio.to_thread(_pictures_in, output_dir)
         files += sorted(fresh - before - set(files))
+    elif only_subs:
+        fresh = await asyncio.to_thread(_subs_in, output_dir)
+        new_subs = sorted(fresh - before - set(files))
+        if section:
+            start, end = section
+            for sub in new_subs:
+                text = sub.read_text("utf-8", errors="replace")
+                sub.write_text(_shift_srt(text, start or 0.0, end), "utf-8")
+        files += new_subs
 
     if code != 0 and not files:
         tail = "\n".join(errors[-4:]) or f"yt-dlp завершился с кодом {code}"
         raise failure(tail)
-    if subtitles and (subtitles_file or subtitles_embed) and files:
+    if only_subs and not files:
+        label = "Субтитров у ролика нет" if subtitles == "all" else f"Субтитров «{subtitles}» у ролика нет"
+        raise failure(label)
+    if subtitles and (subtitles_file or subtitles_embed) and files and not only_subs:
         await _finish_subtitles(ctx, files, subtitles, section, subtitles_file, subtitles_embed)
     return files
 
@@ -721,7 +744,8 @@ async def _finish_subtitles(
     for video in [path for path in files if path.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}]:
         subs = sorted(video.parent.glob(f"{glob.escape(video.stem)}.*.srt"))
         if not subs:
-            ctx.log(f"Субтитров «{language}» у ролика нет — скачан без них")
+            msg = "Субтитров у ролика нет — скачан без них" if language == "all" else f"Субтитров «{language}» у ролика нет — скачан без них"
+            ctx.log(msg)
             continue
         if section:
             start, end = section
@@ -1293,6 +1317,14 @@ def _pictures_in(folder: Path) -> set[Path]:
     """Картинки прямо в папке, без подпапок. Зовётся только из потока."""
     try:
         return {p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _PICTURE_EXT}
+    except OSError:
+        return set()
+
+
+def _subs_in(folder: Path) -> set[Path]:
+    """Файлы субтитров прямо в папке, без подпапок. Зовётся только из потока."""
+    try:
+        return {p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".srt"}
     except OSError:
         return set()
 

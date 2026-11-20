@@ -56,6 +56,7 @@ const AUDIO_LANGUAGES = [
 ]
 const SUBTITLE_LANGUAGES = [
   { value: '', label: 'Нет' },
+  { value: 'all', label: 'Все доступные', title: 'Все субтитры, которые есть у ролика' },
   ...LANGUAGES.map((item) => ({
     ...item,
     title: 'Обычные субтитры этого языка, а нет их — автоматические. Нет и тех — ролик скачается без субтитров',
@@ -108,7 +109,7 @@ const CODECS: { value: Codec; label: string; title: string }[] = [
   { value: 'av1', label: 'AV1', title: 'Лучшее сжатие: файл легче при той же картинке. Если у ролика AV1 нет, скачается лучшее, что есть' },
 ]
 
-type Mode = 'auto' | 'video' | 'audio' | 'images'
+type Mode = 'auto' | 'video' | 'audio' | 'images' | 'subtitles'
 
 interface Row {
   id: number
@@ -300,9 +301,9 @@ export function DownloadPanel() {
     audio_codec: sound,
     audio_quality: audioFormat === 'best' ? 0 : audioQuality,
     audio_language: audioLanguage,
-    subtitles: mode === 'audio' ? '' : subtitles,
-    subtitles_file: subtitlesFile,
-    subtitles_embed: subtitlesEmbed,
+    subtitles: mode === 'audio' || mode === 'images' ? '' : (subtitles || (mode === 'subtitles' ? 'ru' : '')),
+    subtitles_file: mode === 'subtitles' ? true : subtitlesFile,
+    subtitles_embed: mode === 'subtitles' ? false : subtitlesEmbed,
   }
 
   async function start() {
@@ -314,7 +315,7 @@ export function DownloadPanel() {
     // Одна ссылка на пост с несколькими вложениями — сначала спрашиваем,
     // что именно скачивать. Для пачки ссылок так делать нельзя: человек
     // утонет в окнах выбора, поэтому там качаем всё.
-    if (filled.length === 1 && galleryReady && mode !== 'video' && mode !== 'audio') {
+    if (filled.length === 1 && galleryReady && mode !== 'video' && mode !== 'audio' && mode !== 'subtitles') {
       setProbing(true)
       try {
         const found = await api.probeGallery(filled[0].url.trim())
@@ -552,6 +553,11 @@ export function DownloadPanel() {
                   label: 'Пикчи',
                   title: 'Картинки: по ссылке на пост — его картинки, по ссылке на видео — превью ролика',
                 },
+                {
+                  value: 'subtitles',
+                  label: 'Сабы',
+                  title: 'Только субтитры: скачать файл .srt без самого ролика',
+                },
               ]}
             />
           </Section>
@@ -597,6 +603,22 @@ export function DownloadPanel() {
                   }}
                 />
               )}
+            </Section>
+          ) : mode === 'subtitles' ? (
+            <Section title="Субтитры">
+              <Choice
+                label="Язык субтитров"
+                hint="Какие субтитры скачать. Обычные субтитры этого языка, а нет их — автоматические"
+                value={subtitles || 'ru'}
+                options={SUBTITLE_LANGUAGES.filter((item) => item.value !== '')}
+                onChange={(value) => {
+                  setSubtitles(value)
+                  savePrefs({ downloadSubtitles: value })
+                }}
+              />
+              <p className="text-[11px] leading-snug text-ink-faint">
+                Скачается только .srt, без ролика. Обычные субтитры, а нет их — автоматические.
+              </p>
             </Section>
           ) : mode !== 'images' ? (
             <Section
@@ -763,7 +785,9 @@ export function DownloadPanel() {
             ? 'Смотрю, что в посте…'
             : gallery
               ? `Скачать выбранные (${picked.length})`
-              : `Скачать ${filled.length > 1 ? `(${filled.length})` : ''}`}
+              : mode === 'subtitles'
+                ? `Скачать субтитры ${filled.length > 1 ? `(${filled.length})` : ''}`
+                : `Скачать ${filled.length > 1 ? `(${filled.length})` : ''}`}
         </Button>
         </div>
       </SideColumn>

@@ -286,7 +286,7 @@ class DownloadItem(BaseModel):
 class DownloadRequest(BaseModel):
     items: list[DownloadItem] = Field(min_length=1)
     #: ``auto`` сам решает по ссылке; остальные режимы принудительные.
-    mode: Literal["auto", "video", "audio", "images"] = "auto"
+    mode: Literal["auto", "video", "audio", "images", "subtitles"] = "auto"
     output_dir: str | None = None
     #: Ограничение высоты кадра при скачивании (0 = максимум).
     max_height: int = 0

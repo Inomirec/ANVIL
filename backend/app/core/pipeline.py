@@ -730,7 +730,7 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
         if mode == "auto":
             images = download.looks_like_gallery(url) or download.looks_like_image(url)
             mode = "images" if images else "video"
-        if mode in {"video", "audio"} and download.looks_like_image(url):
+        if mode in {"video", "audio", "subtitles"} and download.looks_like_image(url):
             # Иначе yt-dlp честно «скачивал видео» из картинки: выходил ролик с
             # чёрным экраном, а со звуком — непонятная ошибка ffprobe.
             raise RuntimeError(
@@ -755,6 +755,14 @@ def submit_download(request: DownloadRequest, item: DownloadItem) -> Job:
         files: list[Path] = []
         if mode == "thumbnail":
             files = await download.run_ytdlp(ctx, url, target, mode="thumbnail")
+        elif mode == "subtitles":
+            files = await download.run_ytdlp(
+                ctx, url, target,
+                mode="subtitles", max_height=0,
+                audio_format="", section=section,
+                subtitles=request.subtitles or "ru",
+                subtitles_file=True, subtitles_embed=False,
+            )
         elif mode == "images":
             try:
                 try:
