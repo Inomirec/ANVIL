@@ -1417,32 +1417,17 @@ export function ComposeTab() {
             const targetDir = outputDir ?? defaultOut
             return (
               <div className="field flex items-center p-0 overflow-hidden focus-within:border-accent hover:border-line">
-                <div className="flex max-w-[45%] shrink-0 items-center">
-                  <button
-                    type="button"
-                    onClick={() => setPickingFolder(true)}
-                    title={`Куда сохранить: ${targetDir ?? 'папка по умолчанию'}. Нажмите, чтобы выбрать другую`}
-                    className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-ink-dim hover:bg-surface-3 hover:text-ink transition-colors"
-                  >
-                    <FolderOpen size={14} className="shrink-0 text-accent-soft" />
-                    <span className="truncate font-mono text-[11.5px]">
-                      {shortDirName(targetDir)}
-                    </span>
-                  </button>
-                  {outputDir && (
-                    <button
-                      type="button"
-                      title="Вернуть папку по умолчанию"
-                      onClick={() => {
-                        setOutputDir(null)
-                        localStorage.removeItem('sgh.composeOut')
-                      }}
-                      className="mr-1 rounded p-0.5 text-ink-faint hover:text-ink"
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickingFolder(true)}
+                  title={`Куда сохранить: ${targetDir ?? 'папка по умолчанию'}. Нажмите, чтобы выбрать другую`}
+                  className="flex max-w-[50%] shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-ink-dim hover:bg-surface-3 hover:text-ink transition-colors"
+                >
+                  <FolderOpen size={14} className="shrink-0 text-accent-soft" />
+                  <span className="truncate text-[11.5px]">
+                    {shortDirName(targetDir)}
+                  </span>
+                </button>
                 <span className="h-4 w-px bg-line-soft shrink-0" />
                 <input
                   className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-[12.5px] text-ink outline-none"
