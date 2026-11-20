@@ -1408,7 +1408,7 @@ export function ComposeTab() {
         {/* Всё про готовый файл собрано в одном месте, над кнопкой сборки:
             чем кодировать, как назвать и куда положить. Раньше это лежало
             вперемешку с настройками кадра и читалось как чужое. */}
-        <div className="space-y-2 border-t border-line-soft px-4 py-3">
+        <div className="space-y-2 border-t border-line-soft bg-surface px-4 py-3">
           {/* Добавить эффект, обрезку, маску — неброско, над сборкой: большая
               кнопка наверху колонки забирала на себя всё внимание. */}
           {mediaClip && !textClip && !fillClip && <ClipAddBar clip={mediaClip} />}
@@ -1442,9 +1442,7 @@ export function ComposeTab() {
               </div>
             )
           })()}
-        </div>
-
-        <div className="flex items-stretch gap-2 border-t border-line-soft px-4 py-3">
+          <div className="flex items-stretch gap-2">
           {/* Работа запоминается сама, но только последняя: чтобы вести
               несколько, их сохраняют под именами. */}
           <Button
@@ -1477,6 +1475,7 @@ export function ComposeTab() {
             <Eraser size={15} />
           </Button>
         </div>
+      </div>
       </SideColumn>
       </QuietHints>
 

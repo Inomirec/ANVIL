@@ -542,12 +542,27 @@ export function DownloadPanel() {
       <QuietHints>
       <SideColumn side="right" min={260} max={340} fallback="w-[clamp(260px,22vw,340px)]" className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5">
-          <Section title="Что скачать">
+          <Section
+            title="Что скачать"
+            action={
+              <button
+                type="button"
+                onClick={() => setMode('auto')}
+                title="Определять по ссылке автоматически: пост с картинками — картинки, остальное — видео"
+                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-all ${
+                  mode === 'auto'
+                    ? 'bg-accent/15 text-accent-soft ring-1 ring-accent/40 font-semibold'
+                    : 'text-ink-faint hover:text-ink hover:bg-surface-2'
+                }`}
+              >
+                Авто
+              </button>
+            }
+          >
             <Segmented<Mode>
               value={mode}
               onChange={setMode}
               options={[
-                { value: 'auto', label: 'Авто', title: 'Определить по ссылке: пост с картинками — картинки, остальное — видео' },
                 { value: 'video', label: 'Видео' },
                 { value: 'audio', label: 'Звук' },
                 {
