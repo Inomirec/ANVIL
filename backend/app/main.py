@@ -147,12 +147,20 @@ async def _started() -> None:
         # Заставлять человека искать кнопку в настройках — плохая встреча.
         # Чего не хватает, доустанавливаем сами и сразу.
         if sys.platform == "win32":
-            from .core import pipeline
+            from .core import pipeline, toolchain
 
             ffmpeg = detected.get("ffmpeg")
-            if not (ffmpeg and ffmpeg.available):
+            ffprobe = detected.get("ffprobe")
+            if not (ffmpeg and ffmpeg.available and ffprobe and ffprobe.available):
                 logger.info("ffmpeg не найден — запускаю автоматическую установку")
                 pipeline.submit_ffmpeg_install()
+            elif toolchain.ffmpeg_needs_upgrade(ffmpeg):
+                logger.info(
+                    "обнаружена экспериментальная сборка ffmpeg (%s) — "
+                    "запускаю обновление на стабильную",
+                    ffmpeg.version,
+                )
+                pipeline.submit_ffmpeg_install(upgrade=True)
 
             deno = detected.get("deno")
             if not (deno and deno.available):

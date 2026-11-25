@@ -367,10 +367,15 @@ class Worker:
         (runtime / ".ready").write_text("ok", encoding="ascii")
 
     def install_tools(self) -> None:
-        self.say("Скачиваю ffmpeg и Deno…", 60)
+        python = self.target / "runtime" / "python.exe"
+        if not python.exists():
+            venv_python = self.target / ".venv" / "Scripts" / "python.exe"
+            if venv_python.exists():
+                python = venv_python
+        checking = self.update and (self.target / ".sgh-tools-ok").exists()
+        self.say("Проверяю инструменты…" if checking else "Скачиваю ffmpeg и Deno…", 60)
         process = subprocess.Popen(
-            [str(self.target / "runtime" / "python.exe"),
-             str(self.target / "backend" / "run.py"), "--setup"],
+            [str(python), str(self.target / "backend" / "run.py"), "--setup"],
             cwd=str(self.target),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -418,12 +423,10 @@ class Worker:
     def run(self) -> None:
         try:
             self.copy_program()
-            # При обновлении Python и ffmpeg уже стоят — качать их заново
-            # незачем, это те самые 250 МБ.
+            # При обновлении Python уже стоит — качать его заново незачем.
             if not self.update or not installed_python(self.target):
                 self.install_python()
-            if not self.update or not (self.target / ".sgh-tools-ok").exists():
-                self.install_tools()
+            self.install_tools()
             if not self.update:
                 self.make_shortcut()
             remember_install(self.target)
@@ -660,8 +663,8 @@ class Wizard:
 
         self.note(
             self.frame,
-            "Обновятся только файлы программы. Python, ffmpeg и загрузчики останутся "
-            "на месте — скачивать их заново не придётся. Настройки и скачанные файлы "
+            "Обновятся файлы программы и, при необходимости, инструменты "
+            "(например, стабильная сборка ffmpeg). Настройки и скачанные файлы "
             "не трогаются.",
             pady=(0, 14),
         )

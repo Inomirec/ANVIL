@@ -35,6 +35,43 @@ _ERROR_LIMIT = 2000
 _HISTORY_LIMIT = 300
 
 
+class StalledProcessError(RuntimeError):
+    """Процесс ffmpeg завис и перестал продвигаться по времени."""
+
+    def __init__(
+        self,
+        out_time: float,
+        timeout: float,
+        *,
+        mode: str = "cpu",
+    ) -> None:
+        if mode == "gpu":
+            message = (
+                f"Кодирование на видеокарте зависло на отметке {out_time:.1f} с "
+                f"(нет прогресса более {int(timeout)} с)."
+            )
+        elif mode == "gpu_fallback":
+            message = (
+                f"Кодирование зависло на видеокарте и повторно на процессоре "
+                f"на отметке {out_time:.1f} с (нет прогресса более {int(timeout)} с)."
+            )
+        elif mode == "copy":
+            message = (
+                f"Нарезка зависла на отметке {out_time:.1f} с "
+                f"(нет прогресса более {int(timeout)} с)."
+            )
+        else:
+            message = (
+                f"Кодирование на процессоре зависло на отметке {out_time:.1f} с "
+                f"(нет прогресса более {int(timeout)} с)."
+            )
+        super().__init__(message)
+        self.out_time = out_time
+        self.timeout = timeout
+        self.mode = mode
+        self.hint = failures.stall_hint(mode)
+
+
 class JobStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -221,12 +258,18 @@ class JobManager:
         #: «забыть» и до тех пор пишется в файл вместе с нынешним.
         self.leftover: list[dict[str, Any]] = []
         self._save_handle: asyncio.TimerHandle | None = None
+        self._cpu_active = 0
+        self._cpu_free = asyncio.Event()
+        self._cpu_free.set()
 
     # --- жизненный цикл --------------------------------------------------
     async def start(self) -> None:
         if self._started:
             return
         self._started = True
+        self._cpu_active = 0
+        self._cpu_free = asyncio.Event()
+        self._cpu_free.set()
         self.leftover = _read_unfinished()
         settings = config.load()
         # У видео и картинок свои очереди: кодирование видео занимает все ядра
@@ -269,6 +312,8 @@ class JobManager:
             return 0
         size = max(1, size)
         self._limits[pool] = size
+        if pool == "encode":
+            self._cpu_free.set()
         workers = self._workers[pool]
         if len(workers) < size:
             self._spawn(pool, size - len(workers))
@@ -280,6 +325,22 @@ class JobManager:
             task.cancel()
             extra -= 1
         return size
+
+    @contextlib.asynccontextmanager
+    async def cpu_slot(self):
+        """Общий лимит одновременных задач на процессоре по настройке ``encode``.
+
+        Его делят и обычная очередь CPU, и задачи, переключившиеся с видеокарты.
+        """
+        while self._cpu_active >= self._limits.get("encode", 1):
+            self._cpu_free.clear()
+            await self._cpu_free.wait()
+        self._cpu_active += 1
+        try:
+            yield
+        finally:
+            self._cpu_active -= 1
+            self._cpu_free.set()
 
     async def stop(self) -> None:
         self._stopping = True
@@ -403,7 +464,13 @@ class JobManager:
                     runner = self._runners.get(job_id)
                     if not job or not runner or job.status is JobStatus.CANCELED:
                         continue
-                    await self._execute(job, runner)
+                    if pool == "encode":
+                        async with self.cpu_slot():
+                            if job.status is JobStatus.CANCELED:
+                                continue
+                            await self._execute(job, runner)
+                    else:
+                        await self._execute(job, runner)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # воркер не должен умирать из-за одной задачи
@@ -541,8 +608,14 @@ async def run_ffmpeg(
     base: float = 0.0,
     span: float = 1.0,
     label: str = "Кодирование",
+    stall_timeout: float | None = None,
+    stall_mode: str = "cpu",
 ) -> None:
-    """Запускает ffmpeg и транслирует прогресс из ``-progress pipe:1``."""
+    """Запускает ffmpeg и транслирует прогресс из ``-progress pipe:1``.
+
+    Если задан ``stall_timeout``, следит за ростом ``out_time`` и принудительно
+    останавливает зависший процесс, выбрасывая ``StalledProcessError``.
+    """
     from . import binaries
 
     process = await asyncio.create_subprocess_exec(
@@ -557,7 +630,15 @@ async def run_ffmpeg(
     )
     ctx.track(process)
 
+    saw_progress = False
+    finished_encoding = False
+    last_out_time: float | None = None
+    last_advance = time.monotonic()
+    stalled = False
+    stalled_limit = stall_timeout or 0.0
+
     async def read_progress() -> None:
+        nonlocal saw_progress, finished_encoding, last_out_time, last_advance
         assert process.stdout is not None
         speed = ""
         async for raw in process.stdout:
@@ -568,18 +649,29 @@ async def run_ffmpeg(
             if key == "speed":
                 speed = value.strip()
             elif key in {"out_time_us", "out_time_ms"}:
+                if not saw_progress:
+                    saw_progress = True
+                    last_advance = time.monotonic()
                 try:
                     micros = float(value)
                 except ValueError:
                     continue
                 # out_time_ms в ffmpeg исторически тоже в микросекундах.
                 seconds = micros / 1_000_000
+                if last_out_time is None or seconds > last_out_time + 0.05:
+                    last_out_time = seconds
+                    last_advance = time.monotonic()
                 if total_duration and total_duration > 0:
                     ratio = min(seconds / total_duration, 1.0)
                     suffix = f" · {speed}" if speed and speed != "N/A" else ""
                     ctx.progress(base + span * ratio, f"{label}{suffix}")
-            elif key == "progress" and value == "end":
-                ctx.progress(base + span, label)
+            elif key == "progress":
+                if not saw_progress:
+                    saw_progress = True
+                    last_advance = time.monotonic()
+                if value == "end":
+                    finished_encoding = True
+                    ctx.progress(base + span, label)
 
     stderr_lines: list[str] = []
 
@@ -591,18 +683,66 @@ async def run_ffmpeg(
                 stderr_lines.append(line)
                 ctx.log(line)
 
+    async def watchdog() -> None:
+        nonlocal stalled, stalled_limit
+        assert stall_timeout is not None
+        while process.returncode is None:
+            await asyncio.sleep(2.0)
+            if finished_encoding:
+                return
+            if not saw_progress:
+                limit = max(stall_timeout * 2, 90.0)
+            else:
+                # В конце файла ffmpeg может долго переносить заголовок MP4
+                # (-movflags +faststart) на жёстком диске — даём запас.
+                near_end = (
+                    total_duration is not None
+                    and total_duration > 0
+                    and last_out_time is not None
+                    and last_out_time >= total_duration - 2.0
+                )
+                limit = max(stall_timeout * 4, 240.0) if near_end else stall_timeout
+            if time.monotonic() - last_advance > limit:
+                stalled = True
+                stalled_limit = limit
+                at = max(last_out_time or 0.0, 0.0)
+                ctx.log(
+                    f"Кодировщик перестал выдавать кадры на {at:.1f} с "
+                    f"(нет прогресса более {int(limit)} с) — останавливаем процесс."
+                )
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    process.kill()
+                return
+
+    watch_task = (
+        asyncio.create_task(watchdog())
+        if stall_timeout and stall_timeout > 0
+        else None
+    )
+
     try:
         await asyncio.gather(read_progress(), read_stderr())
         code = await process.wait()
     finally:
+        if watch_task is not None:
+            watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch_task
         ctx.untrack(process)
         # Чтение вывода упало — задача станет «Ошибкой», а ffmpeg не должен
         # остаться дописывать файл в фоне.
         if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, OSError):
                 process.kill()
             with contextlib.suppress(Exception):
                 await process.wait()
+
+    if stalled:
+        raise StalledProcessError(
+            max(last_out_time or 0.0, 0.0),
+            stalled_limit,
+            mode=stall_mode,
+        )
 
     if code != 0:
         raise RuntimeError(failure_text(stderr_lines, code))

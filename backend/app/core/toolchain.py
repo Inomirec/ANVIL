@@ -18,12 +18,17 @@ Deno нужен ради YouTube. Сайт защищается задачкам
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import re
 import shutil
+import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .. import config
 from ..paths import _project_root
 from . import binaries
 
@@ -31,7 +36,7 @@ from . import binaries
 #: libopus, libwebp, libx264/x265 — всё, на чём держатся пресеты приложения.
 FFMPEG_URL = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
-    "ffmpeg-master-latest-win64-gpl.zip"
+    "ffmpeg-n9.0-latest-win64-gpl-9.0.zip"
 )
 FFMPEG_WANTED = ("ffmpeg.exe", "ffprobe.exe")
 
@@ -41,6 +46,33 @@ DENO_URL = (
     "deno-x86_64-pc-windows-msvc.zip"
 )
 DENO_WANTED = ("deno.exe",)
+
+#: Старая экспериментальная ветка с плавающим зависанием кодирования:
+#: версии вида ``N-128212-g17a4a474f4-20261030``. Стабильные ветки начинаются
+#: со строчной ``n`` (``n9.0...``), а сторонние сборки имеют другой формат.
+_MASTER_VERSION_RE = re.compile(r"^N-\d+-g[0-9a-f]+(?:-\d{8})?$")
+
+
+def ffmpeg_needs_upgrade(info: binaries.BinaryInfo | None) -> bool:
+    """True, если в нашей папке bin лежит старая экспериментальная сборка (N-...).
+
+    Собственные сборки пользователя (явный путь в настройках, системный PATH,
+    релизные или иные сборки с другим форматом версии) не трогаем.
+    """
+    if sys.platform != "win32":
+        return False
+    if not info or not info.available or not info.path or not info.version:
+        return False
+    overrides = config.load().binaries
+    if overrides.ffmpeg or overrides.ffprobe:
+        return False
+    try:
+        in_own_bin = Path(info.path).resolve().parent == target_dir().resolve()
+    except OSError:
+        return False
+    if not in_own_bin:
+        return False
+    return bool(_MASTER_VERSION_RE.fullmatch(info.version.strip()))
 
 ProgressCb = Callable[[float, str], Awaitable[None] | None]
 
@@ -70,25 +102,54 @@ def _download(url: str, destination: Path, report) -> None:
                     report(done / total, done, total)
 
 
+def _replace_file(staging: Path, target: Path) -> None:
+    """Заменяет .exe, даже если старый файл ещё держит завершающийся процесс."""
+    backup = target.with_name(f"{target.name}.old")
+    with contextlib.suppress(OSError):
+        backup.unlink(missing_ok=True)
+    for delay in (0.0, 0.3, 0.8):
+        if delay:
+            time.sleep(delay)
+        try:
+            staging.replace(target)
+            return
+        except OSError:
+            if not target.exists():
+                continue
+            try:
+                target.replace(backup)
+                staging.replace(target)
+                with contextlib.suppress(OSError):
+                    backup.unlink(missing_ok=True)
+                return
+            except OSError:
+                continue
+    raise RuntimeError(
+        f"Не удалось заменить {target.name}: файл занят. "
+        "Дождитесь окончания текущей обработки и попробуйте снова."
+    )
+
+
 def _extract(archive: Path, destination: Path, wanted: tuple[str, ...]) -> list[Path]:
     """Достаёт из архива только нужные .exe, игнорируя структуру папок."""
     destination.mkdir(parents=True, exist_ok=True)
-    extracted: list[Path] = []
+    for name in wanted:
+        for suffix in (".old", ".new"):
+            with contextlib.suppress(OSError):
+                (destination / f"{name}{suffix}").unlink(missing_ok=True)
 
+    extracted: list[Path] = []
     with zipfile.ZipFile(archive) as bundle:
         for entry in bundle.infolist():
             name = Path(entry.filename).name.lower()
             if name not in wanted:
                 continue
             target = destination / name
-            # Заменяем файл через временное имя: работающий ffmpeg может
-            # держать старый .exe открытым, и прямая перезапись упадёт.
+            # Распаковываем во временное имя, затем атомарно подменяем целевой файл.
             staging = destination / f"{name}.new"
             with bundle.open(entry) as source, staging.open("wb") as handle:
                 shutil.copyfileobj(source, handle)
-            if target.exists():
-                target.unlink(missing_ok=True)
-            staging.replace(target)
+            _replace_file(staging, target)
             extracted.append(target)
 
     return extracted

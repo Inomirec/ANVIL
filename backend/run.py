@@ -731,22 +731,32 @@ def bootstrap_tools() -> int:
 
     ffmpeg = detected.get("ffmpeg")
     ffprobe = detected.get("ffprobe")
-    if ffmpeg and ffmpeg.available and ffprobe and ffprobe.available:
+    needs_upgrade = toolchain.ffmpeg_needs_upgrade(ffmpeg)
+    if ffmpeg and ffmpeg.available and ffprobe and ffprobe.available and not needs_upgrade:
         print(f"  {'ffmpeg':<12} {ffmpeg.version}")
         print(f"  {'ffprobe':<12} {ffprobe.version}")
     elif sys.platform != "win32":
         print("  ffmpeg не найден. Установите его через пакетный менеджер системы.")
         failures += 1
     else:
-        print("  ffmpeg не найден — скачиваю готовую сборку (около 160 МБ)...")
+        if needs_upgrade:
+            print(
+                f"  ffmpeg ({ffmpeg.version}) — экспериментальная сборка, "
+                "обновляю на стабильную (около 160 МБ)..."
+            )
+        else:
+            print("  ffmpeg не найден — скачиваю готовую сборку (около 160 МБ)...")
         last[0] = -1
         try:
             result = asyncio.run(toolchain.install_ffmpeg(report))
             print(f"\n  ffmpeg {result.get('version')} установлен в {toolchain.target_dir()}")
         except Exception as exc:  # сеть, права на запись, изменившийся архив
             print(f"\n  Не удалось скачать ffmpeg: {exc}")
-            print("  Положите ffmpeg.exe и ffprobe.exe в папку bin вручную.")
-            failures += 1
+            if needs_upgrade:
+                print("  Оставлена прежняя сборка; программа повторит обновление при запуске.")
+            else:
+                print("  Положите ffmpeg.exe и ffprobe.exe в папку bin вручную.")
+                failures += 1
 
     # Deno нужен yt-dlp, чтобы решать защиту YouTube. Без него сайт отвечает
     # «Sign in to confirm you're not a bot» даже с правильными куками.

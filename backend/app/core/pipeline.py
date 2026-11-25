@@ -28,7 +28,7 @@ from . import (
     speech, toolchain, trash,
 )
 from .events import bus
-from .jobs import Job, JobContext, failure_text, manager, run_ffmpeg
+from .jobs import Job, JobContext, StalledProcessError, failure_text, manager, run_ffmpeg
 from .probe import probe
 
 
@@ -100,7 +100,56 @@ def _video_pool(video: VideoOptions) -> str:
     Решает тот же выбор кодека, что и само кодирование: галочка есть, а
     ускорять нечем — задача идёт на процессор и в его очередь.
     """
-    return "gpu" if encode.resolve_codec(video) != video.codec else "encode"
+    return "gpu" if _uses_gpu(video) else "encode"
+
+
+#: Соответствие аппаратных кодеков процессорным — для запасного запуска на CPU.
+_HW_TO_CPU = {
+    "h264_nvenc": "h264", "h264_qsv": "h264", "h264_amf": "h264",
+    "av1_nvenc": "av1_svt", "av1_qsv": "av1_svt", "av1_amf": "av1_svt",
+}
+
+#: Сколько секунд ждём новый кадр перед тем, как признать процесс зависшим.
+_GPU_STALL_TIMEOUT = 45.0
+_CPU_STALL_TIMEOUT = 180.0
+
+
+def _uses_gpu(video: VideoOptions) -> bool:
+    """Кодируется ли это видео аппаратно на видеокарте."""
+    return encode.resolve_codec(video).endswith(("nvenc", "qsv", "amf"))
+
+
+def _cpu_video(video: VideoOptions) -> VideoOptions:
+    """Копия настроек видео, переведённая на процессорный кодек и быстрый пресет."""
+    cpu = video.model_copy(deep=True)
+    cpu.use_gpu = False
+    if cpu.codec in _HW_TO_CPU:
+        cpu.codec = _HW_TO_CPU[cpu.codec]
+    # При переключении с видеокарты используем быстрый пресет процессора,
+    # чтобы спасательное кодирование не растягивалось на десятки минут.
+    if cpu.codec == "av1_svt":
+        speed = str(cpu.speed_preset or "")
+        if not speed.isdigit() or int(speed) < 8:
+            cpu.speed_preset = "8"
+    elif cpu.codec in {"h264", "h265"}:
+        if str(cpu.speed_preset or "") not in {"superfast", "ultrafast"}:
+            cpu.speed_preset = "veryfast"
+    return cpu
+
+
+async def _unlink_retry(path: Path) -> None:
+    """Удаляет недописанный файл с повторами: на Windows убитый процесс может
+    держать его открытым ещё доли секунды."""
+    for delay in (0.0, 0.25, 0.75, 1.5):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(path.unlink)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            continue
 
 
 def submit_export(request: ExportRequest) -> Job:
@@ -197,11 +246,54 @@ def submit_export(request: ExportRequest) -> Job:
                     tempo=tempo or 1.0,
                 )
 
-                await run_ffmpeg(
-                    ctx, args,
-                    total_duration=effective or None,
-                    label="Кодирование" if not request.stream_copy else "Нарезка",
+                on_gpu = (
+                    request.kind == "video"
+                    and not request.stream_copy
+                    and not options.video.strip_video
+                    and _uses_gpu(options.video)
                 )
+                timeout = (
+                    _GPU_STALL_TIMEOUT if on_gpu
+                    else (_CPU_STALL_TIMEOUT if not request.stream_copy else 90.0)
+                )
+                stall_mode = (
+                    "gpu" if on_gpu
+                    else ("copy" if request.stream_copy else "cpu")
+                )
+                try:
+                    await run_ffmpeg(
+                        ctx, args,
+                        total_duration=effective or None,
+                        label="Кодирование" if not request.stream_copy else "Нарезка",
+                        stall_timeout=timeout,
+                        stall_mode=stall_mode,
+                    )
+                except StalledProcessError as exc:
+                    if not on_gpu:
+                        raise
+                    ctx.log(
+                        f"Видеокарта зависла на отметке {exc.out_time:.1f} с — "
+                        "автоматически переключаем файл на процессор."
+                    )
+                    await _unlink_retry(output)
+                    fallback = options.model_copy(deep=True)
+                    fallback.video = _cpu_video(options.video)
+                    fallback_args = encode.build_command(fallback, output, info)
+                    ctx.log("$ " + encode.to_display_string(fallback_args))
+                    ctx.meta(
+                        command=encode.to_display_string(fallback_args),
+                        fallbackToCpu=True,
+                    )
+                    ctx.progress(0.0, "Ожидание слота процессора…")
+                    async with manager.cpu_slot():
+                        ctx.progress(0.0, "Переключение на процессор…")
+                        await run_ffmpeg(
+                            ctx, fallback_args,
+                            total_duration=effective or None,
+                            label="Кодирование (процессор)",
+                            stall_timeout=_CPU_STALL_TIMEOUT,
+                            stall_mode="gpu_fallback",
+                        )
                 ctx.meta(sizeAfter=output.stat().st_size if output.exists() else 0)
                 if request.subtitles.extract and request.kind == "video":
                     await _write_subtitles(ctx, request, info, output.with_suffix(""))
@@ -674,7 +766,45 @@ def submit_compose(request: ComposeBuildRequest, project: ComposeProject) -> Job
             ctx.log("$ " + encode.to_display_string(args))
             ctx.meta(command=encode.to_display_string(args))
 
-            await run_ffmpeg(ctx, args, total_duration=total or None, label="Сборка")
+            on_gpu = not sound_only and _uses_gpu(video)
+            try:
+                await run_ffmpeg(
+                    ctx, args,
+                    total_duration=total or None,
+                    label="Сборка",
+                    stall_timeout=_GPU_STALL_TIMEOUT if on_gpu else _CPU_STALL_TIMEOUT,
+                    stall_mode="gpu" if on_gpu else "cpu",
+                )
+            except StalledProcessError as exc:
+                if not on_gpu:
+                    raise
+                ctx.log(
+                    f"Видеокарта зависла при сборке на отметке {exc.out_time:.1f} с — "
+                    "автоматически переключаем на процессор."
+                )
+                await _unlink_retry(output)
+                cpu_video = _cpu_video(video)
+                cpu_codec = encode.video_codec_args(cpu_video, encode.effective_crf(cpu_video, None))
+                cpu_codec += encode.audio_codec_args(audio)
+                fallback_args = compose.build_segment(
+                    project, output, at=begin, span=total or None, codec=cpu_codec,
+                    progress=True, audio_only=False,
+                )
+                ctx.log("$ " + encode.to_display_string(fallback_args))
+                ctx.meta(
+                    command=encode.to_display_string(fallback_args),
+                    fallbackToCpu=True,
+                )
+                ctx.progress(0.0, "Ожидание слота процессора…")
+                async with manager.cpu_slot():
+                    ctx.progress(0.0, "Переключение на процессор…")
+                    await run_ffmpeg(
+                        ctx, fallback_args,
+                        total_duration=total or None,
+                        label="Сборка (процессор)",
+                        stall_timeout=_CPU_STALL_TIMEOUT,
+                        stall_mode="gpu_fallback",
+                    )
 
             ctx.meta(sizeAfter=output.stat().st_size if output.exists() else 0)
             ctx.progress(1.0, "Готово")
@@ -970,7 +1100,7 @@ def submit_subtitles(
     )
 
 
-def submit_ffmpeg_install() -> Job:
+def submit_ffmpeg_install(*, upgrade: bool = False) -> Job:
     """Скачивание и распаковку ffmpeg показываем обычной задачей в очереди."""
 
     async def runner(ctx: JobContext) -> None:
@@ -981,13 +1111,15 @@ def submit_ffmpeg_install() -> Job:
         ctx.meta(**result)
         ctx.job.output = str(result.get("path") or "")
         ctx.log(f"ffmpeg {result.get('version')} -> {result.get('path')}")
+        found = await asyncio.to_thread(binaries.probe_hardware)
+        bus.publish("tools.changed", {"hardware": found})
 
     return manager.submit(
         kind="download",
-        title="Установка ffmpeg",
+        title="Обновление ffmpeg (стабильная сборка)" if upgrade else "Установка ffmpeg",
         runner=runner,
         pool="download",
-        meta={"tool": "ffmpeg"},
+        meta={"tool": "ffmpeg", "upgrade": upgrade},
     )
 
 
