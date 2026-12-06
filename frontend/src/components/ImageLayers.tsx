@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GripVertical, Plus, X } from 'lucide-react'
+import { GripVertical, Pencil, Plus, X } from 'lucide-react'
 import { mediaUrl } from '../lib/api'
 import {
   DEFAULT_BASE_LAYER,
@@ -111,6 +111,18 @@ export function ImageLayersSection({
   const bumpRender = useCallback(() => setRenderTick((n) => n + 1), [])
   const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null)
   const itemRefs = useRef<(HTMLDivElement | null)[]>([])
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draftName, setDraftName] = useState('')
+  const renameInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!editingId) return
+    const input = renameInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [editingId])
 
   const layers = layersOf(edit)
   const activeIdx = layers.findIndex((item) => item.id === activeLayerId)
@@ -192,9 +204,30 @@ export function ImageLayersSection({
     onEditChange({ ...edit, layers: nextLayers })
   }
 
+  const beginRename = (layer: ImageLayer) => {
+    setEditingId(layer.id)
+    setDraftName(layer.name)
+  }
+
+  const finishRename = (save: boolean) => {
+    if (!editingId) return
+    const targetId = editingId
+    setEditingId(null)
+    if (!save) return
+    const trimmed = draftName.trim()
+    const target = layers.find((item) => item.id === targetId)
+    if (!target || !trimmed || trimmed === target.name) return
+    commit()
+    onEditChange({
+      ...edit,
+      layers: layers.map((item) => (item.id === targetId ? { ...item, name: trimmed } : item)),
+    })
+  }
+
   const startDrag = (event: React.PointerEvent, from: number) => {
-    if (event.button !== 0) return
-    if ((event.target as HTMLElement).closest('button[data-remove]')) return
+    if (event.button !== 0 || event.detail >= 2) return
+    if (editingId === displayLayers[from]?.id) return
+    if ((event.target as HTMLElement).closest('button[data-remove], button[data-rename], input')) return
     event.preventDefault()
 
     const startY = event.clientY
@@ -304,10 +337,49 @@ export function ImageLayersSection({
                   renderTick={renderTick}
                   onPatchLoad={bumpRender}
                 />
-                <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
-                  {layer.name}
-                </span>
-                {displayLayers.length > 1 && (
+                {editingId === layer.id ? (
+                  <input
+                    ref={renameInputRef}
+                    value={draftName}
+                    onChange={(event) => setDraftName(event.target.value)}
+                    onBlur={() => finishRename(true)}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => {
+                      event.stopPropagation()
+                      if (event.key === 'Enter') finishRename(true)
+                      if (event.key === 'Escape') finishRename(false)
+                    }}
+                    className="min-w-0 flex-1 rounded border border-accent bg-surface px-1.5 py-0.5 text-[12px] font-medium text-ink outline-none"
+                  />
+                ) : (
+                  <>
+                    <span
+                      onDoubleClick={(event) => {
+                        event.stopPropagation()
+                        beginRename(layer)
+                      }}
+                      title={`${layer.name} — двойной клик чтобы переименовать`}
+                      className="min-w-0 flex-1 truncate text-[12px] font-medium"
+                    >
+                      {layer.name}
+                    </span>
+                    <button
+                      type="button"
+                      data-rename
+                      title="Переименовать слой"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        beginRename(layer)
+                      }}
+                      className="shrink-0 rounded p-0.5 text-ink-faint opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+                    >
+                      <Pencil size={11} />
+                    </button>
+                  </>
+                )}
+                {displayLayers.length > 1 && editingId !== layer.id && (
                   <button
                     type="button"
                     data-remove

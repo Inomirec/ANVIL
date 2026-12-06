@@ -3,7 +3,7 @@ import type { ImageLayer, RasterOp, Rect, Stroke } from './types'
 import type { ImageEdit } from '../components/ImageEditorTop'
 import { fullMark, type ImageTextMark } from '../components/ImageTexts'
 
-export const DEFAULT_BASE_LAYER: ImageLayer = { id: 'base', kind: 'base', name: 'Фон' }
+export const DEFAULT_BASE_LAYER: ImageLayer = { id: 'base', kind: 'base', name: 'Слой 1' }
 
 export function nextLayerName(layers: ImageLayer[]): string {
   const used = new Set(layers.map((item) => item.name))
