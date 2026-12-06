@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Rect, Stroke } from '../lib/types'
-import { drawStrokes } from '../lib/paint'
+import type { RasterBand } from '../lib/imageCanvas'
 import { clientToShare, NO_ORIENT, type Orient } from '../lib/orient'
 
 /** Точки, за которые можно тянуть прямоугольник. */
@@ -9,6 +9,13 @@ export type Grip = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move'
 export type Selection = { type: 'box'; index: number } | { type: 'crop' } | null
 
 export type Tool = 'view' | 'crop' | 'box' | 'brush' | 'eraser' | 'pick' | 'select' | 'text'
+
+export interface TransformBoxSession {
+  png: string
+  rect: Rect
+  origin: Rect
+  z: number
+}
 
 interface DragState {
   grip: Grip
@@ -19,8 +26,8 @@ interface DragState {
   startY: number
   /** Создаём новый прямоугольник, а не правим существующий. */
   creating: boolean
-  /** Двигаем всё, что обведено рамкой «Выделить». */
-  marked?: boolean
+  /** Двигаем или меняем размер области свободной трансформации (Ctrl+T). */
+  transforming?: boolean
 }
 
 const GRIPS: { id: Grip; x: number; y: number; cursor: string }[] = [
@@ -96,6 +103,58 @@ function transform(
   return { ...origin, x, y, width: w, height: h }
 }
 
+/** Свободная трансформация вырезанного фрагмента (можно двигать, тянуть и сжимать по осям). */
+function resizeFreeRect(
+  origin: Rect,
+  grip: Grip,
+  dx: number,
+  dy: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  keepAspect: boolean,
+): Rect {
+  if (grip === 'move') {
+    const x = Math.round(clamp(origin.x + dx, -origin.width + 8, canvasWidth - 8))
+    const y = Math.round(clamp(origin.y + dy, -origin.height + 8, canvasHeight - 8))
+    return { ...origin, x, y }
+  }
+
+  let left = origin.x
+  let top = origin.y
+  let right = origin.x + origin.width
+  let bottom = origin.y + origin.height
+
+  const moveW = grip.includes('w')
+  const moveE = grip.includes('e')
+  const moveN = grip.includes('n')
+  const moveS = grip.includes('s')
+
+  if (moveW) left = Math.min(right - 4, left + dx)
+  if (moveE) right = Math.max(left + 4, right + dx)
+  if (moveN) top = Math.min(bottom - 4, top + dy)
+  if (moveS) bottom = Math.max(top + 4, bottom + dy)
+
+  if (keepAspect && (moveW || moveE) && (moveN || moveS) && origin.width > 0 && origin.height > 0) {
+    const aspect = origin.width / origin.height
+    const curW = right - left
+    const curH = bottom - top
+    const scale = Math.max(curW / origin.width, curH / origin.height)
+    const nextW = Math.max(4, Math.round(origin.width * scale))
+    const nextH = Math.max(4, Math.round(nextW / aspect))
+    if (moveW) left = right - nextW
+    else right = left + nextW
+    if (moveN) top = bottom - nextH
+    else bottom = top + nextH
+  }
+
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    width: Math.max(4, Math.round(right - left)),
+    height: Math.max(4, Math.round(bottom - top)),
+  }
+}
+
 /** Растягивает или сжимает рамку в строгом квадрате 1:1 (для значка ICO). */
 function resizeSquare(
   origin: Rect,
@@ -160,12 +219,41 @@ function resizeSquare(
   }
 }
 
+function RasterBandCanvas({
+  band,
+  width,
+  height,
+}: {
+  band: RasterBand
+  width: number
+  height: number
+}) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const target = ref.current
+    if (!target || !width || !height) return
+    if (target.width !== width) target.width = width
+    if (target.height !== height) target.height = height
+    const ctx = target.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, width, height)
+    ctx.drawImage(band.canvas, 0, 0)
+  }, [band, width, height])
+
+  return (
+    <canvas
+      ref={ref}
+      width={width}
+      height={height}
+      className="pointer-events-none absolute inset-0 h-full w-full"
+      style={{ zIndex: band.z }}
+    />
+  )
+}
+
 /**
- * Слой поверх картинки, на котором живут маски закраски и рамка обрезки.
- *
- * Прямоугольники здесь — полноценные объекты: их можно выбрать, подвинуть,
- * растянуть за любую сторону или угол и удалить. Всё в координатах оригинала,
- * поэтому правки не зависят от того, как сильно картинка ужата на экране.
+ * Холст поверх картинки: растровые полосы слоёв, заливки, рамка обрезки,
+ * область выделения (marquee) и рамка свободной трансформации (Ctrl+T).
  */
 export function RectCanvas({
   width,
@@ -174,7 +262,9 @@ export function RectCanvas({
   boxes,
   crop,
   strokes,
-  paintZ = 0,
+  rasterBands,
+  activeLayerId,
+  zForBox,
   brushSize,
   paintColor,
   tool,
@@ -183,14 +273,15 @@ export function RectCanvas({
   onBoxesChange,
   onCropChange,
   onStrokesChange,
+  onLiveStrokeChange,
   onCommit,
   onPick,
   onBoxMenu,
-  marked,
-  marqueeBounds,
-  onMarquee,
-  onMarkedDragStart,
-  onMarkedDragMove,
+  marquee,
+  onMarqueeChange,
+  transformSession,
+  onTransformChange,
+  onTransformCommit,
   onClearAll,
   squareCrop = false,
   orient = NO_ORIENT,
@@ -202,7 +293,9 @@ export function RectCanvas({
   boxes: Rect[]
   crop: Rect | null
   strokes: Stroke[]
-  paintZ?: number
+  rasterBands: RasterBand[]
+  activeLayerId: string
+  zForBox: (box: Rect, index: number) => number
   brushSize: number
   paintColor: string
   tool: Tool
@@ -211,21 +304,21 @@ export function RectCanvas({
   onBoxesChange: (boxes: Rect[]) => void
   onCropChange: (crop: Rect | null) => void
   onStrokesChange: (strokes: Stroke[]) => void
+  onLiveStrokeChange?: (stroke: Stroke | null) => void
   /** Вызывается перед каждым изменением — родитель кладёт состояние в историю. */
   onCommit: () => void
   /** Пипетка: отдаёт точку в координатах оригинала. */
   onPick?: (point: { x: number; y: number }) => void
   /** Правая кнопка по маске — родитель показывает меню. */
   onBoxMenu?: (index: number, x: number, y: number) => void
-  /** Что сейчас выделено рамкой: номера масок и мазков. */
-  marked?: { boxes: number[]; strokes: number[] }
-  /** Общая рамка выделенной группы — её можно таскать целиком. */
-  marqueeBounds?: Rect | null
-  /** Обвели область — родитель решает, что в неё попало. */
-  onMarquee?: (rect: Rect) => void
-  onMarkedDragStart?: () => void
-  onMarkedDragMove?: (dx: number, dy: number) => void
-  /** Нажали курсором по пустому месту — снять выбор со всего. */
+  /** Текущая пунктирная область выделения на картинке. */
+  marquee: Rect | null
+  onMarqueeChange: (rect: Rect | null) => void
+  /** Плавающий фрагмент в режиме трансформации Ctrl+T. */
+  transformSession: TransformBoxSession | null
+  onTransformChange?: (rect: Rect) => void
+  onTransformCommit?: () => void
+  /** Нажали курсором по пустому месту — снять выбор с объектов. */
   onClearAll?: () => void
   /** Держать рамку обрезки строго квадратной (для формата ICO). */
   squareCrop?: boolean
@@ -233,18 +326,11 @@ export function RectCanvas({
   orient?: Orient
 }) {
   const shellRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  // Текущий мазок держим в ref: обработчики на window иначе увидят снимок
-  // из прошлого рендера и потеряют половину точек.
   const strokeRef = useRef<Stroke | null>(null)
-  const [liveStroke, setLiveStroke] = useState<Stroke | null>(null)
-  // Состояние перетаскивания держим в ref: обработчики на window иначе видят
-  // снимок из прошлого рендера и считают размеры по устаревшим данным.
   const dragRef = useRef<DragState | null>(null)
   const draftRef = useRef<Rect | null>(null)
   const [draft, setDraft] = useState<Rect | null>(null)
   const [dragging, setDragging] = useState(false)
-  // Где сейчас курсор — по нему рисуем круг размером с кисть.
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
 
   const toImage = useCallback(
@@ -257,34 +343,10 @@ export function RectCanvas({
     [width, height, orient],
   )
 
-  // Перерисовываем холст на каждое изменение мазков: их немного, а держать
-  // отдельный слой «уже нарисованного» — лишняя сложность на ровном месте.
-  useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || !width || !height) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.clearRect(0, 0, width, height)
-    drawStrokes(ctx, liveStroke ? [...strokes, liveStroke] : strokes, paintColor)
-
-    // Выделенные мазки подкрашиваем поверх: иначе непонятно, что именно
-    // попало в рамку и что сейчас удалится.
-    const chosen = (marked?.strokes ?? [])
-      .map((index) => strokes[index])
-      .filter((stroke): stroke is Stroke => Boolean(stroke) && !stroke.erase)
-    if (chosen.length) {
-      ctx.save()
-      ctx.globalAlpha = 0.55
-      drawStrokes(ctx, chosen.map((stroke) => ({ ...stroke, color: undefined })), '#169c91')
-      ctx.restore()
-    }
-  }, [strokes, liveStroke, width, height, paintColor, marked])
-
   const painting = tool === 'brush' || tool === 'eraser'
   const canCrop = tool === 'crop' || tool === 'view'
   const canBox = tool === 'box' || tool === 'view'
 
-  /** Пиксели оригинала в точках окна, без containerType (он бы рвал общий порядок слоёв). */
   const unit = (value: number) => `${value * scale}px`
 
   const asStyle = (rect: Rect) => ({
@@ -299,20 +361,14 @@ export function RectCanvas({
     state: Omit<DragState, 'startX' | 'startY'>,
   ) => {
     event.stopPropagation()
-    // Браузер иначе начинает собственное перетаскивание элемента: курсор
-    // становится перечёркнутым, а события мыши уходят ему, и маска
-    // перестаёт тянуться.
     event.preventDefault()
     const point = toImage(event.clientX, event.clientY)
     if (!point) return
-    // Захват вешаем на общий слой, а не на сам прямоугольник: тот при
-    // перерисовке заменяется новым узлом, захват теряется вместе со старым,
-    // и половина движений мыши до нас не доходит — тянется «по пикселю».
     const holder = shellRef.current ?? event.currentTarget
     try {
       holder.setPointerCapture(event.pointerId)
     } catch {
-      // Указатель мог уже отпуститься — тогда обойдёмся без захвата.
+      // Игнорируем, если захват уже недоступен.
     }
     dragRef.current = { ...state, startX: point.x, startY: point.y }
     draftRef.current = null
@@ -320,7 +376,6 @@ export function RectCanvas({
     setDragging(true)
   }
 
-  // Перетаскивание слушаем на окне: курсор часто уезжает за пределы картинки.
   useEffect(() => {
     if (!dragging) return
 
@@ -329,15 +384,24 @@ export function RectCanvas({
       const stroke = strokeRef.current
       if (stroke && point) {
         stroke.points.push(point)
-        setLiveStroke({ ...stroke, points: [...stroke.points] })
+        onLiveStrokeChange?.({ ...stroke, points: [...stroke.points] })
         return
       }
 
       const drag = dragRef.current
       if (!drag || !point) return
 
-      if (drag.marked) {
-        onMarkedDragMove?.(point.x - drag.startX, point.y - drag.startY)
+      if (drag.transforming) {
+        const next = resizeFreeRect(
+          drag.origin,
+          drag.grip,
+          point.x - drag.startX,
+          point.y - drag.startY,
+          width,
+          height,
+          event.shiftKey,
+        )
+        onTransformChange?.(next)
         return
       }
 
@@ -388,7 +452,7 @@ export function RectCanvas({
       const stroke = strokeRef.current
       if (stroke) {
         strokeRef.current = null
-        setLiveStroke(null)
+        onLiveStrokeChange?.(null)
         setDragging(false)
         if (stroke.points.length) onStrokesChange([...strokes, stroke])
         return
@@ -396,36 +460,40 @@ export function RectCanvas({
 
       const drag = dragRef.current
       const pending = draftRef.current
-      if (drag?.creating && pending && pending.width > MIN_SIZE && pending.height > MIN_SIZE) {
-        let rect: Rect
-        if (tool === 'crop' && squareCrop) {
-          const side = Math.min(Math.round(pending.width), width, height)
-          rect = {
-            x: Math.round(clamp(pending.x, 0, Math.max(0, width - side))),
-            y: Math.round(clamp(pending.y, 0, Math.max(0, height - side))),
-            width: side,
-            height: side,
+      if (drag?.creating) {
+        if (pending && pending.width > MIN_SIZE && pending.height > MIN_SIZE) {
+          let rect: Rect
+          if (tool === 'crop' && squareCrop) {
+            const side = Math.min(Math.round(pending.width), width, height)
+            rect = {
+              x: Math.round(clamp(pending.x, 0, Math.max(0, width - side))),
+              y: Math.round(clamp(pending.y, 0, Math.max(0, height - side))),
+              width: side,
+              height: side,
+            }
+          } else {
+            const x1 = Math.round(pending.x)
+            const y1 = Math.round(pending.y)
+            const x2 = Math.round(pending.x + pending.width)
+            const y2 = Math.round(pending.y + pending.height)
+            rect = {
+              x: x1,
+              y: y1,
+              width: x2 - x1,
+              height: y2 - y1,
+            }
           }
-        } else {
-          const x1 = Math.round(pending.x)
-          const y1 = Math.round(pending.y)
-          const x2 = Math.round(pending.x + pending.width)
-          const y2 = Math.round(pending.y + pending.height)
-          rect = {
-            x: x1,
-            y: y1,
-            width: x2 - x1,
-            height: y2 - y1,
+          if (tool === 'select') {
+            onMarqueeChange(rect)
+          } else if (tool === 'crop') {
+            onCropChange(rect)
+            onSelect({ type: 'crop' })
+          } else {
+            onBoxesChange([...boxes, { ...rect, color: paintColor, layerId: activeLayerId }])
+            onSelect({ type: 'box', index: boxes.length })
           }
-        }
-        if (tool === 'select') {
-          onMarquee?.(rect)
-        } else if (tool === 'crop') {
-          onCropChange(rect)
-          onSelect({ type: 'crop' })
-        } else {
-          onBoxesChange([...boxes, { ...rect, color: paintColor }])
-          onSelect({ type: 'box', index: boxes.length })
+        } else if (tool === 'select') {
+          onMarqueeChange(null)
         }
       }
       dragRef.current = null
@@ -443,8 +511,23 @@ export function RectCanvas({
       window.removeEventListener('pointercancel', onUp)
     }
   }, [
-    dragging, boxes, strokes, tool, width, height, squareCrop, toImage,
-    onBoxesChange, onCropChange, onStrokesChange, onSelect, onMarquee, onMarkedDragMove,
+    dragging,
+    boxes,
+    strokes,
+    tool,
+    width,
+    height,
+    squareCrop,
+    paintColor,
+    activeLayerId,
+    toImage,
+    onBoxesChange,
+    onCropChange,
+    onStrokesChange,
+    onLiveStrokeChange,
+    onSelect,
+    onMarqueeChange,
+    onTransformChange,
   ])
 
   const isSelected = (target: Selection) =>
@@ -459,25 +542,32 @@ export function RectCanvas({
     <div
       ref={shellRef}
       className={`absolute inset-0 select-none ${
-        tool === 'view' ? '' : painting ? 'cursor-none' : 'cursor-crosshair'
+        transformSession
+          ? 'cursor-default'
+          : tool === 'view'
+            ? ''
+            : painting
+              ? 'cursor-none'
+              : 'cursor-crosshair'
       }`}
-      // Страница не должна уметь начинать перетаскивание сама: именно из-за
-      // него появлялся перечёркнутый курсор посреди расстановки масок.
       onDragStart={(event) => event.preventDefault()}
       onPointerMove={(event) => {
-        if (!painting) return
+        if (!painting || transformSession) return
         setCursor(toImage(event.clientX, event.clientY))
       }}
       onPointerLeave={() => setCursor(null)}
       onPointerDown={(event) => {
         if (event.button !== 0) return
+        if (transformSession) {
+          onTransformCommit?.()
+          return
+        }
         if (tool === 'view') {
           onSelect(null)
           onClearAll?.()
           return
         }
         if (tool === 'select') {
-          onSelect(null)
           begin(event, {
             grip: 'se',
             target: null,
@@ -497,20 +587,26 @@ export function RectCanvas({
         if (painting) {
           const point = toImage(event.clientX, event.clientY)
           if (!point) return
-          event.currentTarget.setPointerCapture(event.pointerId)
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId)
+          } catch {
+            // Захват может быть недоступен.
+          }
           const stroke: Stroke = {
             points: [point],
             size: brushSize,
             erase: tool === 'eraser',
             color: paintColor,
+            layerId: activeLayerId,
+            clip: marquee ? { ...marquee } : undefined,
           }
           strokeRef.current = stroke
-          setLiveStroke(stroke)
+          onLiveStrokeChange?.(stroke)
           setDragging(true)
           return
         }
 
-        // Клик по пустому месту снимает выделение и начинает новый прямоугольник.
+        // Рисуем новую заливку или новую рамку обрезки.
         begin(event, {
           grip: 'se',
           target: null,
@@ -519,32 +615,27 @@ export function RectCanvas({
         })
       }}
     >
-      <canvas
-        ref={canvasRef}
-        width={width}
-        height={height}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{ zIndex: paintZ }}
-      />
+      {/* Растровые полосы всех слоёв строго на своих местах */}
+      {rasterBands.map((band) => (
+        <RasterBandCanvas key={band.key} band={band} width={width} height={height} />
+      ))}
 
       {/* Рамка обрезки: всё вне неё притемнено */}
       {crop && (
         <div
           className={`absolute ${
             isSelected({ type: 'crop' }) ? 'outline-accent' : 'outline-accent/60'
-          } ${canCrop ? 'cursor-move' : ''}`}
-          // Толщину делим на масштаб: иначе при увеличении рамка превращается
-          // в жирную полосу и закрывает то, что человек пришёл рассмотреть.
+          } ${canCrop && !transformSession ? 'cursor-move' : ''}`}
           style={{
             ...asStyle(crop),
             zIndex: tool === 'crop' ? 9990 : 0,
-            pointerEvents: canCrop ? 'auto' : 'none',
+            pointerEvents: canCrop && !transformSession ? 'auto' : 'none',
             outlineStyle: 'solid',
             outlineWidth: 'calc(2px / var(--z, 1))',
             boxShadow: '0 0 0 9999px rgba(0,0,0,0.6)',
           }}
           onPointerDown={(event) => {
-            if (!canCrop || event.button !== 0) return
+            if (!canCrop || transformSession || event.button !== 0) return
             onSelect({ type: 'crop' })
             onCommit()
             begin(event, { grip: 'move', target: { type: 'crop' }, origin: crop, creating: false })
@@ -558,6 +649,7 @@ export function RectCanvas({
           </span>
           {isSelected({ type: 'crop' }) &&
             canCrop &&
+            !transformSession &&
             GRIPS.map((grip) => (
               <GripDot
                 key={grip.id}
@@ -576,32 +668,37 @@ export function RectCanvas({
         </div>
       )}
 
-      {/* Маски закраски */}
+      {/* Заливки */}
       {boxes.map((box, index) => {
         const selected = isSelected({ type: 'box', index })
-        const inMarquee = Boolean(marked?.boxes.includes(index))
+        const onActiveLayer = (box.layerId ?? 'base') === activeLayerId
+        const interactive = canBox && onActiveLayer && !transformSession
         return (
           <div
             key={index}
             className={`absolute ${
-              selected || inMarquee ? 'outline-accent' : 'outline-white/25 hover:outline-white/60'
-            } ${canBox ? 'cursor-move' : ''}`}
+              selected && interactive
+                ? 'outline-accent'
+                : interactive
+                  ? 'outline-white/25 hover:outline-white/60'
+                  : 'outline-transparent'
+            } ${interactive ? 'cursor-move' : ''}`}
             style={{
               ...asStyle(box),
-              zIndex: box.z ?? index + 1,
-              pointerEvents: canBox ? 'auto' : 'none',
-              outlineStyle: inMarquee ? 'dashed' : 'solid',
-              outlineWidth: `calc(${selected || inMarquee ? 2 : 1}px / var(--z, 1))`,
+              zIndex: zForBox(box, index),
+              pointerEvents: interactive ? 'auto' : 'none',
+              outlineStyle: 'solid',
+              outlineWidth: `calc(${selected && interactive ? 2 : 1}px / var(--z, 1))`,
             }}
             onContextMenu={(event) => {
-              if (!canBox || !onBoxMenu) return
+              if (!interactive || !onBoxMenu) return
               event.preventDefault()
               event.stopPropagation()
               onSelect({ type: 'box', index })
               onBoxMenu(index, event.clientX, event.clientY)
             }}
             onPointerDown={(event) => {
-              if (!canBox || event.button !== 0) return
+              if (!interactive || event.button !== 0) return
               onSelect({ type: 'box', index })
               onCommit()
               begin(event, {
@@ -614,7 +711,7 @@ export function RectCanvas({
           >
             <BoxFill box={box} unit={unit} />
             {selected &&
-              canBox &&
+              interactive &&
               GRIPS.map((grip) => (
                 <GripDot
                   key={grip.id}
@@ -634,34 +731,80 @@ export function RectCanvas({
         )
       })}
 
-      {/* Сохраняющаяся область выделения — за неё можно тащить все попавшие объекты разом */}
-      {tool === 'select' && marqueeBounds && (
+      {/* Свободная трансформация фрагмента (Ctrl+T) */}
+      {transformSession && (
+        <>
+          <img
+            src={transformSession.png}
+            alt=""
+            draggable={false}
+            className="pointer-events-none absolute select-none object-fill"
+            style={{
+              ...asStyle(transformSession.rect),
+              zIndex: transformSession.z,
+            }}
+          />
+          <div
+            className="absolute cursor-move outline-accent"
+            style={{
+              ...asStyle(transformSession.rect),
+              zIndex: 9996,
+              outlineStyle: 'solid',
+              outlineWidth: 'calc(2px / var(--z, 1))',
+              boxShadow: '0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,0.65)',
+            }}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+              begin(event, {
+                grip: 'move',
+                target: null,
+                origin: transformSession.rect,
+                creating: false,
+                transforming: true,
+              })
+            }}
+          >
+            <span
+              className="pointer-events-none absolute bottom-full left-0 mb-0.5 origin-bottom-left whitespace-nowrap rounded bg-accent px-1.5 text-[10px] font-medium text-white"
+              style={{ transform: 'scale(calc(1 / var(--z, 1)))' }}
+            >
+              {transformSession.rect.width}×{transformSession.rect.height} · Enter / Esc
+            </span>
+            {GRIPS.map((grip) => (
+              <GripDot
+                key={grip.id}
+                grip={grip}
+                onPointerDown={(event) => {
+                  begin(event, {
+                    grip: grip.id,
+                    target: null,
+                    origin: transformSession.rect,
+                    creating: false,
+                    transforming: true,
+                  })
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Пунктирная область выделения — ограничивает кисть/ластик, вырезается по Delete и двигается по Ctrl+T */}
+      {marquee && !transformSession && (
         <div
-          className="absolute cursor-move bg-accent/10 outline-accent"
+          className="pointer-events-none absolute"
           style={{
-            ...asStyle(marqueeBounds),
+            ...asStyle(marquee),
             zIndex: 9995,
-            outlineStyle: 'dashed',
-            outlineWidth: 'calc(2px / var(--z, 1))',
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return
-            onMarkedDragStart?.()
-            begin(event, {
-              grip: 'move',
-              target: null,
-              origin: marqueeBounds,
-              creating: false,
-              marked: true,
-            })
+            outline: 'calc(1.5px / var(--z, 1)) dashed #ffffff',
+            boxShadow:
+              'inset 0 0 0 calc(1.5px / var(--z, 1)) rgba(22, 156, 145, 0.9), 0 0 0 calc(1.5px / var(--z, 1)) rgba(0, 0, 0, 0.7)',
           }}
         />
       )}
 
-      {/* Круг под курсором: показывает, какой след оставит кисть. Размеры в
-          долях холста — значит при увеличении он растёт вместе с картинкой,
-          как и сам мазок. */}
-      {painting && cursor && (
+      {/* Круг под курсором для кисти и ластика */}
+      {painting && cursor && !transformSession && (
         <span
           className="pointer-events-none absolute rounded-full border border-white/80"
           style={{
@@ -678,7 +821,7 @@ export function RectCanvas({
         />
       )}
 
-      {/* Прямоугольник, который сейчас рисуют */}
+      {/* Рисуемый прямо сейчас прямоугольник */}
       {draft && (
         <div
           className={`pointer-events-none absolute ${
@@ -698,7 +841,6 @@ export function RectCanvas({
   )
 }
 
-/** Цвет #rrggbb с прозрачностью — для тени. */
 function withAlpha(hex: string, alpha: number): string {
   const clean = hex.replace('#', '')
   const r = parseInt(clean.slice(0, 2), 16)
@@ -707,16 +849,6 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-/**
- * Заливка с украшениями — так же, как её нарисует сервер: рамка снаружи
- * заливки и повторяет её форму (внешние углы — скругление плюс толщина),
- * тень — от всей фигуры вместе с рамкой. Размытие в CSS — радиус, примерно
- * две сигмы.
- *
- * Скругление больше половины меньшей стороны («пилюля») обрезаем сами, до
- * прибавки толщины: CSS урезал бы его только у внешней рамки, и её бока
- * выходили бы прямее, чем у самой заливки.
- */
 function BoxFill({ box, unit }: { box: Rect; unit: (value: number) => string }) {
   const radius = Math.min(box.radius ?? 0, Math.min(box.width, box.height) / 2)
   const border = box.strokeOn && (box.stroke ?? 0) > 0 ? box.stroke ?? 0 : 0
@@ -760,8 +892,6 @@ function GripDot({
   return (
     <span
       className="absolute z-10 h-3 w-3 rounded-[2px] border border-base bg-accent"
-      // Маркер ужимаем обратно по масштабу: иначе при увеличении он закрывает
-      // собой тот угол, за который его и тянут.
       style={{
         left: `${grip.x * 100}%`,
         top: `${grip.y * 100}%`,

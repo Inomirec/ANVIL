@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, FileX2, FolderInput, Play, Terminal } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, mediaUrl } from '../lib/api'
 import { parentDir, plural } from '../lib/format'
 import { imageEffort, loadPrefs, savePrefs, SPEED_LABELS } from '../lib/prefs'
 import { outputSuffix } from '../lib/suffix'
 import { Choice, SPEED_HINTS } from './ComposeRender'
-import { strokesToPng } from '../lib/paint'
+import { buildRasterBands, globalZ, hasVisiblePixels, layerIndexMap, layersOf } from '../lib/imageCanvas'
 import type { FileInfo, ImageOptions, ImagePreview, Preset } from '../lib/types'
 import { useStore } from '../store'
 import type { ImageEdit } from './ImageEditorTop'
@@ -194,27 +194,67 @@ export function ImagePanel({
     onFormatChange?.(options.format)
   }, [options.format, onFormatChange])
 
-  const hasEdits =
-    Boolean(edit.crop) || edit.boxes.length > 0 || edit.strokes.length > 0 ||
-    (edit.texts ?? []).some((mark) => mark.text.trim()) || Boolean(edit.rotate) || Boolean(edit.flipH)
+  const baseImgRef = useRef<HTMLImageElement | null>(null)
+  const [baseReady, setBaseReady] = useState(0)
+  useEffect(() => {
+    baseImgRef.current = null
+    const img = new Image()
+    img.onload = () => {
+      baseImgRef.current = img
+      setBaseReady((n) => n + 1)
+    }
+    img.src = mediaUrl(file.path)
+    return () => {
+      img.onload = null
+    }
+  }, [file.path])
 
-  const editPayload = useMemo(
-    () => ({
+  const editLayers = layersOf(edit)
+  const hasLayerRasterEdits =
+    editLayers.some((layer) => (layer.rasterOps?.length ?? 0) > 0) || editLayers[0]?.kind !== 'base'
+  const hasEdits =
+    Boolean(edit.crop) ||
+    edit.boxes.length > 0 ||
+    edit.strokes.length > 0 ||
+    (edit.texts ?? []).some((mark) => mark.text.trim()) ||
+    hasLayerRasterEdits ||
+    Boolean(edit.rotate) ||
+    Boolean(edit.flipH)
+
+  const editPayload = useMemo(() => {
+    const w = file.media?.width ?? 0
+    const h = file.media?.height ?? 0
+    const layerMap = layerIndexMap(edit)
+    const { replaceBase, bands } = buildRasterBands(edit, baseImgRef.current, w, h, '#000000', {
+      onPatchLoad: () => setBaseReady((n) => n + 1),
+    })
+    const raster_layers = bands
+      .filter((band) => hasVisiblePixels(band.canvas))
+      .map((band) => ({
+        png: band.canvas.toDataURL('image/png'),
+        z: band.z,
+      }))
+    return {
       crop: edit.crop,
-      boxes: edit.boxes,
-      // Пустые надписи ни к чему — их и рисовать нечем.
-      texts: (edit.texts ?? []).filter((mark) => mark.text.trim()),
-      // Мазки превращаем в прозрачный PNG размером с оригинал: описывать
-      // каждый из них фильтрами ffmpeg сложнее и хуже, чем наложить слой.
-      paint_png: edit.strokes.length
-        ? strokesToPng(edit.strokes, file.media?.width ?? 0, file.media?.height ?? 0, '#000000')
-        : null,
-      paint_z: edit.paintZ ?? 0,
+      boxes: edit.boxes.map((box, index) => ({
+        ...box,
+        z: globalZ(layerMap.get(box.layerId ?? 'base') ?? 0, box.z ?? index + 1),
+      })),
+      texts: (edit.texts ?? [])
+        .map((mark, index) => ({
+          ...mark,
+          z: globalZ(layerMap.get(mark.layerId ?? 'base') ?? 0, mark.z ?? index + 1),
+        }))
+        .filter((mark) => mark.text.trim()),
+      paint_png: null,
+      paint_z: 0,
+      replace_base: replaceBase,
+      raster_layers,
       rotate: edit.rotate ?? 0,
       flip_h: edit.flipH ?? false,
-    }),
-    [edit, file.media?.width, file.media?.height],
-  )
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edit, file.media?.width, file.media?.height, baseReady])
 
   // Просчёт живёт с задержкой: человек возит ползунок быстрее, чем кодировщик
   // успевает, и без паузы мы бы запускали ffmpeg на каждый пиксель хода.
@@ -264,6 +304,8 @@ export function ImagePanel({
       texts: withEdits ? editPayload.texts : [],
       paint_png: withEdits ? editPayload.paint_png : null,
       paint_z: withEdits ? editPayload.paint_z : 0,
+      replace_base: withEdits ? editPayload.replace_base : false,
+      raster_layers: withEdits ? editPayload.raster_layers : [],
       rotate: withEdits ? editPayload.rotate : 0,
       flip_h: withEdits ? editPayload.flip_h : false,
     },

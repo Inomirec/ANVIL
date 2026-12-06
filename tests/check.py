@@ -40,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -319,6 +320,70 @@ def server_checks(media: dict[str, Path]) -> None:
         check("слои картинки: надпись с большим z перекрывает заливку",
               bool(out_text_top) and rgb_text_top[0] > 200 and rgb_text_top[1] < 30,
               f"rgb={rgb_text_top}")
+
+        def make_rgba_b64(w: int, h: int, pixel_fn) -> str:
+            import base64
+            rows = bytearray()
+            for y in range(h):
+                rows.append(0)
+                for x in range(w):
+                    rows.extend(pixel_fn(x, y))
+            def chunk(tag: bytes, payload: bytes) -> bytes:
+                return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xffffffff)
+            png = (
+                b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(rows)))
+                + chunk(b"IEND", b"")
+            )
+            return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+        def pixel_rgba(path: Path, x: int, y: int) -> tuple[int, int, int, int]:
+            info_img = probe(path)
+            v = stream(info_img, "video") or {}
+            w = int(v.get("width", 0))
+            raw = run([FFMPEG, "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).stdout
+            off = (y * w + x) * 4
+            return raw[off], raw[off + 1], raw[off + 2], raw[off + 3]
+
+        hole_png = make_rgba_b64(
+            800, 600,
+            lambda x, y: (0, 0, 0, 0) if 200 <= x < 400 and 150 <= y < 350 else (20, 40, 220, 255),
+        )
+        job_hole = server.export({
+            "source": str(media["image"]),
+            "kind": "image",
+            "image": {
+                "format": "png",
+                "replace_base": True,
+                "raster_layers": [{"png": hole_png, "z": 10000}],
+            },
+        })
+        out_hole = done_file(job_hole)
+        inside_a = pixel_rgba(out_hole, 300, 250)[3] if out_hole else -1
+        outside_rgba = pixel_rgba(out_hole, 50, 50) if out_hole else (0, 0, 0, 0)
+        check("слои картинки: replace_base с вырезом оставляет прозрачную дыру",
+              bool(out_hole) and inside_a == 0 and outside_rgba[3] == 255 and outside_rgba[2] > 200,
+              f"inside_a={inside_a}, outside={outside_rgba}")
+
+        red_band = make_rgba_b64(
+            800, 600,
+            lambda x, y: (240, 10, 10, 255) if 300 <= x < 500 and 200 <= y < 400 else (0, 0, 0, 0),
+        )
+        job_raster_top = server.export({
+            "source": str(media["image"]),
+            "kind": "image",
+            "image": {
+                "format": "png",
+                "boxes": [{"x": 300, "y": 200, "width": 200, "height": 200, "color": "#00ff00", "z": 10005}],
+                "raster_layers": [{"png": red_band, "z": 20001}],
+            },
+        })
+        out_raster_top = done_file(job_raster_top)
+        rgb_raster_top = center_rgb(out_raster_top) if out_raster_top else (0, 0, 0)
+        check("слои картинки: верхний растровый слой перекрывает заливку",
+              bool(out_raster_top) and rgb_raster_top[0] > 200 and rgb_raster_top[1] < 30,
+              f"rgb={rgb_raster_top}")
 
         print("\n== Кадр и отмена")
         status, data = server.call("POST", "/api/export/frame", {"source": str(media["video"]), "time": 1.0})

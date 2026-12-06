@@ -35,12 +35,14 @@ export interface ImageTextMark {
   boxAlpha?: number
   boxPad?: number
   boxRadius?: number
+  /** Слой, на котором лежит надпись. */
+  layerId?: string
   /** Порядок слоя среди остальных объектов на картинке. */
   z?: number
 }
 
 /** Всё, кроме места, текста и порядка слоя, — то, что запоминается для следующей надписи. */
-export type TextStyle = Omit<ImageTextMark, 'x' | 'y' | 'text' | 'z'>
+export type TextStyle = Omit<ImageTextMark, 'x' | 'y' | 'text' | 'z' | 'layerId'>
 
 export const TEXT_STYLE_DEFAULTS: Required<TextStyle> = {
   font: 'Arial',
@@ -83,7 +85,7 @@ export function readTextStyle(): Required<TextStyle> {
 }
 
 export function saveTextStyle(mark: ImageTextMark): void {
-  const { x: _x, y: _y, text: _text, z: _z, ...style } = mark
+  const { x: _x, y: _y, text: _text, z: _z, layerId: _layerId, ...style } = mark
   try {
     localStorage.setItem(TEXT_STYLE_KEY, JSON.stringify(style))
   } catch {
@@ -128,7 +130,8 @@ export function ImageTexts({
   canCreate,
   canInteract,
   selected,
-  marked,
+  activeLayerId,
+  zFor,
   fresh,
   toImage,
   onSelect,
@@ -152,8 +155,10 @@ export function ImageTexts({
   /** Можно ли выбирать и двигать существующие надписи («Текст» или «Курсор»). */
   canInteract: boolean
   selected: number | null
-  /** Какие надписи попали в рамку выделения. */
-  marked?: number[]
+  /** Активный слой: трогать можно только надписи на нём. */
+  activeLayerId: string
+  /** Единый z-index с учётом слоя и порядка в слое. */
+  zFor: (mark: ImageTextMark, index: number) => number
   /** Точка окна → пиксели оригинала, с учётом поворота и отражения. */
   toImage: (clientX: number, clientY: number) => { x: number; y: number } | null
   onSelect: (index: number | null) => void
@@ -178,38 +183,39 @@ export function ImageTexts({
         if (point) onCreate(point.x, point.y)
       }}
     >
-      {texts.map((mark, index) => (
-        <TextItem
-          key={index}
-          mark={mark}
-          defaultZ={1000 + index}
-          natural={natural}
-          scale={scale}
-          zoom={zoom}
-          interactive={canInteract}
-          chosen={selected === index}
-          inMarquee={Boolean(marked?.includes(index))}
-          fresh={fresh === index}
-          toImage={toImage}
-          onSelect={() => onSelect(index)}
-          onChange={(patch) => onChange(index, patch)}
-          onCommit={onCommit}
-          onRemove={() => onRemove(index)}
-        />
-      ))}
+      {texts.map((mark, index) => {
+        const onActiveLayer = (mark.layerId ?? 'base') === activeLayerId
+        return (
+          <TextItem
+            key={index}
+            mark={mark}
+            zIndex={zFor(mark, index)}
+            natural={natural}
+            scale={scale}
+            zoom={zoom}
+            interactive={canInteract && onActiveLayer}
+            chosen={selected === index}
+            fresh={fresh === index}
+            toImage={toImage}
+            onSelect={() => onSelect(index)}
+            onChange={(patch) => onChange(index, patch)}
+            onCommit={onCommit}
+            onRemove={() => onRemove(index)}
+          />
+        )
+      })}
     </div>
   )
 }
 
 function TextItem({
   mark,
-  defaultZ,
+  zIndex,
   natural,
   scale,
   zoom,
   interactive,
   chosen,
-  inMarquee,
   fresh,
   toImage,
   onSelect,
@@ -221,13 +227,12 @@ function TextItem({
   /** Только что поставленная: сразу открыть для набора. */
   fresh: boolean
   mark: ImageTextMark
-  defaultZ: number
+  zIndex: number
   natural: { width: number; height: number }
   scale: number
   zoom: number
   interactive: boolean
   chosen: boolean
-  inMarquee: boolean
   toImage: (clientX: number, clientY: number) => { x: number; y: number } | null
   onSelect: () => void
   onChange: (patch: Partial<ImageTextMark>) => void
@@ -374,10 +379,10 @@ function TextItem({
         top: `${(mark.y / natural.height) * 100}%`,
         marginTop: ink.shift,
         transform: `translate(${shiftX}, -50%)`,
-        zIndex: mark.z ?? defaultZ,
+        zIndex,
         pointerEvents: interactive ? 'auto' : 'none',
         // Рамка — контуром: он не занимает места и не сдвигает буквы.
-        outline: (chosen && interactive) || inMarquee ? `${1 / zoom}px dashed var(--color-accent-soft)` : undefined,
+        outline: chosen && interactive ? `${1 / zoom}px dashed var(--color-accent-soft)` : undefined,
         outlineOffset: -1 / zoom,
         cursor: interactive ? 'move' : undefined,
       }}

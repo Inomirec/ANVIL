@@ -174,6 +174,12 @@ export interface Stroke {
   erase: boolean
   /** Цвет мазка. Пусто — цвет по умолчанию. */
   color?: string
+  /** К какому слою относится мазок. */
+  layerId?: string
+  /** Порядок внутри слоя. */
+  order?: number
+  /** Если во время рисования была выделена область — мазок не выходит за неё. */
+  clip?: Rect
 }
 
 export interface Rect {
@@ -194,8 +200,26 @@ export interface Rect {
   shadowAlpha?: number
   shadowBlur?: number
   shadowColor?: string
-  /** Порядок слоя среди остальных правок картинки. */
+  /** Слой, на котором лежит заливка. */
+  layerId?: string
+  /** Порядок внутри слоя (или итоговый порядок при отправке). */
   z?: number
+}
+
+export type RasterOp =
+  | { kind: 'eraseRect'; rect: Rect; order: number }
+  | { kind: 'patch'; png: string; x: number; y: number; width: number; height: number; order: number }
+
+export interface ImageLayer {
+  id: string
+  kind: 'base' | 'layer'
+  name: string
+  rasterOps?: RasterOp[]
+}
+
+export interface ImageRasterLayerPayload {
+  png: string
+  z: number
 }
 
 export interface ImageOptions {
@@ -210,6 +234,10 @@ export interface ImageOptions {
   paint_png?: string | null
   /** Порядок слоя кисти среди заливок и надписей. */
   paint_z?: number
+  /** Фон изменён или поднят в стопке слоёв — исходник заменяется растровым слоем. */
+  replace_base?: boolean
+  /** Растровые слои в общем порядке слоёв. */
+  raster_layers?: ImageRasterLayerPayload[]
   /** Кадрирование в пикселях оригинала. */
   crop: Rect | null
   /** Поворот по часовой стрелке и отражение — после правок и обрезки. */

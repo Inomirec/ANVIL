@@ -16,6 +16,12 @@ export function drawStrokes(
   ctx.lineJoin = 'round'
   for (const stroke of strokes) {
     if (!stroke.points.length) continue
+    if (stroke.clip) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(stroke.clip.x, stroke.clip.y, stroke.clip.width, stroke.clip.height)
+      ctx.clip()
+    }
     // Ластик не рисует прозрачным цветом, а вырезает уже нарисованное.
     ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over'
     // Цвет запомнен в самом мазке: иначе смена цвета перекрасила бы всё
@@ -30,6 +36,7 @@ export function drawStrokes(
       ctx.beginPath()
       ctx.arc(point.x, point.y, stroke.size / 2, 0, Math.PI * 2)
       ctx.fill()
+      if (stroke.clip) ctx.restore()
       continue
     }
 
@@ -37,6 +44,7 @@ export function drawStrokes(
     ctx.moveTo(stroke.points[0].x, stroke.points[0].y)
     for (const point of stroke.points.slice(1)) ctx.lineTo(point.x, point.y)
     ctx.stroke()
+    if (stroke.clip) ctx.restore()
   }
   ctx.globalCompositeOperation = 'source-over'
 }

@@ -169,7 +169,13 @@ def _orient_filters(options: ImageOptions) -> list[str]:
 
 def has_edits(options: ImageOptions) -> bool:
     """Есть ли нарисованное поверх картинки — его кладём отдельным проходом."""
-    return bool(options.boxes or any(mark.text.strip() for mark in options.texts) or options.paint_png)
+    return bool(
+        options.boxes
+        or any(mark.text.strip() for mark in options.texts)
+        or options.paint_png
+        or options.raster_layers
+        or options.replace_base
+    )
 
 
 def build_args(
@@ -421,8 +427,12 @@ async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | No
     if not width or not height:
         raise ValueError("Не удалось узнать размер картинки — правки наложить не на что.")
 
-    inputs: list[str] = ["-i", str(source)]
-    graph: list[str] = ["[0:v]format=rgba[e0]"]
+    inputs: list[str] = [] if options.replace_base else ["-i", str(source)]
+    graph: list[str] = [
+        f"color=c=black@0:s={width}x{height}:d=1,format=rgba[e0]"
+        if options.replace_base
+        else "[0:v]format=rgba[e0]"
+    ]
     step = 0
 
     def put_over(picture: Path, x: int, y: int) -> None:
@@ -435,6 +445,8 @@ async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | No
     layers: list[tuple[int, int, str, object]] = []
     if options.paint_png:
         layers.append((options.paint_z, 0, "paint", options.paint_png))
+    for r_idx, rl in enumerate(options.raster_layers):
+        layers.append((rl.z, r_idx, "raster", (r_idx, rl.png)))
     for index, box in enumerate(options.boxes):
         layers.append((box.z, 1 + index, "box", box))
     for index, mark in enumerate(options.texts):
@@ -451,6 +463,12 @@ async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | No
             raw = data.split(",", 1)[-1] if data.startswith("data:") else data
             paint.write_bytes(base64.b64decode(raw))
             put_over(paint, 0, 0)
+        elif kind == "raster":
+            r_idx, data = payload  # type: ignore[misc]
+            raster = workdir / f"raster_{r_idx}.png"
+            raw = data.split(",", 1)[-1] if str(data).startswith("data:") else str(data)
+            raster.write_bytes(base64.b64decode(raw))
+            put_over(raster, 0, 0)
         elif kind == "box":
             box = payload
             assert isinstance(box, Rect)
