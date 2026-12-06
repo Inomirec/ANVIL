@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Volume2, VolumeX } from 'lucide-react'
 import { IconButton } from './ui'
 
@@ -32,8 +32,32 @@ export function VolumeControl({
 }) {
   const [open, setOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const hovering = useRef(false)
+  const closeTimer = useRef<number | null>(null)
   const bar = useRef<HTMLDivElement>(null)
   const shown = muted ? 0 : volume
+
+  const clearClose = () => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+
+  const scheduleClose = () => {
+    clearClose()
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null
+      if (!hovering.current) setOpen(false)
+    }, 400)
+  }
+
+  useEffect(() => () => clearClose(), [])
+
+  const stopDrag = () => {
+    setDragging(false)
+    if (!hovering.current) scheduleClose()
+  }
 
   const setFrom = (clientY: number) => {
     const box = bar.current?.getBoundingClientRect()
@@ -45,9 +69,14 @@ export function VolumeControl({
   return (
     <span
       className="relative flex shrink-0"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => {
+        hovering.current = true
+        clearClose()
+        setOpen(true)
+      }}
       onMouseLeave={() => {
-        if (!dragging) setOpen(false)
+        hovering.current = false
+        if (!dragging) scheduleClose()
       }}
     >
       <IconButton
@@ -58,21 +87,22 @@ export function VolumeControl({
         {shown === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
       </IconButton>
       {(open || dragging) && (
-        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 pb-1.5 ${popupClassName}`}>
+        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 px-2 pb-2 ${popupClassName}`}>
           <span className="group/vol flex w-7 select-none flex-col items-center rounded-lg border border-line bg-surface-2 py-2.5 shadow-xl">
             <div
               ref={bar}
               className="relative flex h-20 w-5 cursor-pointer justify-center"
               onPointerDown={(event) => {
                 event.currentTarget.setPointerCapture(event.pointerId)
+                clearClose()
                 setDragging(true)
                 setFrom(event.clientY)
               }}
               onPointerMove={(event) => {
                 if (dragging) setFrom(event.clientY)
               }}
-              onPointerUp={() => setDragging(false)}
-              onLostPointerCapture={() => setDragging(false)}
+              onPointerUp={stopDrag}
+              onLostPointerCapture={stopDrag}
             >
               <div className="relative h-full w-1 rounded-full bg-surface-3">
                 <div className="absolute inset-x-0 bottom-0 rounded-full bg-accent" style={{ height: `${shown * 100}%` }} />
