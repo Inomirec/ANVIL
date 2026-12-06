@@ -56,20 +56,25 @@ function PointFlag({
 function RangeFlag({
   num,
   side,
+  collapsed,
   selected,
   width,
 }: {
   num: number
   side: 'left' | 'right'
+  collapsed: boolean
   selected: boolean
   width: number
 }) {
   const h = 19
   const boxH = 14
-  const points =
-    side === 'left'
-      ? `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${h - 0.5} ${width - 5},${boxH} 0.5,${boxH}`
-      : `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${boxH} 5,${boxH} 0.5,${h - 0.5}`
+  // Обычный отрезок: флажки стоят ВНУТРИ границ [x1..x2] и смотрят внутрь области
+  // (остриё левого на x1 слева, остриё правого на x2 справа).
+  // Сомкнутый отрезок (7 | 7): флажки по бокам от центральной точки и сходятся к ней.
+  const pointLeft = collapsed ? side === 'right' : side === 'left'
+  const points = pointLeft
+    ? `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${boxH} 5,${boxH} 0.5,${h - 0.5}`
+    : `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${h - 0.5} ${width - 5},${boxH} 0.5,${boxH}`
   return (
     <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} className="block overflow-visible">
       <polygon
@@ -178,10 +183,31 @@ export function MarkerLane({
     const x1 = marker.at * scale
     const end = marker.kind === 'range' ? Math.max(marker.at, marker.end ?? marker.at) : marker.at
     const x2 = end * scale
-    const collapsed = marker.kind === 'range' && x2 - x1 <= 18
+    const spanPx = Math.max(0, x2 - x1)
+    const flagsCollapsed = marker.kind === 'range' && spanPx < 2 * w
+    const mid = (x1 + x2) / 2
+    const leftBoxX =
+      marker.kind === 'range'
+        ? flagsCollapsed
+          ? Math.min(x1, mid - w - 0.5)
+          : x1
+        : x1
+    const rightBoxX =
+      marker.kind === 'range'
+        ? flagsCollapsed
+          ? Math.max(x2 - w, mid + 0.5)
+          : x2 - w
+        : x1
+    // Если внутри отрезка есть место после левого и перед правым флажком — подпись внутри;
+    // если отрезок узкий или сомкнут — подпись сразу справа от правого флажка.
+    const labelInside = marker.kind === 'range' && !flagsCollapsed && rightBoxX - (leftBoxX + w) >= 22
     const labelX =
-      marker.kind === 'point' ? x1 + w + 4 : collapsed ? x2 + w + 4 : x1 + 5
-    return { marker, num, w, x1, x2, labelX }
+      marker.kind === 'point'
+        ? x1 + w + 4
+        : labelInside
+          ? leftBoxX + w + 5
+          : rightBoxX + w + 5
+    return { marker, num, w, x1, x2, spanPx, flagsCollapsed, leftBoxX, rightBoxX, labelInside, labelX }
   })
 
   // Препятствия по X, чтобы обрезать наезжающие подписи соседних меток.
@@ -190,13 +216,13 @@ export function MarkerLane({
     if (item.marker.kind === 'point') {
       obstacles.push(item.x1)
     } else {
-      obstacles.push(item.x1 - item.w)
-      obstacles.push(item.x2)
+      obstacles.push(item.leftBoxX)
+      obstacles.push(item.rightBoxX)
     }
   }
 
-  const maxWidthFor = (selfId: string, labelX: number, x2: number, isRangeOpen: boolean): number | undefined => {
-    let limit = isRangeOpen ? x2 - 4 : Infinity
+  const maxWidthFor = (selfId: string, labelX: number, limitEdge: number | undefined): number | undefined => {
+    let limit = limitEdge !== undefined ? limitEdge - 4 : Infinity
     for (const ox of obstacles) {
       if (ox > labelX + 2 && ox - 4 < limit) limit = ox - 4
     }
@@ -217,11 +243,10 @@ export function MarkerLane({
         onSeek(Math.max(0, (event.clientX - box.left) / scale))
       }}
     >
-      {meta.map(({ marker, num, w, x1, x2, labelX }) => {
+      {meta.map(({ marker, num, w, x1, x2, spanPx, flagsCollapsed, leftBoxX, rightBoxX, labelInside, labelX }) => {
         const isSelected = selectedId === marker.id
         const isEditing = editingId === marker.id
-        const isRangeOpen = marker.kind === 'range' && x2 - x1 > 18
-        const maxW = maxWidthFor(marker.id, labelX, x2, isRangeOpen)
+        const maxW = maxWidthFor(marker.id, labelX, labelInside ? rightBoxX : undefined)
         const showLabel = Boolean(marker.label) && !isEditing && (maxW === undefined || maxW >= 12)
 
         if (marker.kind === 'point') {
@@ -278,7 +303,6 @@ export function MarkerLane({
           )
         }
 
-        const spanPx = Math.max(0, x2 - x1)
         return (
           <div key={marker.id}>
             {spanPx > 0 && (
@@ -293,7 +317,7 @@ export function MarkerLane({
               />
             )}
 
-            {/* Левый флажок (влево от x1) */}
+            {/* Левый флажок (внутрь от x1 при растянутом, либо левая половинка 7|7 при сомкнутом) */}
             <div
               onMouseDown={(event) => {
                 if (event.button !== 0) return
@@ -315,12 +339,12 @@ export function MarkerLane({
                   : 'Начало отрезка R — 2×ЛКМ чтобы подписать, потяните за край'
               }
               className="absolute top-[2px] cursor-ew-resize"
-              style={{ left: x1 - w }}
+              style={{ left: leftBoxX }}
             >
-              <RangeFlag num={num} side="left" selected={isSelected} width={w} />
+              <RangeFlag num={num} side="left" collapsed={flagsCollapsed} selected={isSelected} width={w} />
             </div>
 
-            {/* Правый флажок (вправо от x2) */}
+            {/* Правый флажок (внутрь от x2 при растянутом, либо правая половинка 7|7 при сомкнутом) */}
             <div
               onMouseDown={(event) => {
                 if (event.button !== 0) return
@@ -342,9 +366,9 @@ export function MarkerLane({
                   : 'Конец отрезка R — 2×ЛКМ чтобы подписать, потяните за край'
               }
               className="absolute top-[2px] cursor-ew-resize"
-              style={{ left: x2 + (spanPx < 1 ? 0.5 : 0) }}
+              style={{ left: rightBoxX }}
             >
-              <RangeFlag num={num} side="right" selected={isSelected} width={w} />
+              <RangeFlag num={num} side="right" collapsed={flagsCollapsed} selected={isSelected} width={w} />
             </div>
 
             {showLabel && (
