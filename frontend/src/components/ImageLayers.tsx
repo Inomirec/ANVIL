@@ -158,10 +158,20 @@ export function ImageLayers({
 
   return (
     <div
+      data-layers-panel
       className="absolute right-3 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-1 rounded-xl bg-surface/80 p-1.5 shadow-[0_12px_30px_rgba(0,0,0,0.45)] ring-1 ring-line-soft backdrop-blur-md"
       onMouseDown={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >
+      <button
+        type="button"
+        title="Добавить новый пустой слой"
+        onClick={onAddLayer}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-line-soft text-ink-dim transition-colors hover:border-accent hover:text-accent-soft"
+      >
+        <Plus size={16} />
+      </button>
+
       <div className="flex max-h-[calc(100vh-370px)] flex-col items-center gap-1 overflow-y-auto overflow-x-hidden">
         {displayLayers.map((layer, idx) => {
           const active = layer.id === activeLayerId
@@ -214,15 +224,6 @@ export function ImageLayers({
           )
         })}
       </div>
-
-      <button
-        type="button"
-        title="Добавить новый пустой слой"
-        onClick={onAddLayer}
-        className="flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-line-soft text-ink-dim transition-colors hover:border-accent hover:text-accent-soft"
-      >
-        <Plus size={16} />
-      </button>
     </div>
   )
 }

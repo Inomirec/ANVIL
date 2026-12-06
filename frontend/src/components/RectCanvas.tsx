@@ -330,7 +330,6 @@ export function RectCanvas({
   const dragRef = useRef<DragState | null>(null)
   const draftRef = useRef<Rect | null>(null)
   const [draft, setDraft] = useState<Rect | null>(null)
-  const [dragging, setDragging] = useState(false)
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
 
   const toImage = useCallback(
@@ -342,6 +341,43 @@ export function RectCanvas({
     },
     [width, height, orient],
   )
+
+  const latestRef = useRef({
+    boxes,
+    strokes,
+    tool,
+    width,
+    height,
+    squareCrop,
+    paintColor,
+    activeLayerId,
+    toImage,
+    onBoxesChange,
+    onCropChange,
+    onStrokesChange,
+    onLiveStrokeChange,
+    onSelect,
+    onMarqueeChange,
+    onTransformChange,
+  })
+  latestRef.current = {
+    boxes,
+    strokes,
+    tool,
+    width,
+    height,
+    squareCrop,
+    paintColor,
+    activeLayerId,
+    toImage,
+    onBoxesChange,
+    onCropChange,
+    onStrokesChange,
+    onLiveStrokeChange,
+    onSelect,
+    onMarqueeChange,
+    onTransformChange,
+  }
 
   const painting = tool === 'brush' || tool === 'eraser'
   const canCrop = tool === 'crop' || tool === 'view'
@@ -356,35 +392,22 @@ export function RectCanvas({
     height: `${(rect.height / height) * 100}%`,
   })
 
-  const begin = (
-    event: React.PointerEvent,
-    state: Omit<DragState, 'startX' | 'startY'>,
-  ) => {
-    event.stopPropagation()
-    event.preventDefault()
-    const point = toImage(event.clientX, event.clientY)
-    if (!point) return
-    const holder = shellRef.current ?? event.currentTarget
-    try {
-      holder.setPointerCapture(event.pointerId)
-    } catch {
-      // Игнорируем, если захват уже недоступен.
-    }
-    dragRef.current = { ...state, startX: point.x, startY: point.y }
-    draftRef.current = null
-    setDraft(null)
-    setDragging(true)
-  }
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const detachWindowDrag = useCallback(() => {
+    dragCleanupRef.current?.()
+    dragCleanupRef.current = null
+  }, [])
+  useEffect(() => detachWindowDrag, [detachWindowDrag])
 
-  useEffect(() => {
-    if (!dragging) return
-
+  const attachWindowDrag = useCallback(() => {
+    detachWindowDrag()
     const onMove = (event: PointerEvent) => {
-      const point = toImage(event.clientX, event.clientY)
+      const cur = latestRef.current
+      const point = cur.toImage(event.clientX, event.clientY)
       const stroke = strokeRef.current
       if (stroke && point) {
         stroke.points.push(point)
-        onLiveStrokeChange?.({ ...stroke, points: [...stroke.points] })
+        cur.onLiveStrokeChange?.({ ...stroke, points: [...stroke.points] })
         return
       }
 
@@ -397,23 +420,23 @@ export function RectCanvas({
           drag.grip,
           point.x - drag.startX,
           point.y - drag.startY,
-          width,
-          height,
+          cur.width,
+          cur.height,
           event.shiftKey,
         )
-        onTransformChange?.(next)
+        cur.onTransformChange?.(next)
         return
       }
 
       if (drag.creating) {
-        const x1 = clamp(drag.startX, 0, width)
-        const x2 = clamp(point.x, 0, width)
-        const y1 = clamp(drag.startY, 0, height)
-        const y2 = clamp(point.y, 0, height)
-        if (tool === 'crop' && squareCrop) {
+        const x1 = clamp(drag.startX, 0, cur.width)
+        const x2 = clamp(point.x, 0, cur.width)
+        const y1 = clamp(drag.startY, 0, cur.height)
+        const y2 = clamp(point.y, 0, cur.height)
+        if (cur.tool === 'crop' && cur.squareCrop) {
           const dx = x2 - x1
           const dy = y2 - y1
-          const maxSide = Math.min(dx >= 0 ? width - x1 : x1, dy >= 0 ? height - y1 : y1)
+          const maxSide = Math.min(dx >= 0 ? cur.width - x1 : x1, dy >= 0 ? cur.height - y1 : y1)
           const side = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), maxSide)
           const rect: Rect = {
             x: dx >= 0 ? x1 : x1 - side,
@@ -437,24 +460,25 @@ export function RectCanvas({
       }
 
       const rounded =
-        drag.target?.type === 'crop' && drag.grip !== 'move' && squareCrop
-          ? resizeSquare(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
-          : transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
+        drag.target?.type === 'crop' && drag.grip !== 'move' && cur.squareCrop
+          ? resizeSquare(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, cur.width, cur.height)
+          : transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, cur.width, cur.height)
       if (drag.target?.type === 'crop') {
-        onCropChange(rounded)
+        cur.onCropChange(rounded)
       } else if (drag.target?.type === 'box') {
         const index = drag.target.index
-        onBoxesChange(boxes.map((item, i) => (i === index ? rounded : item)))
+        cur.onBoxesChange(cur.boxes.map((item, i) => (i === index ? rounded : item)))
       }
     }
 
     const onUp = () => {
+      detachWindowDrag()
+      const cur = latestRef.current
       const stroke = strokeRef.current
       if (stroke) {
         strokeRef.current = null
-        onLiveStrokeChange?.(null)
-        setDragging(false)
-        if (stroke.points.length) onStrokesChange([...strokes, stroke])
+        cur.onLiveStrokeChange?.(null)
+        if (stroke.points.length) cur.onStrokesChange([...cur.strokes, stroke])
         return
       }
 
@@ -463,11 +487,11 @@ export function RectCanvas({
       if (drag?.creating) {
         if (pending && pending.width > MIN_SIZE && pending.height > MIN_SIZE) {
           let rect: Rect
-          if (tool === 'crop' && squareCrop) {
-            const side = Math.min(Math.round(pending.width), width, height)
+          if (cur.tool === 'crop' && cur.squareCrop) {
+            const side = Math.min(Math.round(pending.width), cur.width, cur.height)
             rect = {
-              x: Math.round(clamp(pending.x, 0, Math.max(0, width - side))),
-              y: Math.round(clamp(pending.y, 0, Math.max(0, height - side))),
+              x: Math.round(clamp(pending.x, 0, Math.max(0, cur.width - side))),
+              y: Math.round(clamp(pending.y, 0, Math.max(0, cur.height - side))),
               width: side,
               height: side,
             }
@@ -483,52 +507,53 @@ export function RectCanvas({
               height: y2 - y1,
             }
           }
-          if (tool === 'select') {
-            onMarqueeChange(rect)
-          } else if (tool === 'crop') {
-            onCropChange(rect)
-            onSelect({ type: 'crop' })
+          if (cur.tool === 'select') {
+            cur.onMarqueeChange(rect)
+          } else if (cur.tool === 'crop') {
+            cur.onCropChange(rect)
+            cur.onSelect({ type: 'crop' })
           } else {
-            onBoxesChange([...boxes, { ...rect, color: paintColor, layerId: activeLayerId }])
-            onSelect({ type: 'box', index: boxes.length })
+            cur.onBoxesChange([...cur.boxes, { ...rect, color: cur.paintColor, layerId: cur.activeLayerId }])
+            cur.onSelect({ type: 'box', index: cur.boxes.length })
           }
-        } else if (tool === 'select') {
-          onMarqueeChange(null)
+        } else if (cur.tool === 'select') {
+          cur.onMarqueeChange(null)
         }
       }
       dragRef.current = null
       draftRef.current = null
       setDraft(null)
-      setDragging(false)
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-    return () => {
+    dragCleanupRef.current = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
-  }, [
-    dragging,
-    boxes,
-    strokes,
-    tool,
-    width,
-    height,
-    squareCrop,
-    paintColor,
-    activeLayerId,
-    toImage,
-    onBoxesChange,
-    onCropChange,
-    onStrokesChange,
-    onLiveStrokeChange,
-    onSelect,
-    onMarqueeChange,
-    onTransformChange,
-  ])
+  }, [detachWindowDrag])
+
+  const begin = (
+    event: React.PointerEvent,
+    state: Omit<DragState, 'startX' | 'startY'>,
+  ) => {
+    event.stopPropagation()
+    event.preventDefault()
+    const point = toImage(event.clientX, event.clientY)
+    if (!point) return
+    const holder = shellRef.current ?? event.currentTarget
+    try {
+      holder.setPointerCapture(event.pointerId)
+    } catch {
+      // Игнорируем, если захват уже недоступен.
+    }
+    dragRef.current = { ...state, startX: point.x, startY: point.y }
+    draftRef.current = null
+    setDraft(null)
+    attachWindowDrag()
+  }
 
   const isSelected = (target: Selection) =>
     Boolean(
@@ -568,6 +593,7 @@ export function RectCanvas({
           return
         }
         if (tool === 'select') {
+          onMarqueeChange(null)
           begin(event, {
             grip: 'se',
             target: null,
@@ -602,7 +628,7 @@ export function RectCanvas({
           }
           strokeRef.current = stroke
           onLiveStrokeChange?.(stroke)
-          setDragging(true)
+          attachWindowDrag()
           return
         }
 
@@ -628,7 +654,7 @@ export function RectCanvas({
           } ${canCrop && !transformSession ? 'cursor-move' : ''}`}
           style={{
             ...asStyle(crop),
-            zIndex: tool === 'crop' ? 9990 : 0,
+            zIndex: tool === 'crop' ? 1000000 : 990000,
             pointerEvents: canCrop && !transformSession ? 'auto' : 'none',
             outlineStyle: 'solid',
             outlineWidth: 'calc(2px / var(--z, 1))',
@@ -748,7 +774,7 @@ export function RectCanvas({
             className="absolute cursor-move outline-accent"
             style={{
               ...asStyle(transformSession.rect),
-              zIndex: 9996,
+              zIndex: 1000020,
               outlineStyle: 'solid',
               outlineWidth: 'calc(2px / var(--z, 1))',
               boxShadow: '0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,0.65)',
@@ -792,13 +818,12 @@ export function RectCanvas({
       {/* Пунктирная область выделения — ограничивает кисть/ластик, вырезается по Delete и двигается по Ctrl+T */}
       {marquee && !transformSession && (
         <div
-          className="pointer-events-none absolute"
+          className="pointer-events-none absolute outline-accent-soft"
           style={{
             ...asStyle(marquee),
-            zIndex: 9995,
-            outline: 'calc(1.5px / var(--z, 1)) dashed #ffffff',
-            boxShadow:
-              'inset 0 0 0 calc(1.5px / var(--z, 1)) rgba(22, 156, 145, 0.9), 0 0 0 calc(1.5px / var(--z, 1)) rgba(0, 0, 0, 0.7)',
+            zIndex: 1000010,
+            outlineStyle: 'dashed',
+            outlineWidth: 'calc(1.5px / var(--z, 1))',
           }}
         />
       )}
@@ -812,7 +837,7 @@ export function RectCanvas({
             top: `${(cursor.y / height) * 100}%`,
             width: `${(brushSize / width) * 100}%`,
             height: `${(brushSize / height) * 100}%`,
-            zIndex: 9998,
+            zIndex: 1000030,
             transform: 'translate(-50%, -50%)',
             borderWidth: 'calc(1px / var(--z, 1))',
             boxShadow: 'inset 0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,0.55)',
@@ -825,15 +850,19 @@ export function RectCanvas({
       {draft && (
         <div
           className={`pointer-events-none absolute ${
-            tool === 'crop' || tool === 'select' ? 'outline-accent' : 'outline-white/40'
+            tool === 'select'
+              ? 'outline-accent-soft'
+              : tool === 'crop'
+                ? 'outline-accent'
+                : 'outline-white/40'
           }`}
           style={{
             ...asStyle(draft),
-            zIndex: 9999,
+            zIndex: 1000040,
             background: tool === 'crop' || tool === 'select' ? undefined : paintColor,
             opacity: tool === 'crop' || tool === 'select' ? undefined : 0.75,
             outlineStyle: tool === 'select' ? 'dashed' : 'solid',
-            outlineWidth: `calc(${tool === 'crop' || tool === 'select' ? 2 : 1}px / var(--z, 1))`,
+            outlineWidth: `calc(${tool === 'crop' ? 2 : tool === 'select' ? 1.5 : 1}px / var(--z, 1))`,
           }}
         />
       )}

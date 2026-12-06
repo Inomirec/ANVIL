@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import os
 import re
 from pathlib import Path
 from typing import AsyncIterator
@@ -213,6 +214,16 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
     return {"jobs": jobs}
 
 
+async def _build_preview(source: Path, output: Path, options, tag: int) -> None:
+    tmp = output.with_name(f".{output.stem}.{os.getpid()}.{tag}.tmp{output.suffix}")
+    try:
+        await images.compress(source, tmp, options)
+        os.replace(tmp, output)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 @router.post("/image-preview")
 async def image_preview(request: ImagePreviewRequest) -> dict[str, object]:
     """Сжимает картинку теми же настройками, что и экспорт, и отдаёт результат.
@@ -237,12 +248,24 @@ async def image_preview(request: ImagePreviewRequest) -> dict[str, object]:
             # Пока ждали очереди, соседний запрос мог всё посчитать за нас.
             if not output.exists():
                 try:
-                    await images.compress(source, output, options)
+                    await _build_preview(source, output, options, 0)
                 except Exception as exc:  # кодировщик падает на битых файлах
                     raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
                 _prune_previews(output.parent)
 
-    info = await probe(output)
+    try:
+        info = await probe(output)
+    except Exception:
+        # Файл превью мог оказаться битым от прежнего обрыва — пересобираем один раз.
+        async with _preview_lock:
+            output.unlink(missing_ok=True)
+            try:
+                await _build_preview(source, output, options, 1)
+                info = await probe(output)
+            except Exception as exc:
+                output.unlink(missing_ok=True)
+                raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
+
     stream = info.video if info else None
     return {
         # Превью лежит в служебной папке, а отдача файлов пускает только

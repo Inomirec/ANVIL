@@ -161,7 +161,6 @@ export function ImagePanel({
   const movingUnsupported = animated && options.format !== 'webp'
   const [showPreview, setShowPreview] = useState(() => loadPrefs().imagePreview ?? true)
   const [preview, setPreview] = useState<ImagePreview | null>(null)
-  const [previewError, setPreviewError] = useState<string | null>(null)
 
   // Пресет не хранится отдельно: он вычисляется из настроек. Иначе подсветка
   // рано или поздно разойдётся с тем, что реально уйдёт в кодировщик.
@@ -262,7 +261,6 @@ export function ImagePanel({
   useEffect(() => {
     if (!showPreview || movingUnsupported) {
       setPreview(null)
-      setPreviewError(null)
       onPreview(null)
       return
     }
@@ -274,14 +272,13 @@ export function ImagePanel({
         .then((result) => {
           if (mine !== requestId.current) return
           setPreview(result)
-          setPreviewError(null)
           onPreview(result)
         })
         .catch((error: Error) => {
           if (mine !== requestId.current) return
           setPreview(null)
-          setPreviewError(error.message)
           onPreview(null)
+          toast(error.message, 'error')
         })
     }, 350)
 
@@ -576,12 +573,6 @@ export function ImagePanel({
             />
           }
         >
-          {showPreview && previewError && (
-            <p className="rounded-xl bg-surface-2 px-3 py-2.5 text-[12px] text-danger ring-1 ring-line-soft">
-              {previewError}
-            </p>
-          )}
-
           <Toggle
             checked={showPreview}
             onChange={setShowPreview}

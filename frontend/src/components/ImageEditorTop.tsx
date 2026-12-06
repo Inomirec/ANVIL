@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Brush,
-  Check,
   Crop,
   Eraser,
   FlipHorizontal2,
@@ -11,12 +10,10 @@ import {
   PaintBucket,
   Redo2,
   RotateCwSquare,
-  Scaling,
   SquareDashedMousePointer,
   Trash2,
   Type,
   Undo2,
-  X,
 } from 'lucide-react'
 import { mediaUrl } from '../lib/api'
 import { noStraySelection } from '../lib/noSelect'
@@ -481,6 +478,7 @@ export function ImageEditor({
     if (!viewport) return
 
     const onWheel = (event: WheelEvent) => {
+      if ((event.target as HTMLElement | null)?.closest('[data-layers-panel]')) return
       event.preventDefault()
       const box = viewport.getBoundingClientRect()
       const mx = event.clientX - (box.left + box.width / 2)
@@ -554,6 +552,20 @@ export function ImageEditor({
   }, [panning])
 
   const startPan = (event: React.PointerEvent) => {
+    if (event.button === 0 && !spaceRef.current && event.target === viewportRef.current) {
+      if (transformSession) {
+        commitTransform()
+        return
+      }
+      if (tool === 'select' && marquee) {
+        setMarquee(null)
+        return
+      }
+      if (tool === 'view') {
+        setSelection(null)
+        setTextSel(null)
+      }
+    }
     if (event.button !== 1 && !(event.button === 0 && spaceRef.current)) return
     event.preventDefault()
     event.stopPropagation()
@@ -994,8 +1006,6 @@ export function ImageEditor({
   const handleAddLayer = useCallback(() => {
     if (transformSession) return
     const currentLayers = layersOf(edit)
-    const idx = currentLayers.findIndex((item) => item.id === currentLayerId)
-    const insertAt = idx >= 0 ? idx + 1 : currentLayers.length
     const newLayer: ImageLayer = {
       id: `layer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       kind: 'layer',
@@ -1004,12 +1014,12 @@ export function ImageEditor({
     commit()
     onEditChange({
       ...edit,
-      layers: [...currentLayers.slice(0, insertAt), newLayer, ...currentLayers.slice(insertAt)],
+      layers: [...currentLayers, newLayer],
     })
     setActiveLayerId(newLayer.id)
     setSelection(null)
     setTextSel(null)
-  }, [edit, currentLayerId, transformSession, commit, onEditChange])
+  }, [edit, transformSession, commit, onEditChange])
 
   const hasLayerRasterEdits = layers.some((l) => (l.rasterOps?.length ?? 0) > 0) || layers[0]?.kind !== 'base'
   const hasEdits =
@@ -1347,44 +1357,6 @@ export function ImageEditor({
                     />
                   )}
                   <span className="h-4 w-px bg-line-soft" />
-                </span>
-              )}
-              {item.value === 'select' && (marquee || transformSession) && (
-                <span className="flex h-7 shrink-0 items-center gap-0.5 pl-0.5">
-                  <span className="mx-0.5 h-4 w-px bg-line-soft" />
-                  {transformSession ? (
-                    <>
-                      <ToolButton
-                        active
-                        title="Применить трансформацию (Enter)"
-                        onClick={commitTransform}
-                      >
-                        <Check size={14} />
-                      </ToolButton>
-                      <ToolButton
-                        danger
-                        title="Отменить трансформацию (Esc)"
-                        onClick={cancelTransform}
-                      >
-                        <X size={14} />
-                      </ToolButton>
-                    </>
-                  ) : (
-                    <>
-                      <ToolButton
-                        title="Свободная трансформация области (Ctrl+T)"
-                        onClick={startTransform}
-                      >
-                        <Scaling size={14} />
-                      </ToolButton>
-                      <ToolButton
-                        title="Снять выделение (Ctrl+D / Esc)"
-                        onClick={() => setMarquee(null)}
-                      >
-                        <X size={13} />
-                      </ToolButton>
-                    </>
-                  )}
                 </span>
               )}
             </span>
