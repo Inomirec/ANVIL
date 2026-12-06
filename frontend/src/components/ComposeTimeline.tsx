@@ -5,15 +5,14 @@ import {
   ChevronsUpDown,
   FlagTriangleLeft,
   FlagTriangleRight,
-  Layers,
   Loader2,
   Magnet,
   Mic,
-  Music2 as MusicTrack,
   PaintBucket,
   Pause,
   Pencil,
   Play as PlayIcon,
+  Plus,
   Repeat,
   Scan,
   Scissors,
@@ -40,7 +39,6 @@ import {
   magnets,
   MAX_SCALE,
   MAX_SPEED,
-  MAX_TRACKS,
   MIN_CLIP_SECONDS,
   MIN_SPEED,
   shareToVolume,
@@ -245,6 +243,8 @@ export function ComposeTimeline({
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
   const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null)
   const [markerMenu, setMarkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const addMenuRef = useRef<HTMLDivElement>(null)
   const selectedKeys = useCompose((state) => state.selectedKeys)
   const selectedMarkerRef = useRef<string | null>(null)
   selectedMarkerRef.current = selectedMarkerId
@@ -254,6 +254,23 @@ export function ComposeTimeline({
       setSelectedMarkerId(null)
     }
   }, [selected, selectedKeys])
+
+  useEffect(() => {
+    if (!addMenuOpen) return
+    const onDown = (event: MouseEvent) => {
+      if (addMenuRef.current?.contains(event.target as Node)) return
+      setAddMenuOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAddMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [addMenuOpen])
   const canvas = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   // Видимая часть полотна — рисуем только клипы около неё. Игла двигается
@@ -1228,9 +1245,9 @@ export function ComposeTimeline({
           посередине — просмотр, справа — что делают со всем монтажом и с
           самим таймлайном. Середина держится по центру окна и не ездит,
           когда слева появляются надписи вроде «добавляю файл…». */}
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft px-2 py-1">
-        {/* Слева: что делают с клипами и дорожками */}
-        <div className={`flex flex-wrap items-center ${TOOL_GAP}`}>
+      <div className="@container flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line-soft px-2">
+        {/* Слева: правка клипов, добавление слоёв (в меню) и запись голоса */}
+        <div className={`flex shrink-0 items-center ${TOOL_GAP}`}>
           <IconButton className={TOOL}
             title="Отменить последнее действие (Ctrl+Z)"
             onClick={() => useCompose.getState().undo()}
@@ -1260,41 +1277,66 @@ export function ComposeTimeline({
 
           <span className={DIVIDER} />
 
-          <IconButton className={TOOL}
-            title="Добавить видеодорожку — она ляжет верхним слоем"
-            onClick={() => addTrack('video')}
-            disabled={tracks.length >= MAX_TRACKS}
-          >
-            <Layers size={14} />
-          </IconButton>
-          <IconButton className={TOOL}
-            title="Добавить звуковую дорожку"
-            onClick={() => addTrack('audio')}
-            disabled={tracks.length >= MAX_TRACKS}
-          >
-            <MusicTrack size={14} />
-          </IconButton>
+          {/* Меню добавления: заливка, надпись или слой эффектов */}
+          <div ref={addMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setAddMenuOpen((open) => !open)}
+              title="Добавить под иглу: заливку, надпись или слой эффектов"
+              className={`inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 transition-colors ${
+                addMenuOpen
+                  ? 'bg-surface-3 text-ink'
+                  : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
+              }`}
+            >
+              <Plus size={14} />
+              <ChevronDown size={10} className="opacity-70" />
+            </button>
+            {addMenuOpen && (
+              <div
+                className="absolute left-0 top-full z-50 mt-1 w-[176px] rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    addColor('#101018')
+                    setAddMenuOpen(false)
+                  }}
+                  title="Положить заливку под иглу: сплошной цвет под картинки с полями, под заставку или полосой поверх кадра"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-surface-3"
+                >
+                  <PaintBucket size={13} className="text-ink-dim" />
+                  Заливка
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addText()
+                    setAddMenuOpen(false)
+                  }}
+                  title="Положить надпись под иглу: субтитр, заголовок или подпись поверх кадра"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-surface-3"
+                >
+                  <Type size={13} className="text-ink-dim" />
+                  Надпись
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addEffectLayer()
+                    setAddMenuOpen(false)
+                  }}
+                  title="Накладывает эффекты на всё, что лежит на дорожках ниже"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-surface-3"
+                >
+                  <Wand2 size={13} className="text-ink-dim" />
+                  Слой эффектов
+                </button>
+              </div>
+            )}
+          </div>
 
-          <span className={DIVIDER} />
-
-          <IconButton className={TOOL}
-            title="Положить заливку под иглу: сплошной цвет под картинки с полями, под заставку или полосой поверх кадра"
-            onClick={() => addColor('#101018')}
-          >
-            <PaintBucket size={14} />
-          </IconButton>
-          <IconButton className={TOOL}
-            title="Положить надпись под иглу: субтитр, заголовок или подпись поверх кадра"
-            onClick={() => addText()}
-          >
-            <Type size={14} />
-          </IconButton>
-          <IconButton className={TOOL}
-            title="Накладывает эффекты на всё, что лежит на дорожках ниже. Размер и место можно задать рамкой в окне просмотра"
-            onClick={() => addEffectLayer()}
-          >
-            <Wand2 size={14} />
-          </IconButton>
           <span className={DIVIDER} />
           {/* Запись голоса: красная, пока пишет, рядом — сколько записано. */}
           <button
@@ -1397,7 +1439,7 @@ export function ComposeTimeline({
             volume={player.volume}
             muted={player.volume === 0}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}% — на готовый файл не влияет`}
-            popupClassName="hidden"
+            popupClassName="@[740px]:hidden"
             onMute={() => {
               if (player.volume > 0) {
                 heardBefore.current = player.volume
@@ -1413,14 +1455,12 @@ export function ComposeTimeline({
             value={Math.round(player.volume * 100)}
             onChange={(event) => player.setVolume(Number(event.target.value) / 100)}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}%`}
-            className="ml-0.5 w-[56px] shrink-0"
+            className="ml-0.5 hidden w-[60px] shrink-0 @[740px]:block"
           />
         </div>
 
-        {/* Справа: как выглядит сам таймлайн. Где стоит игла и что уйдёт в
-            файл, видно на самом таймлайне — метками и её чертой, поэтому
-            словами это здесь не повторяем: место на панели дороже. */}
-        <div className={`flex flex-wrap items-center justify-end ${TOOL_GAP}`}>
+        {/* Справа: метки I/O/M/R, магнит и зум таймлайна */}
+        <div className={`flex shrink-0 items-center ${TOOL_GAP}`}>
 
           <IconButton className={TOOL} title="Начало отрезка сборки (I)" onClick={markIn} active={renderIn !== null || renderOut !== null}>
             <FlagTriangleRight size={14} />
@@ -1527,26 +1567,6 @@ export function ComposeTimeline({
           >
             <Scan size={14} />
           </IconButton>
-          {/* Где стоит игла — у самого края панели. Текст можно выделить и
-              скопировать: остальное окно выделять запрещено, чтобы не мешать
-              перетаскиванию, и время вместе с ним не копировалось. */}
-          {/* Поставлены флажки — здесь длина отрезка между ними: по ней
-              выверяют тайминги. Нет флажков — где стоит игла. */}
-          {marked ? (
-            <span
-              className="ml-1 shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-accent-soft"
-              title="Длина отрезка между флажками: минуты, секунды и кадры"
-            >
-              ⟷ {frameCode(markedSpan, fps)}
-            </span>
-          ) : (
-            <span
-              className="ml-1 shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim"
-              title="Где стоит игла: минуты, секунды и номер кадра в секунде"
-            >
-              <PlayheadTime fps={fps} />
-            </span>
-          )}
         </div>
       </div>
 
@@ -1556,10 +1576,31 @@ export function ComposeTimeline({
           по высоте само (вбок-прокрутка тянет за собой и вертикальную), и
           когда дорожки перестают влезать, названия и дорожки разъезжаются. */}
       <div className="flex shrink-0">
+        {/* Угол над заголовками дорожек: здесь живёт время иглы (или длина
+            отрезка I–O), чтобы не занимать место в панели кнопок выше. Когда
+            колонку дорожек сильно сжимают, тайминг скрывается. */}
         <div
-          className="shrink-0 border-b border-r border-line-soft bg-surface"
+          className="flex shrink-0 items-center justify-center overflow-hidden border-b border-r border-line-soft bg-surface px-1.5"
           style={{ width: headWidth, height: MARKER_LANE_HEIGHT + RULER_HEIGHT }}
-        />
+        >
+          {headWidth >= 88 && (
+            marked ? (
+              <span
+                className="cursor-text select-text truncate font-mono text-[11px] tabular-nums text-accent-soft"
+                title="Длина отрезка между флажками: минуты, секунды и кадры"
+              >
+                ⟷ {frameCode(markedSpan, fps)}
+              </span>
+            ) : (
+              <span
+                className="cursor-text select-text truncate font-mono text-[11px] tabular-nums text-ink-dim"
+                title="Где стоит игла: минуты, секунды и номер кадра в секунде"
+              >
+                <PlayheadTime fps={fps} />
+              </span>
+            )
+          )}
+        </div>
         <div ref={rulerBox} className="relative min-w-0 flex-1 overflow-hidden">
           <div style={{ width, minWidth: '100%' }} className="relative select-none">
             <MarkerLane
