@@ -12,6 +12,7 @@ import {
   Music2 as MusicTrack,
   PaintBucket,
   Pause,
+  Pencil,
   Play as PlayIcon,
   Repeat,
   Scan,
@@ -112,7 +113,6 @@ type Drag =
       id: string
       part: 'point' | 'start' | 'end'
       fromX: number
-      clientY: number
       started: boolean
       anchorAt: number
       anchorEnd?: number
@@ -242,7 +242,18 @@ export function ComposeTimeline({
     at: number
   } | null>(null)
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
+  const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null)
   const [markerMenu, setMarkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const selectedKeys = useCompose((state) => state.selectedKeys)
+  const selectedMarkerRef = useRef<string | null>(null)
+  selectedMarkerRef.current = selectedMarkerId
+
+  useEffect(() => {
+    if (selected.length > 0 || selectedKeys !== null) {
+      setSelectedMarkerId(null)
+    }
+  }, [selected, selectedKeys])
   const canvas = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   // Видимая часть полотна — рисуем только клипы около неё. Игла двигается
@@ -443,10 +454,10 @@ export function ComposeTimeline({
         if (current.part === 'point') {
           state.updateMarker(current.id, { at: snapped })
         } else if (current.part === 'start') {
-          const endVal = activeMarker.end ?? current.anchorEnd ?? current.anchorAt + 1
-          state.updateMarker(current.id, { at: Math.min(snapped, Math.max(0, endVal - 0.1)) })
+          const endVal = activeMarker.end ?? current.anchorEnd ?? current.anchorAt
+          state.updateMarker(current.id, { at: Math.min(snapped, Math.max(0, endVal)) })
         } else {
-          state.updateMarker(current.id, { end: Math.max(activeMarker.at + 0.1, snapped) })
+          state.updateMarker(current.id, { end: Math.max(activeMarker.at, snapped) })
         }
         return
       }
@@ -701,8 +712,10 @@ export function ComposeTimeline({
         const state = useCompose.getState()
         const marker = state.markers.find((item) => item.id === current.id)
         if (marker) {
+          state.select([])
+          state.selectKeys(null)
+          setSelectedMarkerId(current.id)
           state.setPlayhead(current.part === 'end' ? (marker.end ?? marker.at) : marker.at)
-          setMarkerMenu({ id: current.id, x: current.fromX, y: current.clientY })
         }
       }
       if (current?.kind === 'edge') {
@@ -713,6 +726,8 @@ export function ComposeTimeline({
         const state = useCompose.getState()
         state.select([])
         state.selectKeys(null)
+        setSelectedMarkerId(null)
+        setEditingMarkerId(null)
         state.setPlayhead(
           snap(current.fromAt, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale),
         )
@@ -870,10 +885,22 @@ export function ComposeTimeline({
         markOut()
       } else if (key === 'm' || key === 'ь') {
         event.preventDefault()
-        addPointMarker()
+        const id = addPointMarker()
+        if (id) {
+          useCompose.getState().select([])
+          useCompose.getState().selectKeys(null)
+          setSelectedMarkerId(id)
+          setEditingMarkerId(null)
+        }
       } else if (key === 'r' || key === 'к') {
         event.preventDefault()
-        addRangeMarker()
+        const id = addRangeMarker()
+        if (id) {
+          useCompose.getState().select([])
+          useCompose.getState().selectKeys(null)
+          setSelectedMarkerId(id)
+          setEditingMarkerId(null)
+        }
       } else if (key === 'g' || key === 'п') {
         event.preventDefault()
         groupClips(useCompose.getState().selected)
@@ -930,7 +957,16 @@ export function ComposeTimeline({
           return
         }
         const ids = state.selected
-        if (ids.length) removeClips(ids)
+        if (ids.length) {
+          removeClips(ids)
+          return
+        }
+        const markerId = selectedMarkerRef.current
+        if (markerId && state.markers.some((item) => item.id === markerId)) {
+          state.removeMarker(markerId)
+          setSelectedMarkerId(null)
+          setEditingMarkerId(null)
+        }
       }
     }
     window.addEventListener('keydown', onKey)
@@ -1192,9 +1228,9 @@ export function ComposeTimeline({
           посередине — просмотр, справа — что делают со всем монтажом и с
           самим таймлайном. Середина держится по центру окна и не ездит,
           когда слева появляются надписи вроде «добавляю файл…». */}
-      <div className="@container flex h-9 shrink-0 items-center gap-1 border-b border-line-soft px-1.5 @[720px]:gap-2 @[720px]:px-2">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft px-2 py-1">
         {/* Слева: что делают с клипами и дорожками */}
-        <div className={`flex min-w-0 flex-auto items-center overflow-hidden ${TOOL_GAP}`}>
+        <div className={`flex flex-wrap items-center ${TOOL_GAP}`}>
           <IconButton className={TOOL}
             title="Отменить последнее действие (Ctrl+Z)"
             onClick={() => useCompose.getState().undo()}
@@ -1209,8 +1245,15 @@ export function ComposeTimeline({
           </IconButton>
           <IconButton className={TOOL}
             title="Удалить выбранное (Delete)"
-            onClick={() => selected.length && removeClips(selected)}
-            disabled={!selected.length}
+            onClick={() => {
+              if (selected.length) removeClips(selected)
+              else if (selectedMarkerId) {
+                removeMarker(selectedMarkerId)
+                setSelectedMarkerId(null)
+                setEditingMarkerId(null)
+              }
+            }}
+            disabled={!selected.length && !selectedMarkerId}
           >
             <Trash2 size={14} />
           </IconButton>
@@ -1354,7 +1397,7 @@ export function ComposeTimeline({
             volume={player.volume}
             muted={player.volume === 0}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}% — на готовый файл не влияет`}
-            popupClassName="@[700px]:hidden"
+            popupClassName="hidden"
             onMute={() => {
               if (player.volume > 0) {
                 heardBefore.current = player.volume
@@ -1370,14 +1413,14 @@ export function ComposeTimeline({
             value={Math.round(player.volume * 100)}
             onChange={(event) => player.setVolume(Number(event.target.value) / 100)}
             title={`Громкость прослушивания ${Math.round(player.volume * 100)}%`}
-            className="ml-0.5 hidden w-[64px] @[700px]:block"
+            className="ml-0.5 w-[56px] shrink-0"
           />
         </div>
 
         {/* Справа: как выглядит сам таймлайн. Где стоит игла и что уйдёт в
             файл, видно на самом таймлайне — метками и её чертой, поэтому
             словами это здесь не повторяем: место на панели дороже. */}
-        <div className={`flex min-w-0 flex-auto items-center justify-end overflow-hidden ${TOOL_GAP}`}>
+        <div className={`flex flex-wrap items-center justify-end ${TOOL_GAP}`}>
 
           <IconButton className={TOOL} title="Начало отрезка сборки (I)" onClick={markIn} active={renderIn !== null || renderOut !== null}>
             <FlagTriangleRight size={14} />
@@ -1393,7 +1436,15 @@ export function ComposeTimeline({
           <IconButton
             className={TOOL}
             title="Поставить точечную метку (M)"
-            onClick={() => addPointMarker()}
+            onClick={() => {
+              const id = addPointMarker()
+              if (id) {
+                select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(id)
+                setEditingMarkerId(null)
+              }
+            }}
           >
             <svg width="11" height="12" viewBox="0 0 11 12" fill="none">
               <line x1="2" y1="1" x2="2" y2="11" stroke={POINT_MARKER_COLOR} strokeWidth="1.5" strokeLinecap="round" />
@@ -1403,7 +1454,15 @@ export function ComposeTimeline({
           <IconButton
             className={TOOL}
             title="Поставить метку-отрезок (R)"
-            onClick={() => addRangeMarker()}
+            onClick={() => {
+              const id = addRangeMarker()
+              if (id) {
+                select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(id)
+                setEditingMarkerId(null)
+              }
+            }}
           >
             <svg width="14" height="12" viewBox="0 0 14 12" fill="none">
               <line x1="2" y1="1.5" x2="12" y2="1.5" stroke={RANGE_MARKER_COLOR} strokeWidth="1.3" />
@@ -1475,14 +1534,14 @@ export function ComposeTimeline({
               выверяют тайминги. Нет флажков — где стоит игла. */}
           {marked ? (
             <span
-              className="hidden shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-accent-soft @[720px]:inline"
+              className="ml-1 shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-accent-soft"
               title="Длина отрезка между флажками: минуты, секунды и кадры"
             >
               ⟷ {frameCode(markedSpan, fps)}
             </span>
           ) : (
             <span
-              className="hidden shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim @[720px]:inline"
+              className="ml-1 shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim"
               title="Где стоит игла: минуты, секунды и номер кадра в секунде"
             >
               <PlayheadTime fps={fps} />
@@ -1506,32 +1565,62 @@ export function ComposeTimeline({
             <MarkerLane
               markers={markers}
               scale={scale}
+              selectedId={selectedMarkerId}
+              editingId={editingMarkerId}
               onSeek={(at) => {
                 select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(null)
+                setEditingMarkerId(null)
                 drag.current = { kind: 'playhead' }
                 setPlayhead(at)
               }}
               onMarkerDown={(event, marker, part) => {
-                const box = rulerBox.current?.getBoundingClientRect()
+                select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(marker.id)
+                if (editingMarkerId && editingMarkerId !== marker.id) {
+                  setEditingMarkerId(null)
+                }
+                setMarkerMenu(null)
                 drag.current = {
                   kind: 'marker',
                   id: marker.id,
                   part,
                   fromX: event.clientX,
-                  clientY: (box?.bottom ?? event.clientY) + 4,
                   started: false,
                   anchorAt: marker.at,
                   anchorEnd: marker.end,
                 }
               }}
+              onMarkerDoubleClick={(marker) => {
+                select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(marker.id)
+                setEditingMarkerId(marker.id)
+                setMarkerMenu(null)
+              }}
               onMarkerContext={(event, marker) => {
                 const box = rulerBox.current?.getBoundingClientRect()
+                select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(marker.id)
+                setEditingMarkerId(null)
                 setMarkerMenu({
                   id: marker.id,
                   x: event.clientX,
-                  y: (box?.bottom ?? event.clientY) + 4,
+                  y: (box?.top !== undefined ? box.top + MARKER_LANE_HEIGHT + 4 : event.clientY + 4),
                 })
               }}
+              onCommitRename={(id, nextLabel) => {
+                const current = markers.find((item) => item.id === id)
+                if (current && current.label !== nextLabel) {
+                  useCompose.getState().mark()
+                  updateMarker(id, { label: nextLabel })
+                }
+                setEditingMarkerId(null)
+              }}
+              onCancelRename={() => setEditingMarkerId(null)}
             />
             <Ruler
               span={Math.max(span, Math.ceil(view.width / Math.max(scale, 0.05)))}
@@ -1544,6 +1633,9 @@ export function ComposeTimeline({
                 // Нажатие по линейке заодно снимает выделение клипов: иначе
                 // ради этого приходилось искать пустое место на дорожке.
                 select([])
+                useCompose.getState().selectKeys(null)
+                setSelectedMarkerId(null)
+                setEditingMarkerId(null)
                 drag.current = { kind: 'playhead' }
                 setPlayhead(at)
               }}
@@ -1801,29 +1893,34 @@ export function ComposeTimeline({
                 <div
                   key={`g-${marker.id}`}
                   className="pointer-events-none absolute top-0 z-[15] h-full w-px"
-                  style={{ left: marker.at * scale, backgroundColor: 'rgba(184, 141, 68, 0.36)' }}
+                  style={{ left: marker.at * scale, backgroundColor: 'rgba(204, 132, 75, 0.38)' }}
                 />
               )
             }
-            const end = Math.max(marker.at + 0.05, marker.end ?? marker.at + 1)
+            const end = Math.max(marker.at, marker.end ?? marker.at)
+            const collapsed = Math.abs(end - marker.at) < 0.001
             return (
               <div key={`g-${marker.id}`} className="pointer-events-none">
-                <div
-                  className="pointer-events-none absolute top-0 z-[14] h-full"
-                  style={{
-                    left: marker.at * scale,
-                    width: Math.max((end - marker.at) * scale, 1),
-                    backgroundColor: 'rgba(73, 148, 105, 0.045)',
-                  }}
-                />
-                <div
-                  className="pointer-events-none absolute top-0 z-[15] h-full w-px"
-                  style={{ left: marker.at * scale, backgroundColor: 'rgba(73, 148, 105, 0.36)' }}
-                />
+                {!collapsed && (
+                  <div
+                    className="pointer-events-none absolute top-0 z-[14] h-full"
+                    style={{
+                      left: marker.at * scale,
+                      width: Math.max((end - marker.at) * scale, 1),
+                      backgroundColor: 'rgba(82, 150, 96, 0.045)',
+                    }}
+                  />
+                )}
                 <div
                   className="pointer-events-none absolute top-0 z-[15] h-full w-px"
-                  style={{ left: end * scale, backgroundColor: 'rgba(73, 148, 105, 0.36)' }}
+                  style={{ left: marker.at * scale, backgroundColor: 'rgba(82, 150, 96, 0.38)' }}
                 />
+                {!collapsed && (
+                  <div
+                    className="pointer-events-none absolute top-0 z-[15] h-full w-px"
+                    style={{ left: end * scale, backgroundColor: 'rgba(82, 150, 96, 0.38)' }}
+                  />
+                )}
               </div>
             )
           })}
@@ -1897,12 +1994,21 @@ export function ComposeTimeline({
       )}
 
       {markerMenu && (
-        <MarkerPopover
+        <MarkerContextMenu
           id={markerMenu.id}
           x={markerMenu.x}
           y={markerMenu.y}
-          onUpdate={updateMarker}
-          onRemove={removeMarker}
+          onRename={(id) => {
+            setMarkerMenu(null)
+            setSelectedMarkerId(id)
+            setEditingMarkerId(id)
+          }}
+          onRemove={(id) => {
+            removeMarker(id)
+            setMarkerMenu(null)
+            setSelectedMarkerId(null)
+            setEditingMarkerId(null)
+          }}
           onClose={() => setMarkerMenu(null)}
         />
       )}
@@ -1910,115 +2016,70 @@ export function ComposeTimeline({
   )
 }
 
-/** Всплывающее окошко для подписи и удаления метки M / R. */
-function MarkerPopover({
+/** Контекстное меню метки (ПКМ): только «Переименовать» и «Удалить». */
+function MarkerContextMenu({
   id,
   x,
   y,
-  onUpdate,
+  onRename,
   onRemove,
   onClose,
 }: {
   id: string
   x: number
   y: number
-  onUpdate: (id: string, patch: Partial<Pick<TimelineMarker, 'at' | 'end' | 'label'>>) => void
+  onRename: (id: string) => void
   onRemove: (id: string) => void
   onClose: () => void
 }) {
   const marker = useCompose((state) => state.markers.find((item) => item.id === id))
-  const fps = useCompose((state) => state.fps) || 30
-  const mark = useCompose((state) => state.mark)
-  const [draft, setDraft] = useState(marker?.label ?? '')
   const boxRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    setDraft(marker?.label ?? '')
-  }, [id, marker?.label])
-
-  useEffect(() => {
-    const input = inputRef.current
-    if (input) {
-      input.focus()
-      input.select()
-    }
-  }, [id])
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       if (boxRef.current?.contains(event.target as Node)) return
       onClose()
     }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
     window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [onClose])
 
   if (!marker) return null
 
-  const saveLabel = () => {
-    const trimmed = draft.trim()
-    if (trimmed !== marker.label) {
-      mark()
-      onUpdate(marker.id, { label: trimmed })
-    }
-    onClose()
-  }
-
-  const left = Math.max(8, Math.min(x - 110, window.innerWidth - 248))
-  const top = Math.max(8, Math.min(y, window.innerHeight - 115))
-  const timeText =
-    marker.kind === 'point'
-      ? `Метка · ${frameCode(marker.at, fps)}`
-      : `Отрезок · ${frameCode(marker.at, fps)} – ${frameCode(marker.end ?? marker.at, fps)}`
+  const left = Math.max(8, Math.min(x, window.innerWidth - 180))
+  const top = Math.max(8, Math.min(y, window.innerHeight - 90))
 
   return (
     <div
       ref={boxRef}
       style={{ left, top }}
-      className="fixed z-50 w-[236px] space-y-2 rounded-xl border border-line bg-surface-2 p-2.5 shadow-xl"
+      className="fixed z-50 w-[168px] rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
       onMouseDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
     >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span
-          className="font-mono font-medium"
-          style={{ color: marker.kind === 'point' ? POINT_MARKER_COLOR : RANGE_MARKER_COLOR }}
-        >
-          {timeText}
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            onRemove(marker.id)
-            onClose()
-          }}
-          className="text-[11px] text-danger/85 hover:text-danger"
-        >
-          Удалить
-        </button>
-      </div>
-      <input
-        ref={inputRef}
-        value={draft}
-        placeholder="Подпись метки…"
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation()
-          if (event.key === 'Enter') saveLabel()
-          if (event.key === 'Escape') onClose()
-        }}
-        className="w-full rounded-md border border-line bg-surface px-2 py-1 text-[12px] text-ink outline-none focus:border-accent"
-      />
-      <div className="flex items-center justify-between text-[10px] text-ink-faint">
-        <span>Enter — сохранить</span>
-        <button
-          type="button"
-          onClick={saveLabel}
-          className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent-strong"
-        >
-          Готово
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => onRename(marker.id)}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-surface-3"
+      >
+        <Pencil size={12} className="text-ink-dim" />
+        Переименовать
+      </button>
+      <button
+        type="button"
+        onClick={() => onRemove(marker.id)}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-danger/90 transition-colors hover:bg-danger/10 hover:text-danger"
+      >
+        <Trash2 size={12} />
+        Удалить
+      </button>
     </div>
   )
 }

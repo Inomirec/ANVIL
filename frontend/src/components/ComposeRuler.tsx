@@ -1,115 +1,309 @@
 /**
  * Полоска пользовательских меток (M / R) и линейка времени над дорожками монтажа.
  */
+import { useEffect, useRef, useState } from 'react'
 import type { TimelineMarker } from '../composeStore'
 import { usePreviewReady } from '../hooks/useComposePlayer'
 import { timecode } from '../lib/format'
 import { frameCode } from '../lib/scenes'
 
-/** Приглушённые цвета меток, чтобы не отвлекать внимание от клипов. */
-export const POINT_MARKER_COLOR = '#b88d44'
-export const RANGE_MARKER_COLOR = '#499469'
+/** Приятные приглушённые цвета меток (в стиле Vegas). */
+export const POINT_MARKER_COLOR = '#cc844b'
+export const RANGE_MARKER_COLOR = '#529660'
+
+function flagWidth(num: number): number {
+  if (num >= 100) return 24
+  if (num >= 10) return 20
+  return 17
+}
+
+function PointFlag({
+  num,
+  selected,
+  width,
+}: {
+  num: number
+  selected: boolean
+  width: number
+}) {
+  const h = 19
+  const boxH = 14
+  const points = `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${boxH} 5,${boxH} 0.5,${h - 0.5}`
+  return (
+    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} className="block overflow-visible">
+      <polygon
+        points={points}
+        fill={selected ? 'var(--color-surface)' : POINT_MARKER_COLOR}
+        stroke={POINT_MARKER_COLOR}
+        strokeWidth={selected ? 1.5 : 0}
+        strokeLinejoin="miter"
+      />
+      <text
+        x={width / 2}
+        y={10.5}
+        textAnchor="middle"
+        fontSize="10"
+        fontWeight="600"
+        fill={selected ? '#e5e5e5' : '#ffffff'}
+        style={{ fontFamily: 'inherit', userSelect: 'none' }}
+      >
+        {num}
+      </text>
+    </svg>
+  )
+}
+
+function RangeFlag({
+  num,
+  side,
+  selected,
+  width,
+}: {
+  num: number
+  side: 'left' | 'right'
+  selected: boolean
+  width: number
+}) {
+  const h = 19
+  const boxH = 14
+  const points =
+    side === 'left'
+      ? `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${h - 0.5} ${width - 5},${boxH} 0.5,${boxH}`
+      : `0.5,0.5 ${width - 0.5},0.5 ${width - 0.5},${boxH} 5,${boxH} 0.5,${h - 0.5}`
+  return (
+    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} className="block overflow-visible">
+      <polygon
+        points={points}
+        fill={selected ? 'var(--color-surface)' : RANGE_MARKER_COLOR}
+        stroke={RANGE_MARKER_COLOR}
+        strokeWidth={selected ? 1.5 : 0}
+        strokeLinejoin="miter"
+      />
+      <text
+        x={width / 2}
+        y={10.5}
+        textAnchor="middle"
+        fontSize="10"
+        fontWeight="600"
+        fill={selected ? '#e5e5e5' : '#ffffff'}
+        style={{ fontFamily: 'inherit', userSelect: 'none' }}
+      >
+        {num}
+      </text>
+    </svg>
+  )
+}
+
+function InlineMarkerInput({
+  value,
+  left,
+  onSave,
+  onCancel,
+}: {
+  value: string
+  left: number
+  onSave: (next: string) => void
+  onCancel: () => void
+}) {
+  const [draft, setDraft] = useState(value)
+  const ref = useRef<HTMLInputElement>(null)
+  const doneRef = useRef(false)
+
+  useEffect(() => {
+    const input = ref.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [])
+
+  const finish = (commit: boolean) => {
+    if (doneRef.current) return
+    doneRef.current = true
+    if (commit) onSave(draft.trim())
+    else onCancel()
+  }
+
+  return (
+    <input
+      ref={ref}
+      value={draft}
+      placeholder="Название…"
+      onChange={(event) => setDraft(event.target.value)}
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onBlur={() => finish(true)}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        if (event.key === 'Enter') finish(true)
+        if (event.key === 'Escape') finish(false)
+      }}
+      style={{ left }}
+      className="absolute top-[2px] z-30 h-[16px] w-36 rounded-sm border border-accent/70 bg-surface-2 px-1 text-[11px] font-normal leading-none text-ink outline-none"
+    />
+  )
+}
 
 /** Отдельная полоска меток M (точечная) и R (отрезок) над линейкой времени. */
 export function MarkerLane({
   markers,
   scale,
+  selectedId,
+  editingId,
   onSeek,
   onMarkerDown,
+  onMarkerDoubleClick,
   onMarkerContext,
+  onCommitRename,
+  onCancelRename,
 }: {
   markers: TimelineMarker[]
   scale: number
+  selectedId: string | null
+  editingId: string | null
   onSeek: (at: number) => void
   onMarkerDown: (event: React.MouseEvent, marker: TimelineMarker, part: 'point' | 'start' | 'end') => void
+  onMarkerDoubleClick: (marker: TimelineMarker) => void
   onMarkerContext: (event: React.MouseEvent, marker: TimelineMarker) => void
+  onCommitRename: (id: string, nextLabel: string) => void
+  onCancelRename: () => void
 }) {
+  // Номера считаются отдельно для точечных меток и для отрезков.
+  let pNum = 0
+  let rNum = 0
+  const meta = markers.map((marker) => {
+    const num = marker.kind === 'point' ? ++pNum : ++rNum
+    const w = flagWidth(num)
+    const x1 = marker.at * scale
+    const end = marker.kind === 'range' ? Math.max(marker.at, marker.end ?? marker.at) : marker.at
+    const x2 = end * scale
+    const collapsed = marker.kind === 'range' && x2 - x1 <= 18
+    const labelX =
+      marker.kind === 'point' ? x1 + w + 4 : collapsed ? x2 + w + 4 : x1 + 5
+    return { marker, num, w, x1, x2, labelX }
+  })
+
+  // Препятствия по X, чтобы обрезать наезжающие подписи соседних меток.
+  const obstacles: number[] = []
+  for (const item of meta) {
+    if (item.marker.kind === 'point') {
+      obstacles.push(item.x1)
+    } else {
+      obstacles.push(item.x1 - item.w)
+      obstacles.push(item.x2)
+    }
+  }
+
+  const maxWidthFor = (selfId: string, labelX: number, x2: number, isRangeOpen: boolean): number | undefined => {
+    let limit = isRangeOpen ? x2 - 4 : Infinity
+    for (const ox of obstacles) {
+      if (ox > labelX + 2 && ox - 4 < limit) limit = ox - 4
+    }
+    for (const other of meta) {
+      if (other.marker.id !== selfId && other.marker.label && other.labelX > labelX + 2 && other.labelX - 4 < limit) {
+        limit = other.labelX - 4
+      }
+    }
+    return Number.isFinite(limit) ? Math.max(0, limit - labelX) : undefined
+  }
+
   return (
     <div
-      className="relative h-[18px] cursor-pointer overflow-hidden border-b border-line-soft bg-[#171717]"
+      className="relative h-[22px] cursor-pointer overflow-hidden border-b border-line-soft/60 bg-surface"
       onMouseDown={(event) => {
         if (event.button !== 0 || event.target !== event.currentTarget) return
         const box = event.currentTarget.getBoundingClientRect()
         onSeek(Math.max(0, (event.clientX - box.left) / scale))
       }}
     >
-      {markers.map((marker) => {
+      {meta.map(({ marker, num, w, x1, x2, labelX }) => {
+        const isSelected = selectedId === marker.id
+        const isEditing = editingId === marker.id
+        const isRangeOpen = marker.kind === 'range' && x2 - x1 > 18
+        const maxW = maxWidthFor(marker.id, labelX, x2, isRangeOpen)
+        const showLabel = Boolean(marker.label) && !isEditing && (maxW === undefined || maxW >= 12)
+
         if (marker.kind === 'point') {
-          const left = marker.at * scale
           return (
-            <div
-              key={marker.id}
-              onMouseDown={(event) => {
-                if (event.button !== 0) return
-                event.stopPropagation()
-                onMarkerDown(event, marker, 'point')
-              }}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                onMarkerContext(event, marker)
-              }}
-              title={
-                marker.label
-                  ? `${marker.label} — потяните чтобы сдвинуть, клик или ПКМ чтобы изменить`
-                  : 'Метка M — потяните чтобы сдвинуть, клик или ПКМ чтобы подписать'
-              }
-              className="group absolute top-0 flex h-full cursor-ew-resize items-center"
-              style={{ left }}
-            >
-              {/* Тонкая ножка и маленький треугольный флажок (как в варианте 3) */}
-              <div className="relative h-full w-px" style={{ backgroundColor: POINT_MARKER_COLOR }}>
-                <svg
-                  width="8"
-                  height="9"
-                  viewBox="0 0 8 9"
-                  className="absolute left-px top-[2px] overflow-visible"
-                >
-                  <polygon points="0,0 8,4.5 0,9" fill={POINT_MARKER_COLOR} />
-                </svg>
+            <div key={marker.id}>
+              <div
+                onMouseDown={(event) => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  onMarkerDown(event, marker, 'point')
+                }}
+                onDoubleClick={(event) => {
+                  event.stopPropagation()
+                  onMarkerDoubleClick(marker)
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onMarkerContext(event, marker)
+                }}
+                title={
+                  marker.label
+                    ? `${marker.label} — 2×ЛКМ переименовать, потяните чтобы сдвинуть`
+                    : 'Метка M — 2×ЛКМ чтобы подписать, ПКМ — меню, Delete — удалить'
+                }
+                className="absolute top-[2px] cursor-ew-resize"
+                style={{ left: x1 }}
+              >
+                <PointFlag num={num} selected={isSelected} width={w} />
               </div>
-              {marker.label && (
-                <span className="pointer-events-none ml-2.5 select-none whitespace-nowrap text-[10.5px] leading-none text-[#c6c6c6]">
+
+              {showLabel && (
+                <span
+                  onDoubleClick={(event) => {
+                    event.stopPropagation()
+                    onMarkerDoubleClick(marker)
+                  }}
+                  style={{ left: labelX, maxWidth: maxW }}
+                  className="pointer-events-auto absolute top-[4px] select-none truncate text-[11px] font-normal leading-none text-ink-dim"
+                >
                   {marker.label}
                 </span>
+              )}
+
+              {isEditing && (
+                <InlineMarkerInput
+                  value={marker.label}
+                  left={labelX}
+                  onSave={(next) => onCommitRename(marker.id, next)}
+                  onCancel={onCancelRename}
+                />
               )}
             </div>
           )
         }
 
-        const start = marker.at
-        const end = Math.max(start + 0.05, marker.end ?? start + 1)
-        const x1 = start * scale
-        const x2 = end * scale
-        const spanPx = Math.max(2, x2 - x1)
+        const spanPx = Math.max(0, x2 - x1)
         return (
           <div key={marker.id}>
-            {/* Спокойная зелёная полоска между двумя флажками */}
-            <div
-              className="pointer-events-none absolute top-0 h-full"
-              style={{
-                left: x1,
-                width: spanPx,
-                backgroundColor: 'rgba(73, 148, 105, 0.14)',
-                borderTop: '1px solid rgba(73, 148, 105, 0.72)',
-              }}
-            />
-            {/* Подпись отрезка: без рамки и подложки, спокойный серый текст */}
-            {marker.label && (
-              <span
-                className="pointer-events-none absolute top-[3px] select-none whitespace-nowrap text-[10.5px] leading-none text-[#c6c6c6]"
-                style={{ left: x1 + 10 }}
-              >
-                {marker.label}
-              </span>
+            {spanPx > 0 && (
+              <div
+                className="pointer-events-none absolute top-[2px] h-[15px]"
+                style={{
+                  left: x1,
+                  width: spanPx,
+                  backgroundColor: 'rgba(82, 150, 96, 0.12)',
+                  borderTop: '1px solid rgba(82, 150, 96, 0.65)',
+                }}
+              />
             )}
-            {/* Левый зелёный флажок */}
+
+            {/* Левый флажок (влево от x1) */}
             <div
               onMouseDown={(event) => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 onMarkerDown(event, marker, 'start')
               }}
+              onDoubleClick={(event) => {
+                event.stopPropagation()
+                onMarkerDoubleClick(marker)
+              }}
               onContextMenu={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -117,25 +311,26 @@ export function MarkerLane({
               }}
               title={
                 marker.label
-                  ? `${marker.label} (начало) — потяните границу, клик или ПКМ чтобы изменить`
-                  : 'Начало отрезка R — потяните, клик или ПКМ чтобы подписать'
+                  ? `${marker.label} (начало) — 2×ЛКМ переименовать, потяните границу`
+                  : 'Начало отрезка R — 2×ЛКМ чтобы подписать, потяните за край'
               }
-              className="absolute top-0 h-full w-2.5 cursor-ew-resize"
-              style={{ left: x1 }}
+              className="absolute top-[2px] cursor-ew-resize"
+              style={{ left: x1 - w }}
             >
-              <div className="h-full w-px" style={{ backgroundColor: RANGE_MARKER_COLOR }}>
-                <svg width="8" height="9" viewBox="0 0 8 9" className="absolute left-px top-[2px]">
-                  <polygon points="0,0 8,4.5 0,9" fill={RANGE_MARKER_COLOR} />
-                </svg>
-              </div>
+              <RangeFlag num={num} side="left" selected={isSelected} width={w} />
             </div>
-            {/* Правый зелёный флажок */}
+
+            {/* Правый флажок (вправо от x2) */}
             <div
               onMouseDown={(event) => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 onMarkerDown(event, marker, 'end')
               }}
+              onDoubleClick={(event) => {
+                event.stopPropagation()
+                onMarkerDoubleClick(marker)
+              }}
               onContextMenu={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -143,21 +338,36 @@ export function MarkerLane({
               }}
               title={
                 marker.label
-                  ? `${marker.label} (конец) — потяните границу, клик или ПКМ чтобы изменить`
-                  : 'Конец отрезка R — потяните, клик или ПКМ чтобы подписать'
+                  ? `${marker.label} (конец) — 2×ЛКМ переименовать, потяните границу`
+                  : 'Конец отрезка R — 2×ЛКМ чтобы подписать, потяните за край'
               }
-              className="absolute top-0 h-full w-2.5 cursor-ew-resize"
-              style={{ left: x2 - 9 }}
+              className="absolute top-[2px] cursor-ew-resize"
+              style={{ left: x2 + (spanPx < 1 ? 0.5 : 0) }}
             >
-              <div
-                className="absolute right-0 top-0 h-full w-px"
-                style={{ backgroundColor: RANGE_MARKER_COLOR }}
-              >
-                <svg width="8" height="9" viewBox="0 0 8 9" className="absolute right-px top-[2px]">
-                  <polygon points="8,0 0,4.5 8,9" fill={RANGE_MARKER_COLOR} />
-                </svg>
-              </div>
+              <RangeFlag num={num} side="right" selected={isSelected} width={w} />
             </div>
+
+            {showLabel && (
+              <span
+                onDoubleClick={(event) => {
+                  event.stopPropagation()
+                  onMarkerDoubleClick(marker)
+                }}
+                style={{ left: labelX, maxWidth: maxW }}
+                className="pointer-events-auto absolute top-[4px] select-none truncate text-[11px] font-normal leading-none text-ink-dim"
+              >
+                {marker.label}
+              </span>
+            )}
+
+            {isEditing && (
+              <InlineMarkerInput
+                value={marker.label}
+                left={labelX}
+                onSave={(next) => onCommitRename(marker.id, next)}
+                onCancel={onCancelRename}
+              />
+            )}
           </div>
         )
       })}

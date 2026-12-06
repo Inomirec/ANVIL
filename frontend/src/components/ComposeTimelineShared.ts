@@ -40,12 +40,12 @@ export const FOLLOW_EDGE = 40
  * таймлайне). Так видны все кнопки, а не обрезаются и не налезают друг на
  * друга; ступенями кнопки заметно прыгали.
  */
-export const TOOL = 'h-7 w-[clamp(20px,calc(4.6px_+_3.25cqw),28px)]'
+export const TOOL = 'h-7 w-[26px]'
 
-/** Зазор между кнопками — тоже плавно, от нуля до двух точек. */
-export const TOOL_GAP = 'gap-[clamp(0px,calc((100cqw_-_474px)/43),2px)]'
+/** Зазор между кнопками. */
+export const TOOL_GAP = 'gap-0.5'
 
-export const DIVIDER = 'mx-0.5 hidden h-4 w-px bg-line-soft @[720px]:block'
+export const DIVIDER = 'mx-1 h-4 w-px shrink-0 bg-line-soft'
 
 /** Быстрее этого (точек за шаг в 16 мс) он не едет. */
 export const FOLLOW_MAX = 30
@@ -96,7 +96,7 @@ export const LEVEL_FROM = 80
 export const LEVEL_NARROW_FROM = 150
 
 /** Полоса пользовательских меток M / R над линейкой времени. */
-export const MARKER_LANE_HEIGHT = 18
+export const MARKER_LANE_HEIGHT = 22
 
 /** Линейка времени над дорожками. */
 export const RULER_HEIGHT = 24

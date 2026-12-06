@@ -1056,7 +1056,7 @@ function normalize(input: unknown): Saved {
             kind: m.kind,
             at: Math.max(0, m.at),
             ...(m.kind === 'range'
-              ? { end: Math.max(Math.max(0, m.at) + 0.05, typeof m.end === 'number' && Number.isFinite(m.end) ? m.end : Math.max(0, m.at) + 1) }
+              ? { end: Math.max(Math.max(0, m.at), typeof m.end === 'number' && Number.isFinite(m.end) ? m.end : Math.max(0, m.at)) }
               : {}),
             label: typeof m.label === 'string' ? m.label : '',
           }))
@@ -1668,9 +1668,13 @@ export const useCompose = create<State>((set, get) => ({
   },
 
   addPointMarker(at, label = '') {
+    const pos = Math.max(0, Math.round((at ?? get().playhead) * 1000) / 1000)
+    const existing = (get().markers ?? []).find(
+      (item) => item.kind === 'point' && Math.abs(item.at - pos) < 0.02,
+    )
+    if (existing) return existing.id
     get().mark()
     const id = nextId()
-    const pos = Math.max(0, Math.round((at ?? get().playhead) * 1000) / 1000)
     const marker: TimelineMarker = { id, kind: 'point', at: pos, label }
     set((state) => ({ markers: [...(state.markers ?? []), marker] }))
     save(get())
@@ -1678,17 +1682,37 @@ export const useCompose = create<State>((set, get) => ({
   },
 
   addRangeMarker(at, label = '') {
+    const { playhead, renderIn, renderOut, duration } = get()
+    let from: number
+    let to: number
+    if (renderIn !== null || renderOut !== null) {
+      from = Math.max(0, Math.round((renderIn ?? 0) * 1000) / 1000)
+      to = Math.max(from, Math.round((renderOut ?? duration()) * 1000) / 1000)
+      const existing = (get().markers ?? []).find(
+        (item) =>
+          item.kind === 'range' &&
+          Math.abs(item.at - from) < 0.02 &&
+          Math.abs((item.end ?? item.at) - to) < 0.02,
+      )
+      if (existing) return existing.id
+    } else {
+      const pos = Math.max(0, Math.round((at ?? playhead) * 1000) / 1000)
+      const existing = (get().markers ?? []).find(
+        (item) =>
+          item.kind === 'range' &&
+          (Math.abs(item.at - pos) < 0.02 || Math.abs((item.end ?? item.at) - pos) < 0.02),
+      )
+      if (existing) return existing.id
+      from = pos
+      to = pos
+    }
     get().mark()
     const id = nextId()
-    const center = at ?? get().playhead
-    const half = Math.max(0.25, Math.min(2.0, 50 / Math.max(get().scale, 1)))
-    const from = Math.max(0, center - (center >= half ? half : 0))
-    const to = from + 2 * half
     const marker: TimelineMarker = {
       id,
       kind: 'range',
-      at: Math.round(from * 1000) / 1000,
-      end: Math.round(to * 1000) / 1000,
+      at: from,
+      end: to,
       label,
     }
     set((state) => ({ markers: [...(state.markers ?? []), marker] }))
