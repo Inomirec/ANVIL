@@ -319,6 +319,8 @@ export function ComposeTab() {
   const [pickingFolder, setPickingFolder] = useState(false)
   // Окно сохранённых монтажей: программа сама помнит только последний.
   const [projectsOpen, setProjectsOpen] = useState(false)
+  const [clearConfirm, setClearConfirm] = useState(false)
+  const clearBoxRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const spareRef = useRef<HTMLVideoElement>(null)
   const videoPair = useRef<[typeof videoRef, typeof videoRef]>([videoRef, spareRef]).current
@@ -426,6 +428,27 @@ export function ComposeTab() {
     0,
   )
   const clips = tracks.reduce((count, track) => count + track.clips.length, 0)
+
+  useEffect(() => {
+    if (!clips) setClearConfirm(false)
+  }, [clips])
+
+  useEffect(() => {
+    if (!clearConfirm) return
+    const onDown = (event: MouseEvent) => {
+      if (clearBoxRef.current?.contains(event.target as Node)) return
+      setClearConfirm(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setClearConfirm(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [clearConfirm])
 
   // Какую надпись сейчас правят прямо в кадре — её эффект кадра пропустит.
   // Правило то же, что у рамки ниже: выделена ровно одна видимая надпись.
@@ -1493,18 +1516,44 @@ export function ComposeTab() {
             <Play size={15} />
             Рендер
           </Button>
-          <Button
-            className="w-[42px] shrink-0 px-0"
-            title="Очистить таймлайн: убрать все клипы. Сохранённые проекты и сами файлы остаются"
-            disabled={!clips}
-            onClick={() => {
-              if (confirm('Убрать с таймлайна все клипы? Сами файлы и сохранённые проекты останутся на месте.')) {
-                clearAll()
-              }
-            }}
-          >
-            <Eraser size={15} />
-          </Button>
+          <div ref={clearBoxRef} className="relative flex shrink-0">
+            <Button
+              className={`w-[42px] px-0 ${clearConfirm ? 'border-danger/60 bg-danger/10 text-danger' : ''}`}
+              title="Очистить таймлайн: убрать все клипы. Сохранённые проекты и сами файлы остаются"
+              disabled={!clips}
+              onClick={() => setClearConfirm((open) => !open)}
+            >
+              <Eraser size={15} />
+            </Button>
+            {clearConfirm && clips && (
+              <div
+                onMouseDown={(event) => event.stopPropagation()}
+                className="absolute bottom-full right-0 z-40 mb-2 w-[204px] rounded-xl border border-line bg-surface-2 p-2.5 shadow-xl"
+              >
+                <div className="mb-2 text-[12px] font-medium text-ink">Очистить таймлайн?</div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAll()
+                      setClearConfirm(false)
+                    }}
+                    className="flex-1 rounded-lg bg-danger/90 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-danger"
+                  >
+                    Да
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClearConfirm(false)}
+                    className="flex-1 rounded-lg border border-line bg-surface-3/70 py-1.5 text-[12px] text-ink transition-colors hover:bg-surface-3"
+                  >
+                    Нет
+                  </button>
+                </div>
+                <span className="pointer-events-none absolute -bottom-[6px] right-[15px] h-3 w-3 rotate-45 border-b border-r border-line bg-surface-2" />
+              </div>
+            )}
+          </div>
         </div>
       </div>
       </SideColumn>
