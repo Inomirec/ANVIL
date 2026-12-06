@@ -432,46 +432,57 @@ async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | No
         graph.append(f"[e{step}][{number}:v]overlay=x={x}:y={y}:format=auto[e{step + 1}]")
         step += 1
 
+    layers: list[tuple[int, int, str, object]] = []
     if options.paint_png:
-        # Мазки кистью приходят готовым прозрачным PNG размером с оригинал:
-        # описывать каждый фильтрами ffmpeg — бессмысленно сложно.
-        paint = workdir / "paint.png"
-        data = options.paint_png
-        payload = data.split(",", 1)[-1] if data.startswith("data:") else data
-        paint.write_bytes(base64.b64decode(payload))
-        put_over(paint, 0, 0)
-
-    for box in options.boxes:
-        color = _ffmpeg_color(box.color or options.box_color)
-        if decorated(box):
-            hex_color = "#" + color[2:] if color.startswith("0x") else "#000000"
-            clip = _fill_clip(box, hex_color, width, height)
-            margin = compose.fill_margin(clip, height)
-            put_over(await compose._render_fill(clip, width, height), box.x - margin, box.y - margin)
-        else:
-            # Маски рисуем в обычном RGB: в «телевизионном» виде drawbox
-            # укладывает цвет в диапазон 16-235, и выбранный пипеткой фон
-            # переставал совпадать с самим фоном.
-            graph.append(
-                f"[e{step}]drawbox=x={box.x}:y={box.y}:w={box.width}:h={box.height}"
-                f":color={color}:t=fill[e{step + 1}]"
-            )
-            step += 1
-
+        layers.append((options.paint_z, 0, "paint", options.paint_png))
+    for index, box in enumerate(options.boxes):
+        layers.append((box.z, 1 + index, "box", box))
     for index, mark in enumerate(options.texts):
-        if not mark.text.strip():
-            continue
-        clip = _text_clip(mark, index, width, height)
-        if clip.box:
-            clip.box_shift = await compose._ink_shift(clip)
-        if compose.text_layered(clip):
-            chain = compose.text_layers(clip, width, height).removesuffix(",format=yuva420p") + ",format=rgba"
-        else:
-            chain = compose.text_filter(clip, width, height)
-        graph.append(f"color=c=black@0:s={width}x{height}:d=1,format=rgba[t{index}in]")
-        graph.append(f"[t{index}in]{chain}[t{index}]")
-        graph.append(f"[e{step}][t{index}]overlay=format=auto[e{step + 1}]")
-        step += 1
+        if mark.text.strip():
+            layers.append((mark.z, 10000 + index, "text", (index, mark)))
+    layers.sort(key=lambda item: (item[0], item[1]))
+
+    for _, _, kind, payload in layers:
+        if kind == "paint":
+            # Мазки кистью приходят готовым прозрачным PNG размером с оригинал:
+            # описывать каждый фильтрами ffmpeg — бессмысленно сложно.
+            paint = workdir / "paint.png"
+            data = str(payload)
+            raw = data.split(",", 1)[-1] if data.startswith("data:") else data
+            paint.write_bytes(base64.b64decode(raw))
+            put_over(paint, 0, 0)
+        elif kind == "box":
+            box = payload
+            assert isinstance(box, Rect)
+            color = _ffmpeg_color(box.color or options.box_color)
+            if decorated(box):
+                hex_color = "#" + color[2:] if color.startswith("0x") else "#000000"
+                clip = _fill_clip(box, hex_color, width, height)
+                margin = compose.fill_margin(clip, height)
+                put_over(await compose._render_fill(clip, width, height), box.x - margin, box.y - margin)
+            else:
+                # Маски рисуем в обычном RGB: в «телевизионном» виде drawbox
+                # укладывает цвет в диапазон 16-235, и выбранный пипеткой фон
+                # переставал совпадать с самим фоном.
+                graph.append(
+                    f"[e{step}]drawbox=x={box.x}:y={box.y}:w={box.width}:h={box.height}"
+                    f":color={color}:t=fill[e{step + 1}]"
+                )
+                step += 1
+        elif kind == "text":
+            index, mark = payload  # type: ignore[misc]
+            assert isinstance(mark, ImageText)
+            clip = _text_clip(mark, index, width, height)
+            if clip.box:
+                clip.box_shift = await compose._ink_shift(clip)
+            if compose.text_layered(clip):
+                chain = compose.text_layers(clip, width, height).removesuffix(",format=yuva420p") + ",format=rgba"
+            else:
+                chain = compose.text_filter(clip, width, height)
+            graph.append(f"color=c=black@0:s={width}x{height}:d=1,format=rgba[t{index}in]")
+            graph.append(f"[t{index}in]{chain}[t{index}]")
+            graph.append(f"[e{step}][t{index}]overlay=format=auto[e{step + 1}]")
+            step += 1
 
     edited = workdir / "edited.png"
     await _run([

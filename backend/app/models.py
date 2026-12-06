@@ -162,6 +162,8 @@ class Rect(BaseModel):
     shadow_alpha: float = Field(default=0.75, ge=0.0, le=1.0)
     shadow_blur: float = Field(default=0.0, ge=0.0, le=1000.0)
     shadow_color: str = "#000000"
+    #: Порядок слоя среди остальных правок картинки.
+    z: int = 0
 
 
 class ImageText(BaseModel):
@@ -194,12 +196,16 @@ class ImageText(BaseModel):
     shadow_alpha: float = Field(default=0.75, ge=0.0, le=1.0)
     shadow_blur: float = Field(default=0.0, ge=0.0, le=1000.0)
     shadow_color: str = "#000000"
+    #: Порядок слоя среди остальных правок картинки.
+    z: int = 0
     #: Подложка под буквами: цвет, видимость, отступ и скругление.
     box: bool = False
     box_color: str = "#000000"
     box_alpha: float = Field(default=0.5, ge=0.0, le=1.0)
     box_pad: float = Field(default=0.0, ge=0.0, le=2000.0)
     box_radius: float = Field(default=0.0, ge=0.0, le=2000.0)
+    #: Порядок слоя среди остальных правок картинки.
+    z: int = 0
 
 
 class ImageOptions(BaseModel):
@@ -213,6 +219,8 @@ class ImageOptions(BaseModel):
     #: Прямоугольником не закрыть надпись, идущую дугой, поэтому мазки
     #: приходят готовой картинкой и просто накладываются сверху.
     paint_png: str | None = None
+    #: Порядок слоя кисти среди заливок и надписей.
+    paint_z: int = 0
     #: Надписи — тоже в пикселях оригинала, до обрезки.
     texts: list[ImageText] = Field(default_factory=list)
     #: Обрезка кадра. ``None`` = оставить как есть.

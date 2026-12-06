@@ -19,17 +19,20 @@ import { mediaUrl } from '../lib/api'
 import { noStraySelection } from '../lib/noSelect'
 import { humanSize } from '../lib/format'
 import { clientToShare, orientTransform, sideways, type Orient } from '../lib/orient'
-import { drawStrokes } from '../lib/paint'
+import { drawStrokes, pruneErasedStrokes, visibleStrokeIndicesInRect } from '../lib/paint'
 import type { FileInfo, ImagePreview, Rect, Stroke } from '../lib/types'
 import { RectCanvas, type Selection, type Tool } from './RectCanvas'
 import { fullMark, ImageTexts, readTextStyle, type ImageTextMark } from './ImageTexts'
 import { ColorButton, registerColorSampler } from './ColorPicker'
+import { buildLayerList, ImageLayers, type ImageLayerRef } from './ImageLayers'
 
 export interface ImageEdit {
   crop: Rect | null
   boxes: Rect[]
   /** Мазки кистью и ластиком — для надписей, которые не влезают в прямоугольник. */
   strokes: Stroke[]
+  /** Порядок слоя кисти среди заливок и надписей. */
+  paintZ?: number
   /** Надписи поверх картинки. */
   texts: ImageTextMark[]
   /** Поворот и отражение — после правок и обрезки. */
@@ -37,7 +40,39 @@ export interface ImageEdit {
   flipH?: boolean
 }
 
-export const emptyImageEdit: ImageEdit = { crop: null, boxes: [], strokes: [], texts: [], rotate: 0, flipH: false }
+export const emptyImageEdit: ImageEdit = { crop: null, boxes: [], strokes: [], paintZ: 0, texts: [], rotate: 0, flipH: false }
+
+interface MarkedState {
+  boxes: number[]
+  texts: number[]
+  strokes: number[]
+  bounds: Rect | null
+}
+
+const EMPTY_MARKED: MarkedState = { boxes: [], texts: [], strokes: [], bounds: null }
+
+function nextZ(edit: ImageEdit): number {
+  let maxZ = edit.paintZ ?? 0
+  edit.boxes.forEach((box, index) => {
+    maxZ = Math.max(maxZ, box.z ?? 1 + index)
+  })
+  ;(edit.texts ?? []).forEach((mark, index) => {
+    maxZ = Math.max(maxZ, mark.z ?? 1000 + index)
+  })
+  return maxZ + 1
+}
+
+function estimateTextRect(raw: ImageTextMark): Rect {
+  const v = fullMark(raw)
+  const lines = v.text.split('\n')
+  const maxChars = Math.max(1, ...lines.map((line) => line.length))
+  const pad = v.box ? Math.round(v.boxPad * 2) : 0
+  const width = Math.max(24, Math.round(maxChars * v.size * 0.62)) + pad
+  const height = Math.max(20, Math.round(lines.length * v.size * 1.2)) + pad
+  const x = v.align === 'left' ? v.x : v.align === 'right' ? v.x - width : Math.round(v.x - width / 2)
+  const y = Math.round(v.y - height / 2)
+  return { x, y, width, height }
+}
 
 /** Что выбрано на картинке — его настройки показывает колонка справа. */
 export type ImageFocus = { type: 'text'; index: number } | { type: 'box'; index: number } | null
@@ -46,11 +81,11 @@ type ToolInfo = { value: Tool; label: string; hint: string; icon: typeof Brush }
 
 /** Обычные инструменты. Курсор первым, как в редакторах: с него начинают. */
 const TOOLS: ToolInfo[] = [
-  { value: 'view', label: 'Курсор', hint: 'просто смотреть, ничего не рисуя', icon: MousePointer2 },
+  { value: 'view', label: 'Курсор', hint: 'выбирать и двигать надписи, заливки и обрезку', icon: MousePointer2 },
   { value: 'brush', label: 'Кисть', hint: 'закрасить от руки, для надписей дугой и наискось', icon: Brush },
   { value: 'eraser', label: 'Ластик', hint: 'стереть лишнее, что закрасили кистью', icon: Eraser },
   { value: 'crop', label: 'Обрезать', hint: 'отрезать пустые поля и чёрные края', icon: Crop },
-  { value: 'select', label: 'Выделить', hint: 'обвести область и убрать всё лишнее разом', icon: SquareDashedMousePointer },
+  { value: 'select', label: 'Выделить', hint: 'обвести область и двигать, перекрашивать или удалять разом', icon: SquareDashedMousePointer },
 ]
 
 /** Объекты со своими настройками в колонке справа — как в монтаже. */
@@ -145,11 +180,15 @@ export function ImageEditor({
   const [paintColor, setPaintColor] = useState(
     () => localStorage.getItem(COLOR_KEY) || '#000000',
   )
-  // Что обвели рамкой выделения: номера масок и мазков.
-  const [marked, setMarked] = useState<{ boxes: number[]; strokes: number[] }>({
-    boxes: [],
-    strokes: [],
-  })
+  // Что обвели рамкой выделения: номера заливок, надписей, мазков и общая рамка.
+  const [marked, setMarked] = useState<MarkedState>(EMPTY_MARKED)
+  const markedDragRef = useRef<{
+    edit: ImageEdit
+    bounds: Rect
+    boxes: number[]
+    texts: number[]
+    strokes: number[]
+  } | null>(null)
   // Меню по правой кнопке над маской.
   const [menu, setMenu] = useState<{ index: number; x: number; y: number } | null>(null)
 
@@ -201,7 +240,7 @@ export function ImageEditor({
     resetView()
     setShowAfter(false)
     setMenu(null)
-    setMarked({ boxes: [], strokes: [] })
+    setMarked(EMPTY_MARKED)
     setTextSel(null)
     setFreshText(null)
   }, [file.path, resetView])
@@ -269,9 +308,9 @@ export function ImageEditor({
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  // Ушли с инструмента — надпись больше не выбрана.
+  // Ушли с инструмента «Текст» и «Курсор» — надпись больше не выбрана.
   useEffect(() => {
-    if (tool !== 'text') setTextSel(null)
+    if (tool !== 'text' && tool !== 'view') setTextSel(null)
   }, [tool])
 
   // Колонке справа — что выбрано сейчас.
@@ -339,17 +378,6 @@ export function ImageEditor({
       if (!ctx) return null
       ctx.drawImage(img, 0, 0, w, h)
 
-      if (edit.strokes.length) {
-        const sc = document.createElement('canvas')
-        sc.width = w
-        sc.height = h
-        const sctx = sc.getContext('2d')
-        if (sctx) {
-          drawStrokes(sctx, edit.strokes, paintColor)
-          ctx.drawImage(sc, 0, 0)
-        }
-      }
-
       const resetShadow = () => {
         ctx.shadowColor = 'transparent'
         ctx.shadowBlur = 0
@@ -357,38 +385,53 @@ export function ImageEditor({
         ctx.shadowOffsetY = 0
       }
 
-      for (const box of edit.boxes) {
-        const r = Math.min(box.radius ?? 0, Math.min(box.width, box.height) / 2)
-        const border = box.strokeOn && (box.stroke ?? 0) > 0 ? box.stroke ?? 0 : 0
-        const hasShadow = Boolean(box.shadowOn && (box.shadowAlpha ?? 0.75) > 0)
-        const applyBoxShadow = () => {
-          if (!hasShadow) return
-          ctx.shadowColor = hexAlpha(box.shadowColor ?? '#000000', box.shadowAlpha ?? 0.75)
-          ctx.shadowOffsetX = box.shadowX ?? 0
-          ctx.shadowOffsetY = box.shadowY ?? 0
-          ctx.shadowBlur = 2 * (box.shadowBlur ?? 0)
+      const ordered = buildLayerList(edit.boxes, texts, edit.strokes, edit.paintZ ?? 0).slice().reverse()
+      for (const layer of ordered) {
+        if (layer.ref.kind === 'paint') {
+          const sc = document.createElement('canvas')
+          sc.width = w
+          sc.height = h
+          const sctx = sc.getContext('2d')
+          if (sctx) {
+            drawStrokes(sctx, edit.strokes, paintColor)
+            ctx.drawImage(sc, 0, 0)
+          }
+          continue
         }
-        if (border > 0) {
-          applyBoxShadow()
-          fillRoundedRect(
-            ctx,
-            box.x - border,
-            box.y - border,
-            box.width + 2 * border,
-            box.height + 2 * border,
-            r > 0 ? r + border : 0,
-            box.strokeColor ?? '#ffffff',
-          )
-          resetShadow()
-        } else {
-          applyBoxShadow()
-        }
-        fillRoundedRect(ctx, box.x, box.y, box.width, box.height, r, box.color ?? '#000000')
-        resetShadow()
-      }
 
-      for (const rawMark of texts) {
-        const v = fullMark(rawMark)
+        if (layer.ref.kind === 'box') {
+          const box = edit.boxes[layer.ref.index]
+          const r = Math.min(box.radius ?? 0, Math.min(box.width, box.height) / 2)
+          const border = box.strokeOn && (box.stroke ?? 0) > 0 ? box.stroke ?? 0 : 0
+          const hasShadow = Boolean(box.shadowOn && (box.shadowAlpha ?? 0.75) > 0)
+          const applyBoxShadow = () => {
+            if (!hasShadow) return
+            ctx.shadowColor = hexAlpha(box.shadowColor ?? '#000000', box.shadowAlpha ?? 0.75)
+            ctx.shadowOffsetX = box.shadowX ?? 0
+            ctx.shadowOffsetY = box.shadowY ?? 0
+            ctx.shadowBlur = 2 * (box.shadowBlur ?? 0)
+          }
+          if (border > 0) {
+            applyBoxShadow()
+            fillRoundedRect(
+              ctx,
+              box.x - border,
+              box.y - border,
+              box.width + 2 * border,
+              box.height + 2 * border,
+              r > 0 ? r + border : 0,
+              box.strokeColor ?? '#ffffff',
+            )
+            resetShadow()
+          } else {
+            applyBoxShadow()
+          }
+          fillRoundedRect(ctx, box.x, box.y, box.width, box.height, r, box.color ?? '#000000')
+          resetShadow()
+          continue
+        }
+
+        const v = fullMark(texts[layer.ref.index])
         if (!v.text.trim()) continue
         ctx.font = `${v.italic ? 'italic ' : ''}${v.bold ? 'bold ' : ''}${v.size}px "${v.font}", Arial, sans-serif`
         const lines = v.text.split('\n')
@@ -466,7 +509,7 @@ export function ImageEditor({
   // Ушли с выделения — снимаем его: номера объектов после правок сдвигаются,
   // и «убрать выделенное» удалило бы не то.
   useEffect(() => {
-    if (tool !== 'select') setMarked({ boxes: [], strokes: [] })
+    if (tool !== 'select') setMarked(EMPTY_MARKED)
   }, [tool])
 
   // Колесо приближает к курсору, а не к центру: иначе нужная деталь уезжает
@@ -579,7 +622,7 @@ export function ImageEditor({
     onEditChange(previous)
     setSelection(null)
     setTextSel(null)
-    setMarked({ boxes: [], strokes: [] })
+    setMarked(EMPTY_MARKED)
   }, [history, edit, onEditChange])
 
   const redo = useCallback(() => {
@@ -590,7 +633,7 @@ export function ImageEditor({
     onEditChange(next)
     setSelection(null)
     setTextSel(null)
-    setMarked({ boxes: [], strokes: [] })
+    setMarked(EMPTY_MARKED)
   }, [future, edit, onEditChange])
 
   /** Убирает выбранное: надпись, маску или рамку обрезки. */
@@ -615,7 +658,7 @@ export function ImageEditor({
       const bottom = area.y + area.height
       // Берём то, что хотя бы задевает рамку: требовать попадания целиком
       // неудобно — крупный мазок пришлось бы обводить полностью.
-      const boxes = edit.boxes
+      const matchedBoxes = edit.boxes
         .map((box, index) => ({ box, index }))
         .filter(
           ({ box }) =>
@@ -624,35 +667,146 @@ export function ImageEditor({
             box.y < bottom &&
             box.y + box.height > area.y,
         )
-        .map(({ index }) => index)
 
-      const strokes = edit.strokes
-        .map((stroke, index) => ({ stroke, index }))
-        .filter(({ stroke }) =>
-          stroke.points.some(
-            (point) =>
-              point.x >= area.x && point.x <= right && point.y >= area.y && point.y <= bottom,
-          ),
+      const matchedTexts = texts
+        .map((mark, index) => ({ mark, rect: estimateTextRect(mark), index }))
+        .filter(
+          ({ mark, rect }) =>
+            mark.text.trim().length > 0 &&
+            rect.x < right &&
+            rect.x + rect.width > area.x &&
+            rect.y < bottom &&
+            rect.y + rect.height > area.y,
         )
-        .map(({ index }) => index)
 
-      setMarked({ boxes, strokes })
+      const strokes = visibleStrokeIndicesInRect(edit.strokes, area, natural.width, natural.height)
+
+      if (!matchedBoxes.length && !matchedTexts.length && !strokes.length) {
+        setMarked(EMPTY_MARKED)
+        setSelection(null)
+        setTextSel(null)
+        return
+      }
+
+      let x1 = Infinity
+      let y1 = Infinity
+      let x2 = -Infinity
+      let y2 = -Infinity
+      for (const { box } of matchedBoxes) {
+        x1 = Math.min(x1, box.x)
+        y1 = Math.min(y1, box.y)
+        x2 = Math.max(x2, box.x + box.width)
+        y2 = Math.max(y2, box.y + box.height)
+      }
+      for (const { rect } of matchedTexts) {
+        x1 = Math.min(x1, rect.x)
+        y1 = Math.min(y1, rect.y)
+        x2 = Math.max(x2, rect.x + rect.width)
+        y2 = Math.max(y2, rect.y + rect.height)
+      }
+      for (const idx of strokes) {
+        const stroke = edit.strokes[idx]
+        const r = stroke.size / 2
+        for (const p of stroke.points) {
+          x1 = Math.min(x1, p.x - r)
+          y1 = Math.min(y1, p.y - r)
+          x2 = Math.max(x2, p.x + r)
+          y2 = Math.max(y2, p.y + r)
+        }
+      }
+      x1 = Math.max(0, Math.floor(x1))
+      y1 = Math.max(0, Math.floor(y1))
+      x2 = Math.min(natural.width, Math.ceil(x2))
+      y2 = Math.min(natural.height, Math.ceil(y2))
+      const bounds: Rect = {
+        x: x1,
+        y: y1,
+        width: Math.max(8, x2 - x1),
+        height: Math.max(8, y2 - y1),
+      }
+
+      setMarked({
+        boxes: matchedBoxes.map(({ index }) => index),
+        texts: matchedTexts.map(({ index }) => index),
+        strokes,
+        bounds,
+      })
       setSelection(null)
+      setTextSel(null)
     },
-    [edit.boxes, edit.strokes],
+    [edit.boxes, edit.strokes, texts, natural.width, natural.height],
   )
 
   /** Убирает всё выделенное рамкой одним действием. */
   const removeMarked = useCallback(() => {
-    if (!marked.boxes.length && !marked.strokes.length) return
+    if (!marked.boxes.length && !marked.texts.length && !marked.strokes.length) return
     commit()
+    const remainingStrokes = pruneErasedStrokes(
+      edit.strokes.filter((_, index) => !marked.strokes.includes(index)),
+      natural.width,
+      natural.height,
+    )
     onEditChange({
       ...edit,
       boxes: edit.boxes.filter((_, index) => !marked.boxes.includes(index)),
-      strokes: edit.strokes.filter((_, index) => !marked.strokes.includes(index)),
+      texts: texts.filter((_, index) => !marked.texts.includes(index)),
+      strokes: remainingStrokes,
+      paintZ: remainingStrokes.length ? edit.paintZ : 0,
     })
-    setMarked({ boxes: [], strokes: [] })
-  }, [marked, edit, onEditChange, commit])
+    setMarked(EMPTY_MARKED)
+  }, [marked, edit, texts, natural.width, natural.height, onEditChange, commit])
+
+  const startMarkedDrag = useCallback(() => {
+    if (!marked.bounds) return
+    commit()
+    markedDragRef.current = {
+      edit,
+      bounds: marked.bounds,
+      boxes: marked.boxes,
+      texts: marked.texts,
+      strokes: marked.strokes,
+    }
+  }, [marked, edit, commit])
+
+  const moveMarkedDrag = useCallback(
+    (dx: number, dy: number) => {
+      const snap = markedDragRef.current
+      if (!snap) return
+      const minDx = -snap.bounds.x
+      const maxDx = natural.width - (snap.bounds.x + snap.bounds.width)
+      const minDy = -snap.bounds.y
+      const maxDy = natural.height - (snap.bounds.y + snap.bounds.height)
+      const cdx = Math.round(Math.max(minDx, Math.min(maxDx, dx)))
+      const cdy = Math.round(Math.max(minDy, Math.min(maxDy, dy)))
+      const boxSet = new Set(snap.boxes)
+      const textSet = new Set(snap.texts)
+      const strokeSet = new Set(snap.strokes)
+
+      onEditChangeRef.current({
+        ...snap.edit,
+        boxes: snap.edit.boxes.map((box, i) =>
+          boxSet.has(i) ? { ...box, x: box.x + cdx, y: box.y + cdy } : box,
+        ),
+        texts: (snap.edit.texts ?? []).map((mark, i) =>
+          textSet.has(i) ? { ...mark, x: mark.x + cdx, y: mark.y + cdy } : mark,
+        ),
+        strokes: snap.edit.strokes.map((stroke, i) =>
+          strokeSet.has(i)
+            ? { ...stroke, points: stroke.points.map((pt) => ({ x: pt.x + cdx, y: pt.y + cdy })) }
+            : stroke,
+        ),
+      })
+      setMarked((cur) => ({
+        ...cur,
+        bounds: {
+          ...snap.bounds,
+          x: snap.bounds.x + cdx,
+          y: snap.bounds.y + cdy,
+        },
+      }))
+    },
+    [natural.width, natural.height],
+  )
 
   /** Красит выбранную маску, не трогая остальные. */
   const paintSelected = useCallback(
@@ -666,14 +820,15 @@ export function ImageEditor({
     [edit, onEditChange, commit],
   )
 
-  // Цвет на панели относится не только к следующему мазку: маски и мазки,
+  // Цвет на панели относится не только к следующему мазку: маски, надписи и мазки,
   // обведённые рамкой, перекрашиваются в него.
   const colorSession = useRef(false)
   const recolorChosen = useCallback(
     (color: string) => {
       const boxes = new Set(marked.boxes)
+      const textsSet = new Set(marked.texts)
       const strokes = new Set(marked.strokes)
-      if (!boxes.size && !strokes.size) return
+      if (!boxes.size && !textsSet.size && !strokes.size) return
       // Окно выбора цвета присылает цвет на каждое движение мыши — отмена
       // должна вернуть цвет до окна, а не предпоследний оттенок из него.
       if (!colorSession.current) {
@@ -683,14 +838,15 @@ export function ImageEditor({
       onEditChange({
         ...edit,
         boxes: edit.boxes.map((box, i) => (boxes.has(i) ? { ...box, color } : box)),
+        texts: texts.map((mark, i) => (textsSet.has(i) ? { ...mark, color } : mark)),
         strokes: edit.strokes.map((stroke, i) =>
           strokes.has(i) && !stroke.erase ? { ...stroke, color } : stroke,
         ),
       })
     },
-    [marked, edit, onEditChange, commit],
+    [marked, edit, texts, onEditChange, commit],
   )
-  const hasMarked = marked.boxes.length > 0 || marked.strokes.length > 0
+  const hasMarked = marked.boxes.length > 0 || marked.texts.length > 0 || marked.strokes.length > 0
 
   // Горячие клавиши работают, пока фокус не в поле ввода.
   useEffect(() => {
@@ -728,12 +884,125 @@ export function ImageEditor({
       } else if (event.key === 'Escape') {
         setSelection(null)
         setTextSel(null)
-        setMarked({ boxes: [], strokes: [] })
+        setMarked(EMPTY_MARKED)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [undo, redo, removeSelected, removeMarked, selection, hasMarked, focusText, markArea, natural.width, natural.height])
+
+  const handleReorderLayers = useCallback(
+    (from: number, to: number) => {
+      const list = buildLayerList(edit.boxes, texts, edit.strokes, edit.paintZ ?? 0)
+      if (from < 0 || to < 0 || from >= list.length || to >= list.length || from === to) return
+      commit()
+      const [moved] = list.splice(from, 1)
+      list.splice(to, 0, moved)
+
+      const nextBoxes = edit.boxes.map((box) => ({ ...box }))
+      const nextTexts = texts.map((mark) => ({ ...mark }))
+      let nextPaintZ = edit.paintZ ?? 0
+
+      // Верхний слой в панели (индекс 0) получает самый большой z.
+      list.forEach((item, idx) => {
+        const z = list.length - idx
+        if (item.ref.kind === 'paint') nextPaintZ = z
+        else if (item.ref.kind === 'box') nextBoxes[item.ref.index].z = z
+        else nextTexts[item.ref.index].z = z
+      })
+      onEditChange({ ...edit, boxes: nextBoxes, texts: nextTexts, paintZ: nextPaintZ })
+    },
+    [edit, texts, commit, onEditChange],
+  )
+
+  const handleSelectLayer = useCallback(
+    (layer: ImageLayerRef) => {
+      setMarked(EMPTY_MARKED)
+      if (layer.kind === 'box') {
+        setTextSel(null)
+        setSelection({ type: 'box', index: layer.index })
+        if (tool !== 'box' && tool !== 'view') setTool('view')
+      } else if (layer.kind === 'text') {
+        setSelection(null)
+        setFreshText(null)
+        setTextSel(layer.index)
+        if (tool !== 'text' && tool !== 'view') setTool('view')
+      } else {
+        setSelection(null)
+        setTextSel(null)
+        setTool('brush')
+      }
+    },
+    [tool],
+  )
+
+  const handleRemoveLayer = useCallback(
+    (layer: ImageLayerRef) => {
+      commit()
+      if (layer.kind === 'box') {
+        onEditChange({ ...edit, boxes: edit.boxes.filter((_, i) => i !== layer.index) })
+        if (selection?.type === 'box') setSelection(null)
+      } else if (layer.kind === 'text') {
+        onEditChange({ ...edit, texts: texts.filter((_, i) => i !== layer.index) })
+        setTextSel(null)
+      } else {
+        onEditChange({ ...edit, strokes: [], paintZ: 0 })
+      }
+    },
+    [edit, texts, selection, commit, onEditChange],
+  )
+
+  const handleAddFillLayer = useCallback(() => {
+    if (!natural.width || !natural.height) return
+    commit()
+    const w = Math.max(32, Math.min(natural.width, Math.round(natural.width * 0.25)))
+    const h = Math.max(24, Math.min(natural.height, Math.round(natural.height * 0.16)))
+    const box: Rect = {
+      x: Math.round((natural.width - w) / 2),
+      y: Math.round((natural.height - h) / 2),
+      width: w,
+      height: h,
+      color: paintColor,
+      z: nextZ(edit),
+    }
+    const index = edit.boxes.length
+    onEditChange({ ...edit, boxes: [...edit.boxes, box] })
+    setTextSel(null)
+    setSelection({ type: 'box', index })
+    setTool('box')
+  }, [edit, natural.width, natural.height, paintColor, commit, onEditChange])
+
+  const handleAddTextLayer = useCallback(() => {
+    if (!natural.width || !natural.height) return
+    commit()
+    const index = texts.length
+    onEditChange({
+      ...edit,
+      texts: [
+        ...texts,
+        {
+          ...readTextStyle(),
+          x: Math.round(natural.width / 2),
+          y: Math.round(natural.height / 2),
+          text: 'Текст',
+          z: nextZ(edit),
+        },
+      ],
+    })
+    setSelection(null)
+    setTextSel(index)
+    setFreshText(index)
+    setTool('text')
+  }, [edit, texts, natural.width, natural.height, commit, onEditChange])
+
+  const selectedLayer: ImageLayerRef | null =
+    focusText !== null
+      ? { kind: 'text', index: focusText }
+      : focusBox !== null
+        ? { kind: 'box', index: focusBox }
+        : tool === 'brush' && edit.strokes.length > 0
+          ? { kind: 'paint' }
+          : null
 
   const hasEdits =
     Boolean(edit.crop) || edit.boxes.length > 0 || edit.strokes.length > 0 || texts.length > 0 ||
@@ -834,21 +1103,53 @@ export function ImageEditor({
               <RectCanvas
                 width={natural.width}
                 height={natural.height}
+                scale={scale}
                 boxes={edit.boxes}
                 crop={edit.crop}
                 tool={tool}
                 selection={selection}
-                onSelect={setSelection}
+                onSelect={(next) => {
+                  if (next) setTextSel(null)
+                  setSelection(next)
+                }}
                 strokes={edit.strokes}
+                paintZ={edit.paintZ ?? 0}
                 brushSize={brushSize}
                 paintColor={paintColor}
-                onBoxesChange={(boxes) => onEditChange({ ...edit, boxes })}
+                onBoxesChange={(boxes) => {
+                  const placed =
+                    boxes.length > edit.boxes.length
+                      ? boxes.map((box, i) =>
+                          i >= edit.boxes.length && box.z === undefined ? { ...box, z: nextZ(edit) } : box,
+                        )
+                      : boxes
+                  onEditChange({ ...edit, boxes: placed })
+                }}
                 onCropChange={(crop) => onEditChange({ ...edit, crop })}
-                onStrokesChange={(strokes) => onEditChange({ ...edit, strokes })}
+                onStrokesChange={(strokes) => {
+                  const cleaned = pruneErasedStrokes(strokes, natural.width, natural.height)
+                  const paintZ =
+                    edit.strokes.length === 0 && cleaned.length > 0
+                      ? nextZ(edit)
+                      : cleaned.length === 0
+                        ? 0
+                        : edit.paintZ ?? 0
+                  onEditChange({ ...edit, strokes: cleaned, paintZ })
+                }}
                 onCommit={commit}
-                onBoxMenu={(index, x, y) => setMenu({ index, x, y })}
+                onBoxMenu={(index, x, y) => {
+                  setTextSel(null)
+                  setMenu({ index, x, y })
+                }}
                 marked={marked}
+                marqueeBounds={marked.bounds}
                 onMarquee={markArea}
+                onMarkedDragStart={startMarkedDrag}
+                onMarkedDragMove={moveMarkedDrag}
+                onClearAll={() => {
+                  setTextSel(null)
+                  setMarked(EMPTY_MARKED)
+                }}
                 squareCrop={squareCrop}
                 orient={orient}
               />
@@ -857,11 +1158,14 @@ export function ImageEditor({
                 natural={natural}
                 scale={scale}
                 zoom={zoom}
-                active={tool === 'text'}
+                canCreate={tool === 'text'}
+                canInteract={tool === 'text' || tool === 'view'}
                 selected={textSel}
+                marked={marked.texts}
                 fresh={freshText}
                 toImage={toImage}
                 onSelect={(index) => {
+                  setSelection(null)
                   setTextSel(index)
                   setFreshText(null)
                 }}
@@ -882,8 +1186,12 @@ export function ImageEditor({
                   const index = texts.length
                   onEditChange({
                     ...edit,
-                    texts: [...texts, { ...readTextStyle(), x: Math.round(x), y: Math.round(y), text: 'Текст' }],
+                    texts: [
+                      ...texts,
+                      { ...readTextStyle(), x: Math.round(x), y: Math.round(y), text: 'Текст', z: nextZ(edit) },
+                    ],
                   })
+                  setSelection(null)
                   setTextSel(index)
                   setFreshText(index)
                 }}
@@ -891,6 +1199,21 @@ export function ImageEditor({
             </div>
           )}
         </div>
+
+        {!showAfter && natural.width > 0 && (
+          <ImageLayers
+            boxes={edit.boxes}
+            texts={texts}
+            strokes={edit.strokes}
+            paintZ={edit.paintZ}
+            selected={selectedLayer}
+            onSelect={handleSelectLayer}
+            onReorder={handleReorderLayers}
+            onRemove={handleRemoveLayer}
+            onAddFill={handleAddFillLayer}
+            onAddText={handleAddTextLayer}
+          />
+        )}
 
         {/* Сведения о картинке — мелко в правом верхнем углу, над ней: во
             время правки они не нужны и не должны закрывать картинку. */}

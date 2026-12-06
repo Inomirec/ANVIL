@@ -209,6 +209,7 @@ export function ImagePanel({
       paint_png: edit.strokes.length
         ? strokesToPng(edit.strokes, file.media?.width ?? 0, file.media?.height ?? 0, '#000000')
         : null,
+      paint_z: edit.paintZ ?? 0,
       rotate: edit.rotate ?? 0,
       flip_h: edit.flipH ?? false,
     }),
@@ -262,6 +263,7 @@ export function ImagePanel({
       boxes: withEdits ? editPayload.boxes : [],
       texts: withEdits ? editPayload.texts : [],
       paint_png: withEdits ? editPayload.paint_png : null,
+      paint_z: withEdits ? editPayload.paint_z : 0,
       rotate: withEdits ? editPayload.rotate : 0,
       flip_h: withEdits ? editPayload.flip_h : false,
     },

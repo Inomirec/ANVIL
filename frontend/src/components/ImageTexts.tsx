@@ -35,10 +35,12 @@ export interface ImageTextMark {
   boxAlpha?: number
   boxPad?: number
   boxRadius?: number
+  /** Порядок слоя среди остальных объектов на картинке. */
+  z?: number
 }
 
-/** Всё, кроме места и текста, — то, что запоминается для следующей надписи. */
-export type TextStyle = Omit<ImageTextMark, 'x' | 'y' | 'text'>
+/** Всё, кроме места, текста и порядка слоя, — то, что запоминается для следующей надписи. */
+export type TextStyle = Omit<ImageTextMark, 'x' | 'y' | 'text' | 'z'>
 
 export const TEXT_STYLE_DEFAULTS: Required<TextStyle> = {
   font: 'Arial',
@@ -81,7 +83,7 @@ export function readTextStyle(): Required<TextStyle> {
 }
 
 export function saveTextStyle(mark: ImageTextMark): void {
-  const { x: _x, y: _y, text: _text, ...style } = mark
+  const { x: _x, y: _y, text: _text, z: _z, ...style } = mark
   try {
     localStorage.setItem(TEXT_STYLE_KEY, JSON.stringify(style))
   } catch {
@@ -123,8 +125,10 @@ export function ImageTexts({
   natural,
   scale,
   zoom,
-  active,
+  canCreate,
+  canInteract,
   selected,
+  marked,
   fresh,
   toImage,
   onSelect,
@@ -144,8 +148,12 @@ export function ImageTexts({
   /** Приближение картинки: мышь двигается по увеличенной. */
   zoom: number
   /** Включён инструмент «Текст»: нажатие по пустому месту ставит надпись. */
-  active: boolean
+  canCreate: boolean
+  /** Можно ли выбирать и двигать существующие надписи («Текст» или «Курсор»). */
+  canInteract: boolean
   selected: number | null
+  /** Какие надписи попали в рамку выделения. */
+  marked?: number[]
   /** Точка окна → пиксели оригинала, с учётом поворота и отражения. */
   toImage: (clientX: number, clientY: number) => { x: number; y: number } | null
   onSelect: (index: number | null) => void
@@ -160,11 +168,11 @@ export function ImageTexts({
     <div
       ref={layer}
       className="absolute inset-0"
-      // Слой ловит нажатия только с инструментом «Текст»; иначе под ним
-      // работают закраска, кисть и обрезка.
-      style={{ pointerEvents: active ? 'auto' : 'none', cursor: active ? 'text' : undefined }}
+      // Без собственного z-index, чтобы надписи и заливки жили в общем
+      // порядке слоёв родителя. Создаёт новую надпись только инструмент «Текст».
+      style={{ pointerEvents: canCreate ? 'auto' : 'none', cursor: canCreate ? 'text' : undefined }}
       onMouseDown={(event) => {
-        if (!active || event.button !== 0 || event.target !== layer.current) return
+        if (!canCreate || event.button !== 0 || event.target !== layer.current) return
         event.preventDefault()
         const point = toImage(event.clientX, event.clientY)
         if (point) onCreate(point.x, point.y)
@@ -174,11 +182,13 @@ export function ImageTexts({
         <TextItem
           key={index}
           mark={mark}
+          defaultZ={1000 + index}
           natural={natural}
           scale={scale}
           zoom={zoom}
-          interactive={active}
+          interactive={canInteract}
           chosen={selected === index}
+          inMarquee={Boolean(marked?.includes(index))}
           fresh={fresh === index}
           toImage={toImage}
           onSelect={() => onSelect(index)}
@@ -193,11 +203,13 @@ export function ImageTexts({
 
 function TextItem({
   mark,
+  defaultZ,
   natural,
   scale,
   zoom,
   interactive,
   chosen,
+  inMarquee,
   fresh,
   toImage,
   onSelect,
@@ -209,11 +221,13 @@ function TextItem({
   /** Только что поставленная: сразу открыть для набора. */
   fresh: boolean
   mark: ImageTextMark
+  defaultZ: number
   natural: { width: number; height: number }
   scale: number
   zoom: number
   interactive: boolean
   chosen: boolean
+  inMarquee: boolean
   toImage: (clientX: number, clientY: number) => { x: number; y: number } | null
   onSelect: () => void
   onChange: (patch: Partial<ImageTextMark>) => void
@@ -272,11 +286,12 @@ function TextItem({
 
   // Где сами буквы: по ним ставится середина и рисуется подложка.
   const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0, baseline: 0, line: 0 })
-  const [boxWidth, setBoxWidth] = useState(0)
+  const [boxSize, setBoxSize] = useState({ w: 0, h: 0 })
   useLayoutEffect(() => {
     if (!field.current) return
     const next = inkBounds(field.current, mark.text)
     const nextW = field.current.offsetWidth
+    const nextH = field.current.offsetHeight
     if (
       Math.abs(next.shift - ink.shift) > 0.05 ||
       Math.abs(next.top - ink.top) > 0.05 ||
@@ -287,7 +302,9 @@ function TextItem({
     ) {
       setInk(next)
     }
-    if (Math.abs(nextW - boxWidth) > 0.5) setBoxWidth(nextW)
+    if (Math.abs(nextW - boxSize.w) > 0.5 || Math.abs(nextH - boxSize.h) > 0.5) {
+      setBoxSize({ w: nextW, h: nextH })
+    }
   })
 
   // Одно нажатие — выбрать и таскать, двойное — печатать. Пока печатают,
@@ -336,11 +353,12 @@ function TextItem({
   const edge = pad + (v.box ? px(v.boxPad) : 0)
   const shiftX = v.align === 'left' ? '0%' : v.align === 'right' ? '-100%' : '-50%'
   const nudge = v.align === 'left' ? -edge : v.align === 'right' ? edge : 0
-  const svgReady = ink.line > 0 && boxWidth > 0
+  const svgReady = ink.line > 0 && boxSize.w > 0 && boxSize.h > 0
   const lines = mark.text.split('\n')
   const boxPad = v.box ? px(v.boxPad) : 0
-  const anchorX = v.align === 'left' ? boxPad : v.align === 'right' ? boxWidth - boxPad : boxWidth / 2
+  const anchorX = v.align === 'left' ? boxPad : v.align === 'right' ? boxSize.w - boxPad : boxSize.w / 2
   const textAnchor = v.align === 'left' ? 'start' : v.align === 'right' ? 'end' : 'middle'
+  const y0 = boxSize.h / 2 - ink.shift - (ink.top + ink.bottom) / 2
   const fontFamily = face ? `"${face.family}"` : `"${v.font}", Arial, sans-serif`
   const fontWeight = face ? 400 : v.bold ? 700 : 400
   const fontStyle = face ? 'normal' : v.italic ? 'italic' : 'normal'
@@ -356,9 +374,10 @@ function TextItem({
         top: `${(mark.y / natural.height) * 100}%`,
         marginTop: ink.shift,
         transform: `translate(${shiftX}, -50%)`,
+        zIndex: mark.z ?? defaultZ,
         pointerEvents: interactive ? 'auto' : 'none',
         // Рамка — контуром: он не занимает места и не сдвигает буквы.
-        outline: chosen && interactive ? `${1 / zoom}px dashed var(--color-accent-soft)` : undefined,
+        outline: (chosen && interactive) || inMarquee ? `${1 / zoom}px dashed var(--color-accent-soft)` : undefined,
         outlineOffset: -1 / zoom,
         cursor: interactive ? 'move' : undefined,
       }}
@@ -378,14 +397,49 @@ function TextItem({
           style={{
             left: pad + ink.side,
             right: pad - ink.side,
-            top: pad + ink.top,
-            height: Math.max(0, ink.bottom - ink.top) + 2 * px(v.boxPad),
+            top: pad + (svgReady ? y0 + ink.top - boxPad : ink.top),
+            height: Math.max(0, ink.bottom - ink.top) + 2 * boxPad,
             background: withAlpha(v.boxColor, v.boxAlpha),
             borderRadius: v.boxRadius ? px(v.boxRadius) : undefined,
           }}
         />
       )}
       <div className="relative">
+        <div
+          ref={field}
+          contentEditable={editing ? 'plaintext-only' : false}
+          suppressContentEditableWarning
+          spellCheck={false}
+          className="relative select-text whitespace-pre outline-none selection:bg-accent/35 selection:text-transparent"
+          style={{
+            cursor: editing ? 'text' : undefined,
+            // Пока файл шрифта не пришёл — по имени. Пришёл — ровно им: жирность
+            // и наклон тогда уже в самом файле.
+            fontFamily,
+            fontWeight,
+            fontStyle,
+            fontSize: px(v.size),
+            lineHeight: face?.lineHeight ?? 1.2,
+            color: svgReady ? 'transparent' : v.color,
+            caretColor: v.color,
+            textAlign: v.align,
+            padding: v.box ? boxPad : undefined,
+          }}
+          onFocus={onCommit}
+          onBlur={(event) => {
+            setEditing(false)
+            if (!event.currentTarget.innerText.trim()) onRemove()
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') (event.target as HTMLElement).blur()
+            // Клавиши редактора (Delete, Ctrl+Z) — тексту, а не картинке.
+            event.stopPropagation()
+          }}
+          onInput={(event) => {
+            fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
+            onChange({ text: (event.currentTarget as HTMLDivElement).innerText })
+          }}
+        />
         {svgReady && (
           <svg
             aria-hidden
@@ -414,48 +468,13 @@ function TextItem({
               }}
             >
               {lines.map((line, index) => (
-                <tspan key={index} x={anchorX} y={boxPad + ink.baseline + index * ink.line}>
+                <tspan key={index} x={anchorX} y={y0 + ink.baseline + index * ink.line}>
                   {line || ' '}
                 </tspan>
               ))}
             </text>
           </svg>
         )}
-        <div
-          ref={field}
-          contentEditable={editing ? 'plaintext-only' : false}
-          suppressContentEditableWarning
-          spellCheck={false}
-          className="relative select-text whitespace-pre outline-none"
-          style={{
-            cursor: editing ? 'text' : undefined,
-            // Пока файл шрифта не пришёл — по имени. Пришёл — ровно им: жирность
-            // и наклон тогда уже в самом файле.
-            fontFamily,
-            fontWeight,
-            fontStyle,
-            fontSize: px(v.size),
-            lineHeight: face?.lineHeight ?? 1.2,
-            color: svgReady ? 'transparent' : v.color,
-            caretColor: v.color,
-            textAlign: v.align,
-            padding: v.box ? px(v.boxPad) : undefined,
-          }}
-          onFocus={onCommit}
-          onBlur={(event) => {
-            setEditing(false)
-            if (!event.currentTarget.innerText.trim()) onRemove()
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') (event.target as HTMLElement).blur()
-            // Клавиши редактора (Delete, Ctrl+Z) — тексту, а не картинке.
-            event.stopPropagation()
-          }}
-          onInput={(event) => {
-            fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
-            onChange({ text: (event.currentTarget as HTMLDivElement).innerText })
-          }}
-        />
       </div>
     </div>
   )

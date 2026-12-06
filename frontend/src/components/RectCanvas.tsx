@@ -19,6 +19,8 @@ interface DragState {
   startY: number
   /** Создаём новый прямоугольник, а не правим существующий. */
   creating: boolean
+  /** Двигаем всё, что обведено рамкой «Выделить». */
+  marked?: boolean
 }
 
 const GRIPS: { id: Grip; x: number; y: number; cursor: string }[] = [
@@ -168,9 +170,11 @@ function resizeSquare(
 export function RectCanvas({
   width,
   height,
+  scale,
   boxes,
   crop,
   strokes,
+  paintZ = 0,
   brushSize,
   paintColor,
   tool,
@@ -183,15 +187,22 @@ export function RectCanvas({
   onPick,
   onBoxMenu,
   marked,
+  marqueeBounds,
   onMarquee,
+  onMarkedDragStart,
+  onMarkedDragMove,
+  onClearAll,
   squareCrop = false,
   orient = NO_ORIENT,
 }: {
   width: number
   height: number
+  /** Точек экрана на пиксель оригинала — без приближения. */
+  scale: number
   boxes: Rect[]
   crop: Rect | null
   strokes: Stroke[]
+  paintZ?: number
   brushSize: number
   paintColor: string
   tool: Tool
@@ -208,8 +219,14 @@ export function RectCanvas({
   onBoxMenu?: (index: number, x: number, y: number) => void
   /** Что сейчас выделено рамкой: номера масок и мазков. */
   marked?: { boxes: number[]; strokes: number[] }
+  /** Общая рамка выделенной группы — её можно таскать целиком. */
+  marqueeBounds?: Rect | null
   /** Обвели область — родитель решает, что в неё попало. */
   onMarquee?: (rect: Rect) => void
+  onMarkedDragStart?: () => void
+  onMarkedDragMove?: (dx: number, dy: number) => void
+  /** Нажали курсором по пустому месту — снять выбор со всего. */
+  onClearAll?: () => void
   /** Держать рамку обрезки строго квадратной (для формата ICO). */
   squareCrop?: boolean
   /** Как картинка повёрнута и отражена в окне — мышь считаем обратно. */
@@ -264,9 +281,11 @@ export function RectCanvas({
   }, [strokes, liveStroke, width, height, paintColor, marked])
 
   const painting = tool === 'brush' || tool === 'eraser'
+  const canCrop = tool === 'crop' || tool === 'view'
+  const canBox = tool === 'box' || tool === 'view'
 
-  /** Пиксели оригинала в единицах слоя: слой объявлен контейнером. */
-  const unit = (value: number) => `calc(${value} * 100cqw / ${width || 1})`
+  /** Пиксели оригинала в точках окна, без containerType (он бы рвал общий порядок слоёв). */
+  const unit = (value: number) => `${value * scale}px`
 
   const asStyle = (rect: Rect) => ({
     left: `${(rect.x / width) * 100}%`,
@@ -316,6 +335,11 @@ export function RectCanvas({
 
       const drag = dragRef.current
       if (!drag || !point) return
+
+      if (drag.marked) {
+        onMarkedDragMove?.(point.x - drag.startX, point.y - drag.startY)
+        return
+      }
 
       if (drag.creating) {
         const x1 = clamp(drag.startX, 0, width)
@@ -420,7 +444,7 @@ export function RectCanvas({
     }
   }, [
     dragging, boxes, strokes, tool, width, height, squareCrop, toImage,
-    onBoxesChange, onCropChange, onStrokesChange, onSelect,
+    onBoxesChange, onCropChange, onStrokesChange, onSelect, onMarquee, onMarkedDragMove,
   ])
 
   const isSelected = (target: Selection) =>
@@ -434,7 +458,6 @@ export function RectCanvas({
   return (
     <div
       ref={shellRef}
-      style={{ containerType: 'size' }}
       className={`absolute inset-0 select-none ${
         tool === 'view' ? '' : painting ? 'cursor-none' : 'cursor-crosshair'
       }`}
@@ -447,7 +470,12 @@ export function RectCanvas({
       }}
       onPointerLeave={() => setCursor(null)}
       onPointerDown={(event) => {
-        if (tool === 'view' || event.button !== 0) return
+        if (event.button !== 0) return
+        if (tool === 'view') {
+          onSelect(null)
+          onClearAll?.()
+          return
+        }
         if (tool === 'select') {
           onSelect(null)
           begin(event, {
@@ -496,6 +524,7 @@ export function RectCanvas({
         width={width}
         height={height}
         className="pointer-events-none absolute inset-0 h-full w-full"
+        style={{ zIndex: paintZ }}
       />
 
       {/* Рамка обрезки: всё вне неё притемнено */}
@@ -503,17 +532,19 @@ export function RectCanvas({
         <div
           className={`absolute ${
             isSelected({ type: 'crop' }) ? 'outline-accent' : 'outline-accent/60'
-          } ${tool === 'view' ? '' : 'cursor-move'}`}
+          } ${canCrop ? 'cursor-move' : ''}`}
           // Толщину делим на масштаб: иначе при увеличении рамка превращается
           // в жирную полосу и закрывает то, что человек пришёл рассмотреть.
           style={{
             ...asStyle(crop),
+            zIndex: tool === 'crop' ? 9990 : 0,
+            pointerEvents: canCrop ? 'auto' : 'none',
             outlineStyle: 'solid',
             outlineWidth: 'calc(2px / var(--z, 1))',
             boxShadow: '0 0 0 9999px rgba(0,0,0,0.6)',
           }}
           onPointerDown={(event) => {
-            if (tool === 'view' || event.button !== 0) return
+            if (!canCrop || event.button !== 0) return
             onSelect({ type: 'crop' })
             onCommit()
             begin(event, { grip: 'move', target: { type: 'crop' }, origin: crop, creating: false })
@@ -526,7 +557,7 @@ export function RectCanvas({
             обрезка {crop.width}×{crop.height}
           </span>
           {isSelected({ type: 'crop' }) &&
-            tool !== 'view' &&
+            canCrop &&
             GRIPS.map((grip) => (
               <GripDot
                 key={grip.id}
@@ -554,21 +585,23 @@ export function RectCanvas({
             key={index}
             className={`absolute ${
               selected || inMarquee ? 'outline-accent' : 'outline-white/25 hover:outline-white/60'
-            } ${tool === 'view' ? '' : 'cursor-move'}`}
+            } ${canBox ? 'cursor-move' : ''}`}
             style={{
               ...asStyle(box),
+              zIndex: box.z ?? index + 1,
+              pointerEvents: canBox ? 'auto' : 'none',
               outlineStyle: inMarquee ? 'dashed' : 'solid',
               outlineWidth: `calc(${selected || inMarquee ? 2 : 1}px / var(--z, 1))`,
             }}
             onContextMenu={(event) => {
-              if (tool === 'view' || !onBoxMenu) return
+              if (!canBox || !onBoxMenu) return
               event.preventDefault()
               event.stopPropagation()
               onSelect({ type: 'box', index })
               onBoxMenu(index, event.clientX, event.clientY)
             }}
             onPointerDown={(event) => {
-              if (tool === 'view' || event.button !== 0) return
+              if (!canBox || event.button !== 0) return
               onSelect({ type: 'box', index })
               onCommit()
               begin(event, {
@@ -581,7 +614,7 @@ export function RectCanvas({
           >
             <BoxFill box={box} unit={unit} />
             {selected &&
-              tool !== 'view' &&
+              canBox &&
               GRIPS.map((grip) => (
                 <GripDot
                   key={grip.id}
@@ -601,6 +634,30 @@ export function RectCanvas({
         )
       })}
 
+      {/* Сохраняющаяся область выделения — за неё можно тащить все попавшие объекты разом */}
+      {tool === 'select' && marqueeBounds && (
+        <div
+          className="absolute cursor-move bg-accent/10 outline-accent"
+          style={{
+            ...asStyle(marqueeBounds),
+            zIndex: 9995,
+            outlineStyle: 'dashed',
+            outlineWidth: 'calc(2px / var(--z, 1))',
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return
+            onMarkedDragStart?.()
+            begin(event, {
+              grip: 'move',
+              target: null,
+              origin: marqueeBounds,
+              creating: false,
+              marked: true,
+            })
+          }}
+        />
+      )}
+
       {/* Круг под курсором: показывает, какой след оставит кисть. Размеры в
           долях холста — значит при увеличении он растёт вместе с картинкой,
           как и сам мазок. */}
@@ -612,6 +669,7 @@ export function RectCanvas({
             top: `${(cursor.y / height) * 100}%`,
             width: `${(brushSize / width) * 100}%`,
             height: `${(brushSize / height) * 100}%`,
+            zIndex: 9998,
             transform: 'translate(-50%, -50%)',
             borderWidth: 'calc(1px / var(--z, 1))',
             boxShadow: 'inset 0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,0.55)',
@@ -628,6 +686,7 @@ export function RectCanvas({
           }`}
           style={{
             ...asStyle(draft),
+            zIndex: 9999,
             background: tool === 'crop' || tool === 'select' ? undefined : paintColor,
             opacity: tool === 'crop' || tool === 'select' ? undefined : 0.75,
             outlineStyle: tool === 'select' ? 'dashed' : 'solid',

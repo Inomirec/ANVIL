@@ -279,6 +279,44 @@ def server_checks(media: dict[str, Path]) -> None:
               job.get("status") == "error" and bool(job.get("hint")) and media["broken"].exists(),
               str(job.get("status")))
 
+        def center_rgb(path: Path) -> tuple[int, int, int]:
+            info_img = probe(path)
+            v = stream(info_img, "video") or {}
+            w, h = int(v.get("width", 0)), int(v.get("height", 0))
+            raw = run([FFMPEG, "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+            off = ((h // 2) * w + (w // 2)) * 3
+            return raw[off], raw[off + 1], raw[off + 2]
+
+        job_box_top = server.export({
+            "source": str(media["image"]),
+            "kind": "image",
+            "image": {
+                "format": "png",
+                "boxes": [{"x": 300, "y": 220, "width": 200, "height": 160, "color": "#00ff00", "z": 10}],
+                "texts": [{"x": 400, "y": 300, "text": "W", "font": "Arial", "size": 72, "color": "#ff0000", "box": True, "boxColor": "#ff0000", "boxAlpha": 1.0, "boxPad": 40, "z": 5}],
+            },
+        })
+        out_box_top = done_file(job_box_top)
+        rgb_box_top = center_rgb(out_box_top) if out_box_top else (0, 0, 0)
+        check("слои картинки: заливка с большим z перекрывает надпись",
+              bool(out_box_top) and rgb_box_top[1] > 200 and rgb_box_top[0] < 30,
+              f"rgb={rgb_box_top}")
+
+        job_text_top = server.export({
+            "source": str(media["image"]),
+            "kind": "image",
+            "image": {
+                "format": "png",
+                "boxes": [{"x": 300, "y": 220, "width": 200, "height": 160, "color": "#00ff00", "z": 5}],
+                "texts": [{"x": 400, "y": 300, "text": "W", "font": "Arial", "size": 72, "color": "#ff0000", "box": True, "boxColor": "#ff0000", "boxAlpha": 1.0, "boxPad": 40, "z": 15}],
+            },
+        })
+        out_text_top = done_file(job_text_top)
+        rgb_text_top = center_rgb(out_text_top) if out_text_top else (0, 0, 0)
+        check("слои картинки: надпись с большим z перекрывает заливку",
+              bool(out_text_top) and rgb_text_top[0] > 200 and rgb_text_top[1] < 30,
+              f"rgb={rgb_text_top}")
+
         print("\n== Кадр и отмена")
         status, data = server.call("POST", "/api/export/frame", {"source": str(media["video"]), "time": 1.0})
         job = server.wait(data) if status == 200 else {"status": f"отказ {status}"}

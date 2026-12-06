@@ -194,6 +194,8 @@ export interface Rect {
   shadowAlpha?: number
   shadowBlur?: number
   shadowColor?: string
+  /** Порядок слоя среди остальных правок картинки. */
+  z?: number
 }
 
 export interface ImageOptions {
@@ -206,6 +208,8 @@ export interface ImageOptions {
   box_color: string
   /** Нарисованное кистью: прозрачный PNG размером с оригинал, в base64. */
   paint_png?: string | null
+  /** Порядок слоя кисти среди заливок и надписей. */
+  paint_z?: number
   /** Кадрирование в пикселях оригинала. */
   crop: Rect | null
   /** Поворот по часовой стрелке и отражение — после правок и обрезки. */
