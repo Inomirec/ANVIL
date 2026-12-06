@@ -1,11 +1,171 @@
 /**
- * Линейка времени над дорожками монтажа.
+ * Полоска пользовательских меток (M / R) и линейка времени над дорожками монтажа.
  */
+import type { TimelineMarker } from '../composeStore'
 import { usePreviewReady } from '../hooks/useComposePlayer'
 import { timecode } from '../lib/format'
 import { frameCode } from '../lib/scenes'
 
-/** Линейка с делениями и метками отрезка сборки. */
+/** Приглушённые цвета меток, чтобы не отвлекать внимание от клипов. */
+export const POINT_MARKER_COLOR = '#b88d44'
+export const RANGE_MARKER_COLOR = '#499469'
+
+/** Отдельная полоска меток M (точечная) и R (отрезок) над линейкой времени. */
+export function MarkerLane({
+  markers,
+  scale,
+  onSeek,
+  onMarkerDown,
+  onMarkerContext,
+}: {
+  markers: TimelineMarker[]
+  scale: number
+  onSeek: (at: number) => void
+  onMarkerDown: (event: React.MouseEvent, marker: TimelineMarker, part: 'point' | 'start' | 'end') => void
+  onMarkerContext: (event: React.MouseEvent, marker: TimelineMarker) => void
+}) {
+  return (
+    <div
+      className="relative h-[18px] cursor-pointer overflow-hidden border-b border-line-soft bg-[#171717]"
+      onMouseDown={(event) => {
+        if (event.button !== 0 || event.target !== event.currentTarget) return
+        const box = event.currentTarget.getBoundingClientRect()
+        onSeek(Math.max(0, (event.clientX - box.left) / scale))
+      }}
+    >
+      {markers.map((marker) => {
+        if (marker.kind === 'point') {
+          const left = marker.at * scale
+          return (
+            <div
+              key={marker.id}
+              onMouseDown={(event) => {
+                if (event.button !== 0) return
+                event.stopPropagation()
+                onMarkerDown(event, marker, 'point')
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onMarkerContext(event, marker)
+              }}
+              title={
+                marker.label
+                  ? `${marker.label} — потяните чтобы сдвинуть, клик или ПКМ чтобы изменить`
+                  : 'Метка M — потяните чтобы сдвинуть, клик или ПКМ чтобы подписать'
+              }
+              className="group absolute top-0 flex h-full cursor-ew-resize items-center"
+              style={{ left }}
+            >
+              {/* Тонкая ножка и маленький треугольный флажок (как в варианте 3) */}
+              <div className="relative h-full w-px" style={{ backgroundColor: POINT_MARKER_COLOR }}>
+                <svg
+                  width="8"
+                  height="9"
+                  viewBox="0 0 8 9"
+                  className="absolute left-px top-[2px] overflow-visible"
+                >
+                  <polygon points="0,0 8,4.5 0,9" fill={POINT_MARKER_COLOR} />
+                </svg>
+              </div>
+              {marker.label && (
+                <span className="pointer-events-none ml-2.5 select-none whitespace-nowrap text-[10.5px] leading-none text-[#c6c6c6]">
+                  {marker.label}
+                </span>
+              )}
+            </div>
+          )
+        }
+
+        const start = marker.at
+        const end = Math.max(start + 0.05, marker.end ?? start + 1)
+        const x1 = start * scale
+        const x2 = end * scale
+        const spanPx = Math.max(2, x2 - x1)
+        return (
+          <div key={marker.id}>
+            {/* Спокойная зелёная полоска между двумя флажками */}
+            <div
+              className="pointer-events-none absolute top-0 h-full"
+              style={{
+                left: x1,
+                width: spanPx,
+                backgroundColor: 'rgba(73, 148, 105, 0.14)',
+                borderTop: '1px solid rgba(73, 148, 105, 0.72)',
+              }}
+            />
+            {/* Подпись отрезка: без рамки и подложки, спокойный серый текст */}
+            {marker.label && (
+              <span
+                className="pointer-events-none absolute top-[3px] select-none whitespace-nowrap text-[10.5px] leading-none text-[#c6c6c6]"
+                style={{ left: x1 + 10 }}
+              >
+                {marker.label}
+              </span>
+            )}
+            {/* Левый зелёный флажок */}
+            <div
+              onMouseDown={(event) => {
+                if (event.button !== 0) return
+                event.stopPropagation()
+                onMarkerDown(event, marker, 'start')
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onMarkerContext(event, marker)
+              }}
+              title={
+                marker.label
+                  ? `${marker.label} (начало) — потяните границу, клик или ПКМ чтобы изменить`
+                  : 'Начало отрезка R — потяните, клик или ПКМ чтобы подписать'
+              }
+              className="absolute top-0 h-full w-2.5 cursor-ew-resize"
+              style={{ left: x1 }}
+            >
+              <div className="h-full w-px" style={{ backgroundColor: RANGE_MARKER_COLOR }}>
+                <svg width="8" height="9" viewBox="0 0 8 9" className="absolute left-px top-[2px]">
+                  <polygon points="0,0 8,4.5 0,9" fill={RANGE_MARKER_COLOR} />
+                </svg>
+              </div>
+            </div>
+            {/* Правый зелёный флажок */}
+            <div
+              onMouseDown={(event) => {
+                if (event.button !== 0) return
+                event.stopPropagation()
+                onMarkerDown(event, marker, 'end')
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onMarkerContext(event, marker)
+              }}
+              title={
+                marker.label
+                  ? `${marker.label} (конец) — потяните границу, клик или ПКМ чтобы изменить`
+                  : 'Конец отрезка R — потяните, клик или ПКМ чтобы подписать'
+              }
+              className="absolute top-0 h-full w-2.5 cursor-ew-resize"
+              style={{ left: x2 - 9 }}
+            >
+              <div
+                className="absolute right-0 top-0 h-full w-px"
+                style={{ backgroundColor: RANGE_MARKER_COLOR }}
+              >
+                <svg width="8" height="9" viewBox="0 0 8 9" className="absolute right-px top-[2px]">
+                  <polygon points="8,0 0,4.5 8,9" fill={RANGE_MARKER_COLOR} />
+                </svg>
+              </div>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Линейка с делениями и треугольными метками отрезка сборки I/O. */
 export function Ruler({
   span,
   scale,
@@ -49,30 +209,35 @@ export function Ruler({
     >
       {marked && (
         <div
-          className="pointer-events-none absolute top-0 h-full bg-accent/20 ring-1 ring-inset ring-accent/50"
-          style={{ left: from * scale, width: Math.max((to - from) * scale, 2) }}
+          className="pointer-events-none absolute top-0 h-full bg-accent/14"
+          style={{
+            left: from * scale,
+            width: Math.max((to - from) * scale, 2),
+            borderTop: '2px solid rgba(63, 193, 181, 0.55)',
+          }}
         />
       )}
-      {/* Оба края отрезка — флажками, даже если поставлен только один:
-          второй край тогда — начало или конец монтажа, и отрезок кончается
-          там, а не «нигде». */}
-      {marked &&
-        [
-          { at: from, side: 'in' as const },
-          { at: to, side: 'out' as const },
-        ].map((flag) => (
+      {/* Оба края отрезка I/O — треугольниками, как в монтажных редакторах. */}
+      {marked && (
+        <>
           <div
-            key={flag.side}
-            className="pointer-events-none absolute top-0 h-full w-0.5 bg-accent-soft"
-            style={{ left: flag.at * scale - (flag.side === 'out' ? 2 : 0) }}
+            className="pointer-events-none absolute top-0 h-full w-px bg-accent-soft/80 text-accent-soft"
+            style={{ left: from * scale }}
           >
-            <div
-              className={`absolute top-0 h-0 w-0 border-y-[4px] border-y-transparent ${
-                flag.side === 'in' ? 'left-0.5 border-l-[6px] border-l-accent-soft' : 'right-0.5 border-r-[6px] border-r-accent-soft'
-              }`}
-            />
+            <svg width="8" height="8" viewBox="0 0 8 8" className="absolute left-0 top-0">
+              <polygon points="0,0 8,0 0,8" fill="currentColor" />
+            </svg>
           </div>
-        ))}
+          <div
+            className="pointer-events-none absolute top-0 h-full w-px bg-accent-soft/80 text-accent-soft"
+            style={{ left: Math.max(0, to * scale - 1) }}
+          >
+            <svg width="8" height="8" viewBox="0 0 8 8" className="absolute right-0 top-0">
+              <polygon points="0,0 8,0 8,8" fill="currentColor" />
+            </svg>
+          </div>
+        </>
+      )}
       {frameWidth >= 5 && (
         <div
           className="pointer-events-none absolute bottom-0 left-0 h-1.5"
@@ -106,9 +271,3 @@ export function Ruler({
     </div>
   )
 }
-
-// --- содержимое клипов ----------------------------------------------------
-//
-// Ленты кадров и звуковые волны берём у тех же адресов, что и медиатека, и
-// держим в памяти: один файл на таймлайне встречается несколько раз (разрезали
-// ролик — стало три клипа), и запрашивать одно и то же по разу на клип незачем.

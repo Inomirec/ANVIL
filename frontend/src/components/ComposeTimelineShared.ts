@@ -95,6 +95,9 @@ export const LEVEL_FROM = 80
 /** В сжатых дорожках ползунок стоит в ряд с названием — ему нужно больше. */
 export const LEVEL_NARROW_FROM = 150
 
+/** Полоса пользовательских меток M / R над линейкой времени. */
+export const MARKER_LANE_HEIGHT = 18
+
 /** Линейка времени над дорожками. */
 export const RULER_HEIGHT = 24
 

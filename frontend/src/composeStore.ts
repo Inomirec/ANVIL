@@ -292,6 +292,14 @@ export const TEXT_DEFAULTS = {
   align: 'center' as const,
 }
 
+export interface TimelineMarker {
+  id: string
+  kind: 'point' | 'range'
+  at: number
+  end?: number
+  label: string
+}
+
 export interface ComposeTrack {
   id: string
   kind: 'video' | 'audio'
@@ -701,6 +709,8 @@ interface Saved {
   /** Метки отрезка сборки. ``null`` = собрать всё. */
   renderIn: number | null
   renderOut: number | null
+  /** Пользовательские метки на линейке таймлайна (точечные M и отрезки R). */
+  markers: TimelineMarker[]
   /** Громкость всего монтажа — фейдер мастер-шины. Уходит в готовый файл. */
   masterVolume: number
   /** Выровнять громкость готового файла, как при обычной обработке. */
@@ -714,6 +724,7 @@ interface Saved {
 }
 
 interface State extends Saved {
+  markers: TimelineMarker[]
   playhead: number
   /**
    * Белая игла — откуда начали смотреть. Есть только во время просмотра:
@@ -797,6 +808,10 @@ interface State extends Saved {
   markIn: () => void
   markOut: () => void
   clearMarks: () => void
+  addPointMarker: (at?: number, label?: string) => string
+  addRangeMarker: (at?: number, label?: string) => string
+  updateMarker: (id: string, patch: Partial<Pick<TimelineMarker, 'at' | 'end' | 'label'>>) => void
+  removeMarker: (id: string) => void
 
   /**
    * Поставить клип в кадре. Если у места или размера есть ключи, правка
@@ -949,6 +964,7 @@ function emptyProject(): Saved {
     ],
     renderIn: null,
     renderOut: null,
+    markers: [],
     masterVolume: 1,
     loudnorm: false,
     recordFolder: '',
@@ -1025,11 +1041,32 @@ function normalize(input: unknown): Saved {
     }
     // Форма «2:3» стала «3:2» с поворотом: все формы теперь широкие.
     const legacy = data.shape === '2:3'
+    const markers: TimelineMarker[] = Array.isArray(data.markers)
+      ? data.markers
+          .filter(
+            (m): m is TimelineMarker =>
+              Boolean(m) &&
+              typeof m.id === 'string' &&
+              (m.kind === 'point' || m.kind === 'range') &&
+              typeof m.at === 'number' &&
+              Number.isFinite(m.at),
+          )
+          .map((m) => ({
+            id: m.id,
+            kind: m.kind,
+            at: Math.max(0, m.at),
+            ...(m.kind === 'range'
+              ? { end: Math.max(Math.max(0, m.at) + 0.05, typeof m.end === 'number' && Number.isFinite(m.end) ? m.end : Math.max(0, m.at) + 1) }
+              : {}),
+            label: typeof m.label === 'string' ? m.label : '',
+          }))
+      : []
     return {
       ...empty,
       ...data,
       ...(legacy ? { shape: '3:2', turned: !data.turned } : {}),
       tracks,
+      markers,
     }
   } catch {
     return empty
@@ -1049,11 +1086,11 @@ function loadSaved(): Saved {
 function toSaved(state: State): Saved {
   const {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
+    renderIn, renderOut, markers, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
   } = state
   return {
     width, height, fps, quality, shape, turned, custom, tracks,
-    renderIn, renderOut, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
+    renderIn, renderOut, markers, masterVolume, loudnorm, recordFolder, speechLanguage, speechTrack,
   }
 }
 
@@ -1627,6 +1664,50 @@ export const useCompose = create<State>((set, get) => ({
 
   clearMarks() {
     set({ renderIn: null, renderOut: null })
+    save(get())
+  },
+
+  addPointMarker(at, label = '') {
+    get().mark()
+    const id = nextId()
+    const pos = Math.max(0, Math.round((at ?? get().playhead) * 1000) / 1000)
+    const marker: TimelineMarker = { id, kind: 'point', at: pos, label }
+    set((state) => ({ markers: [...(state.markers ?? []), marker] }))
+    save(get())
+    return id
+  },
+
+  addRangeMarker(at, label = '') {
+    get().mark()
+    const id = nextId()
+    const center = at ?? get().playhead
+    const half = Math.max(0.25, Math.min(2.0, 50 / Math.max(get().scale, 1)))
+    const from = Math.max(0, center - (center >= half ? half : 0))
+    const to = from + 2 * half
+    const marker: TimelineMarker = {
+      id,
+      kind: 'range',
+      at: Math.round(from * 1000) / 1000,
+      end: Math.round(to * 1000) / 1000,
+      label,
+    }
+    set((state) => ({ markers: [...(state.markers ?? []), marker] }))
+    save(get())
+    return id
+  },
+
+  updateMarker(id, patch) {
+    set((state) => ({
+      markers: (state.markers ?? []).map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    }))
+    save(get())
+  },
+
+  removeMarker(id) {
+    get().mark()
+    set((state) => ({
+      markers: (state.markers ?? []).filter((item) => item.id !== id),
+    }))
     save(get())
   },
 
