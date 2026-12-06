@@ -21,6 +21,7 @@ import {
   type ImageFocus,
 } from './components/ImageEditor'
 import { COLOR_KEY } from './components/ImageEditorTop'
+import { ImageLayersSection } from './components/ImageLayers'
 import type { FileInfo, ImagePreview } from './lib/types'
 import { JobQueue } from './components/JobQueue'
 import { AppUpdate } from './components/AppUpdate'
@@ -80,6 +81,7 @@ export default function App() {
   // Выбранная на картинке надпись или заливка: колонка справа показывает её
   // настройки, как в монтаже. «Запомнить для Ctrl+Z» даёт сам редактор.
   const [imageFocus, setImageFocus] = useState<ImageFocus>(null)
+  const [activeLayerId, setActiveLayerId] = useState<string>('base')
   const imageCommit = useRef<(() => void) | null>(null)
   const [fades, setFades] = useState<Fades>(emptyFades)
   // Громкость дорожки: 1 — как есть, 0 — совсем без звука.
@@ -154,6 +156,7 @@ export default function App() {
   useEffect(() => {
     setTrim({ in: null, out: null })
     setImageEdit(emptyImageEdit)
+    setActiveLayerId('base')
     setFades(emptyFades)
     setTrackVolume(1)
   }, [activePath])
@@ -282,6 +285,8 @@ export default function App() {
                   edit={imageEdit}
                   preview={imagePreview}
                   squareCrop={imageFormat === 'ico'}
+                  activeLayerId={activeLayerId}
+                  onActiveLayerChange={setActiveLayerId}
                   onEditChange={setImageEdit}
                   onFocusChange={setImageFocus}
                   commitRef={imageCommit}
@@ -316,6 +321,8 @@ export default function App() {
                   file={activeInfo}
                   edit={imageEdit}
                   focus={imageFocus}
+                  activeLayerId={activeLayerId}
+                  onActiveLayerChange={setActiveLayerId}
                   onEditChange={setImageEdit}
                   commit={() => imageCommit.current?.()}
                 />
@@ -326,6 +333,10 @@ export default function App() {
                     key={activeInfo.path}
                     file={activeInfo}
                     edit={imageEdit}
+                    activeLayerId={activeLayerId}
+                    onActiveLayerChange={setActiveLayerId}
+                    onEditChange={setImageEdit}
+                    commit={() => imageCommit.current?.()}
                     onPreview={setImagePreview}
                     onFormatChange={setImageFormat}
                   />
@@ -441,12 +452,16 @@ function ImageObjectColumn({
   file,
   edit,
   focus,
+  activeLayerId,
+  onActiveLayerChange,
   onEditChange,
   commit,
 }: {
   file: FileInfo
   edit: ImageEdit
   focus: ImageFocus
+  activeLayerId: string
+  onActiveLayerChange: (layerId: string) => void
   onEditChange: (edit: ImageEdit) => void
   commit: () => void
 }) {
@@ -484,6 +499,16 @@ function ImageObjectColumn({
           }}
         />
       )}
+      <div className="mt-6 border-t border-line-soft pt-5">
+        <ImageLayersSection
+          file={file}
+          edit={edit}
+          activeLayerId={activeLayerId}
+          onActiveLayerChange={onActiveLayerChange}
+          onEditChange={onEditChange}
+          commit={commit}
+        />
+      </div>
     </div>
   )
 }

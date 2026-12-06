@@ -9,6 +9,7 @@ import { buildRasterBands, globalZ, hasVisiblePixels, layerIndexMap, layersOf } 
 import type { FileInfo, ImageOptions, ImagePreview, Preset } from '../lib/types'
 import { useStore } from '../store'
 import type { ImageEdit } from './ImageEditorTop'
+import { ImageLayersSection } from './ImageLayers'
 import { Button, MarkIcons, Modal, QuietHints, Section, Segmented, Toggle } from './ui'
 
 const DEFAULT_IMAGE: ImageOptions = {
@@ -100,11 +101,19 @@ function encodeKey(options: ImageOptions) {
 export function ImagePanel({
   file,
   edit,
+  activeLayerId,
+  onActiveLayerChange,
+  onEditChange,
+  commit,
   onPreview,
   onFormatChange,
 }: {
   file: FileInfo
   edit: ImageEdit
+  activeLayerId: string
+  onActiveLayerChange: (layerId: string) => void
+  onEditChange: (edit: ImageEdit) => void
+  commit: () => void
   /** Готовое превью уходит наверх: показывает его холст, а не эта панель. */
   onPreview: (preview: ImagePreview | null) => void
   onFormatChange?: (format: string) => void
@@ -624,6 +633,15 @@ export function ImagePanel({
             </div>
           )}
         </Section>
+
+        <ImageLayersSection
+          file={file}
+          edit={edit}
+          activeLayerId={activeLayerId}
+          onActiveLayerChange={onActiveLayerChange}
+          onEditChange={onEditChange}
+          commit={commit}
+        />
 
       </div>
 

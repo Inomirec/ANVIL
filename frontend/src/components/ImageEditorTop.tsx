@@ -39,7 +39,6 @@ import type { FileInfo, ImageLayer, ImagePreview, RasterOp, Rect, Stroke } from 
 import { RectCanvas, type Selection, type Tool, type TransformBoxSession } from './RectCanvas'
 import { fullMark, ImageTexts, readTextStyle, type ImageTextMark } from './ImageTexts'
 import { ColorButton, registerColorSampler } from './ColorPicker'
-import { ImageLayers } from './ImageLayers'
 
 export interface ImageEdit {
   crop: Rect | null
@@ -212,15 +211,6 @@ function transformPatchPng(
   img.src = png
 }
 
-function nextLayerName(layers: ImageLayer[]): string {
-  const used = new Set(layers.map((item) => item.name))
-  for (let i = 1; i < 1000; i += 1) {
-    const candidate = `Слой ${i}`
-    if (!used.has(candidate)) return candidate
-  }
-  return `Слой ${layers.length + 1}`
-}
-
 /** Кнопка панели инструментов: все одного размера, чтобы панель была ровной. */
 function ToolButton({
   active = false,
@@ -273,6 +263,8 @@ export function ImageEditor({
   edit,
   preview,
   squareCrop = false,
+  activeLayerId: controlledLayerId,
+  onActiveLayerChange,
   onEditChange,
   onFocusChange,
   commitRef,
@@ -283,6 +275,9 @@ export function ImageEditor({
   preview?: ImagePreview | null
   /** Ограничить обрезку квадратом 1:1 (для формата ICO). */
   squareCrop?: boolean
+  /** Активный выбранный слой (синхронизируется с секцией «Слои» в правой колонке). */
+  activeLayerId?: string
+  onActiveLayerChange?: (layerId: string) => void
   onEditChange: (edit: ImageEdit) => void
   /** Выбрали надпись или заливку — колонка справа покажет её настройки. */
   onFocusChange?: (focus: ImageFocus) => void
@@ -300,16 +295,24 @@ export function ImageEditor({
   )
 
   const layers = layersOf(edit)
-  const [activeLayerId, setActiveLayerId] = useState<string>('base')
-  const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1] ?? DEFAULT_BASE_LAYER
+  const [localActiveLayerId, setLocalActiveLayerId] = useState<string>('base')
+  const resolvedLayerId = controlledLayerId ?? localActiveLayerId
+  const setActiveLayerId = useCallback(
+    (layerId: string) => {
+      if (onActiveLayerChange) onActiveLayerChange(layerId)
+      else setLocalActiveLayerId(layerId)
+    },
+    [onActiveLayerChange],
+  )
+  const activeLayer = layers.find((l) => l.id === resolvedLayerId) ?? layers[layers.length - 1] ?? DEFAULT_BASE_LAYER
   const currentLayerId = activeLayer.id
   const layerMap = useMemo(() => layerIndexMap(edit), [edit])
   const currentLayerIndex = layerMap.get(currentLayerId) ?? 0
 
   // Если активный слой исчез (после отмены/удаления), выбираем ближайший доступный.
   useEffect(() => {
-    if (activeLayerId !== currentLayerId) setActiveLayerId(currentLayerId)
-  }, [activeLayerId, currentLayerId])
+    if (resolvedLayerId !== currentLayerId) setActiveLayerId(currentLayerId)
+  }, [resolvedLayerId, currentLayerId, setActiveLayerId])
 
   // Пунктирная область выделения и сеанс свободной трансформации (Ctrl+T).
   const [marquee, setMarquee] = useState<Rect | null>(null)
@@ -556,7 +559,6 @@ export function ImageEditor({
     if (!viewport) return
 
     const onWheel = (event: WheelEvent) => {
-      if ((event.target as HTMLElement | null)?.closest('[data-layers-panel]')) return
       event.preventDefault()
       const box = viewport.getBoundingClientRect()
       const mx = event.clientX - (box.left + box.width / 2)
@@ -1163,81 +1165,24 @@ export function ImageEditor({
     natural.height,
   ])
 
-  const handleReorderLayers = useCallback(
-    (fromDisplay: number, toDisplay: number) => {
-      if (transformSession) return
-      const currentLayers = layersOf(edit)
-      const from = currentLayers.length - 1 - fromDisplay
-      const to = currentLayers.length - 1 - toDisplay
-      if (from < 0 || to < 0 || from >= currentLayers.length || to >= currentLayers.length || from === to) {
-        return
-      }
-      commit()
-      const nextLayers = [...currentLayers]
-      const [moved] = nextLayers.splice(from, 1)
-      nextLayers.splice(to, 0, moved)
-      onEditChange({ ...edit, layers: nextLayers })
-    },
-    [edit, transformSession, commit, onEditChange],
-  )
+  useEffect(() => {
+    setSelection((cur) =>
+      cur?.type === 'box' && (editRef.current.boxes[cur.index]?.layerId ?? 'base') !== currentLayerId
+        ? null
+        : cur,
+    )
+    setTextSel((cur) =>
+      cur !== null && (editRef.current.texts?.[cur]?.layerId ?? 'base') !== currentLayerId
+        ? null
+        : cur,
+    )
+  }, [currentLayerId])
 
-  const handleSelectLayer = useCallback(
-    (layerId: string) => {
-      if (transformSession) return
-      setActiveLayerId(layerId)
-      if (selection?.type === 'box' && (edit.boxes[selection.index]?.layerId ?? 'base') !== layerId) {
-        setSelection(null)
-      }
-      if (textSel !== null && (texts[textSel]?.layerId ?? 'base') !== layerId) {
-        setTextSel(null)
-      }
-    },
-    [edit.boxes, texts, selection, textSel, transformSession],
-  )
-
-  const handleRemoveLayer = useCallback(
-    (layerId: string) => {
-      if (transformSession) return
-      const currentLayers = layersOf(edit)
-      if (currentLayers.length <= 1) return
-      const idx = currentLayers.findIndex((item) => item.id === layerId)
-      if (idx < 0) return
-      commit()
-      const nextLayers = currentLayers.filter((item) => item.id !== layerId)
-      onEditChange({
-        ...edit,
-        layers: nextLayers,
-        boxes: edit.boxes.filter((box) => (box.layerId ?? 'base') !== layerId),
-        texts: texts.filter((mark) => (mark.layerId ?? 'base') !== layerId),
-        strokes: edit.strokes.filter((stroke) => (stroke.layerId ?? 'base') !== layerId),
-      })
-      if (currentLayerId === layerId) {
-        const fallback = nextLayers[Math.min(idx, nextLayers.length - 1)]
-        if (fallback) setActiveLayerId(fallback.id)
-      }
-      setSelection(null)
-      setTextSel(null)
-    },
-    [edit, texts, currentLayerId, transformSession, commit, onEditChange],
-  )
-
-  const handleAddLayer = useCallback(() => {
-    if (transformSession) return
-    const currentLayers = layersOf(edit)
-    const newLayer: ImageLayer = {
-      id: `layer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      kind: 'layer',
-      name: nextLayerName(currentLayers),
+  useEffect(() => {
+    if (transformSession && transformSession.layerId !== currentLayerId) {
+      commitTransform()
     }
-    commit()
-    onEditChange({
-      ...edit,
-      layers: [...currentLayers, newLayer],
-    })
-    setActiveLayerId(newLayer.id)
-    setSelection(null)
-    setTextSel(null)
-  }, [edit, transformSession, commit, onEditChange])
+  }, [currentLayerId, transformSession, commitTransform])
 
   const hasLayerRasterEdits = layers.some((l) => (l.rasterOps?.length ?? 0) > 0) || layers[0]?.kind !== 'base'
   const hasEdits =
@@ -1470,23 +1415,6 @@ export function ImageEditor({
             </div>
           )}
         </div>
-
-        {!showAfter && natural.width > 0 && (
-          <ImageLayers
-            layers={layers}
-            activeLayerId={currentLayerId}
-            edit={edit}
-            baseImg={imageRef.current}
-            natural={natural}
-            paintColor={paintColor}
-            renderTick={renderTick}
-            onPatchLoad={bumpRender}
-            onSelect={handleSelectLayer}
-            onAddLayer={handleAddLayer}
-            onReorder={handleReorderLayers}
-            onRemove={handleRemoveLayer}
-          />
-        )}
 
         <div className="pointer-events-none absolute right-3 top-2.5 z-10 flex items-center gap-2.5 text-[11px] text-ink-faint">
           {edit.crop && (

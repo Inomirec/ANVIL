@@ -5,6 +5,15 @@ import { fullMark, type ImageTextMark } from '../components/ImageTexts'
 
 export const DEFAULT_BASE_LAYER: ImageLayer = { id: 'base', kind: 'base', name: 'Фон' }
 
+export function nextLayerName(layers: ImageLayer[]): string {
+  const used = new Set(layers.map((item) => item.name))
+  for (let i = 1; i < 1000; i += 1) {
+    const candidate = `Слой ${i}`
+    if (!used.has(candidate)) return candidate
+  }
+  return `Слой ${layers.length + 1}`
+}
+
 export interface RasterBand {
   key: string
   layerId: string
@@ -463,4 +472,121 @@ export function buildRasterBands(
 
   bands.sort((a, b) => a.z - b.z)
   return { replaceBase, bands }
+}
+
+/**
+ * Объединяет выбранный слой с лежащим под ним слоем.
+ * Если верхний слой не содержит ластика/вырезания и не является фоном,
+ * элементы переносятся без растрирования (надписи и заливки остаются редактируемыми).
+ */
+export function mergeLayerDown(
+  edit: ImageEdit,
+  activeLayerId: string,
+  baseImg: HTMLImageElement | null,
+  width: number,
+  height: number,
+  defaultColor: string,
+): { edit: ImageEdit; nextActiveLayerId: string } | null {
+  const layers = layersOf(edit)
+  const idx = layers.findIndex((layer) => layer.id === activeLayerId)
+  if (idx <= 0) return null
+
+  const upper = layers[idx]
+  const lower = layers[idx - 1]
+  const upperHasEraser =
+    (upper.rasterOps ?? []).some((op) => op.kind === 'eraseRect') ||
+    edit.strokes.some((s) => (s.layerId ?? 'base') === upper.id && s.erase)
+  const needsRaster = upper.kind === 'base' || upperHasEraser
+
+  if (!needsRaster) {
+    const offset = nextOrderInLayer(edit, lower.id)
+    const movedOps = (upper.rasterOps ?? []).map((op) => ({
+      ...op,
+      order: op.order + offset,
+    }))
+    const nextLayers = layers
+      .filter((layer) => layer.id !== upper.id)
+      .map((layer) =>
+        layer.id === lower.id
+          ? { ...layer, rasterOps: [...(layer.rasterOps ?? []), ...movedOps] }
+          : layer,
+      )
+    const nextBoxes = edit.boxes.map((box, i) =>
+      (box.layerId ?? 'base') === upper.id
+        ? { ...box, layerId: lower.id, z: (box.z ?? i + 1) + offset }
+        : box,
+    )
+    const nextTexts = (edit.texts ?? []).map((mark, i) =>
+      (mark.layerId ?? 'base') === upper.id
+        ? { ...mark, layerId: lower.id, z: (mark.z ?? i + 1) + offset }
+        : mark,
+    )
+    const nextStrokes = edit.strokes.map((stroke, i) =>
+      (stroke.layerId ?? 'base') === upper.id
+        ? { ...stroke, layerId: lower.id, order: (stroke.order ?? i + 1) + offset }
+        : stroke,
+    )
+    return {
+      edit: {
+        ...edit,
+        layers: nextLayers,
+        boxes: nextBoxes,
+        texts: nextTexts,
+        strokes: nextStrokes,
+      },
+      nextActiveLayerId: lower.id,
+    }
+  }
+
+  if (!width || !height) return null
+  if ((lower.kind === 'base' || upper.kind === 'base') && (!baseImg || !baseImg.complete || !baseImg.naturalWidth)) {
+    return null
+  }
+
+  const lowerCanvas = document.createElement('canvas')
+  lowerCanvas.width = width
+  lowerCanvas.height = height
+  const lctx = lowerCanvas.getContext('2d')
+  const upperCanvas = document.createElement('canvas')
+  upperCanvas.width = width
+  upperCanvas.height = height
+  const uctx = upperCanvas.getContext('2d')
+  if (!lctx || !uctx) return null
+
+  renderLayerToCanvas(lctx, lower, edit, baseImg, width, height, defaultColor, { includeVectors: true })
+  renderLayerToCanvas(uctx, upper, edit, baseImg, width, height, defaultColor, { includeVectors: true })
+  lctx.drawImage(upperCanvas, 0, 0)
+
+  const mergedLayer: ImageLayer = {
+    id: lower.id,
+    kind: 'layer',
+    name: lower.name,
+    rasterOps: [
+      {
+        kind: 'patch',
+        png: lowerCanvas.toDataURL('image/png'),
+        x: 0,
+        y: 0,
+        width,
+        height,
+        order: 1,
+      },
+    ],
+  }
+
+  const dropIds = new Set([lower.id, upper.id])
+  const nextLayers = layers
+    .filter((layer) => layer.id !== upper.id)
+    .map((layer) => (layer.id === lower.id ? mergedLayer : layer))
+
+  return {
+    edit: {
+      ...edit,
+      layers: nextLayers,
+      boxes: edit.boxes.filter((box) => !dropIds.has(box.layerId ?? 'base')),
+      texts: (edit.texts ?? []).filter((mark) => !dropIds.has(mark.layerId ?? 'base')),
+      strokes: edit.strokes.filter((stroke) => !dropIds.has(stroke.layerId ?? 'base')),
+    },
+    nextActiveLayerId: lower.id,
+  }
 }
