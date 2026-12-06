@@ -105,16 +105,6 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-/** Обводка кольцом теней — скруглённая и снаружи букв, как у программы. */
-function ring(width: number, colour: string): string[] {
-  const shadows: string[] = []
-  for (let step = 0; step < 24; step += 1) {
-    const angle = (step / 24) * Math.PI * 2
-    shadows.push(`${(Math.cos(angle) * width).toFixed(2)}px ${(Math.sin(angle) * width).toFixed(2)}px 0 ${colour}`)
-  }
-  return shadows
-}
-
 /** Насколько сдвинуть мышь, чтобы нажатие стало перетаскиванием. */
 const DRAG_START = 3
 
@@ -281,18 +271,23 @@ function TextItem({
   }, [chosen])
 
   // Где сами буквы: по ним ставится середина и рисуется подложка.
-  const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
+  const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0, baseline: 0, line: 0 })
+  const [boxWidth, setBoxWidth] = useState(0)
   useLayoutEffect(() => {
     if (!field.current) return
     const next = inkBounds(field.current, mark.text)
+    const nextW = field.current.offsetWidth
     if (
       Math.abs(next.shift - ink.shift) > 0.05 ||
       Math.abs(next.top - ink.top) > 0.05 ||
       Math.abs(next.bottom - ink.bottom) > 0.05 ||
-      Math.abs(next.side - ink.side) > 0.05
+      Math.abs(next.side - ink.side) > 0.05 ||
+      Math.abs(next.baseline - ink.baseline) > 0.05 ||
+      Math.abs(next.line - ink.line) > 0.05
     ) {
       setInk(next)
     }
+    if (Math.abs(nextW - boxWidth) > 0.5) setBoxWidth(nextW)
   })
 
   // Одно нажатие — выбрать и таскать, двойное — печатать. Пока печатают,
@@ -341,6 +336,14 @@ function TextItem({
   const edge = pad + (v.box ? px(v.boxPad) : 0)
   const shiftX = v.align === 'left' ? '0%' : v.align === 'right' ? '-100%' : '-50%'
   const nudge = v.align === 'left' ? -edge : v.align === 'right' ? edge : 0
+  const svgReady = ink.line > 0 && boxWidth > 0
+  const lines = mark.text.split('\n')
+  const boxPad = v.box ? px(v.boxPad) : 0
+  const anchorX = v.align === 'left' ? boxPad : v.align === 'right' ? boxWidth - boxPad : boxWidth / 2
+  const textAnchor = v.align === 'left' ? 'start' : v.align === 'right' ? 'end' : 'middle'
+  const fontFamily = face ? `"${face.family}"` : `"${v.font}", Arial, sans-serif`
+  const fontWeight = face ? 400 : v.bold ? 700 : 400
+  const fontStyle = face ? 'normal' : v.italic ? 'italic' : 'normal'
 
   return (
     <div
@@ -382,49 +385,78 @@ function TextItem({
           }}
         />
       )}
-      <div
-        ref={field}
-        contentEditable={editing ? 'plaintext-only' : false}
-        suppressContentEditableWarning
-        spellCheck={false}
-        className="relative select-text whitespace-pre outline-none"
-        style={{
-          cursor: editing ? 'text' : undefined,
-          // Сначала кольцо обводки, под ним тень: первая в списке лежит сверху.
-          // Размытие в CSS задаётся радиусом — это примерно две сигмы.
-          textShadow:
-            [
-              ...(stroke ? ring(px(v.stroke), v.strokeColor) : []),
-              ...(shadow
-                ? [`${px(v.shadowX)}px ${px(v.shadowY)}px ${px(2 * v.shadowBlur)}px ${withAlpha(v.shadowColor, v.shadowAlpha)}`]
-                : []),
-            ].join(', ') || undefined,
-          // Пока файл шрифта не пришёл — по имени. Пришёл — ровно им: жирность
-          // и наклон тогда уже в самом файле.
-          fontFamily: face ? `"${face.family}"` : `"${v.font}", Arial, sans-serif`,
-          fontWeight: face ? 400 : v.bold ? 700 : 400,
-          fontStyle: face ? 'normal' : v.italic ? 'italic' : 'normal',
-          fontSize: px(v.size),
-          lineHeight: face?.lineHeight ?? 1.2,
-          color: v.color,
-          textAlign: v.align,
-          padding: v.box ? px(v.boxPad) : undefined,
-        }}
-        onFocus={onCommit}
-        onBlur={(event) => {
-          setEditing(false)
-          if (!event.currentTarget.innerText.trim()) onRemove()
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') (event.target as HTMLElement).blur()
-          // Клавиши редактора (Delete, Ctrl+Z) — тексту, а не картинке.
-          event.stopPropagation()
-        }}
-        onInput={(event) => {
-          fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
-          onChange({ text: (event.currentTarget as HTMLDivElement).innerText })
-        }}
-      />
+      <div className="relative">
+        {svgReady && (
+          <svg
+            aria-hidden
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            style={{
+              filter: shadow
+                ? `drop-shadow(${px(v.shadowX)}px ${px(v.shadowY)}px ${px(v.shadowBlur)}px ${withAlpha(v.shadowColor, v.shadowAlpha)})`
+                : undefined,
+            }}
+          >
+            <text
+              x={anchorX}
+              textAnchor={textAnchor}
+              fill={v.color}
+              stroke={stroke ? v.strokeColor : 'none'}
+              strokeWidth={stroke ? 2 * px(v.stroke) : 0}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              paintOrder="stroke fill"
+              style={{
+                fontFamily,
+                fontWeight,
+                fontStyle,
+                fontSize: px(v.size),
+                whiteSpace: 'pre',
+              }}
+            >
+              {lines.map((line, index) => (
+                <tspan key={index} x={anchorX} y={boxPad + ink.baseline + index * ink.line}>
+                  {line || ' '}
+                </tspan>
+              ))}
+            </text>
+          </svg>
+        )}
+        <div
+          ref={field}
+          contentEditable={editing ? 'plaintext-only' : false}
+          suppressContentEditableWarning
+          spellCheck={false}
+          className="relative select-text whitespace-pre outline-none"
+          style={{
+            cursor: editing ? 'text' : undefined,
+            // Пока файл шрифта не пришёл — по имени. Пришёл — ровно им: жирность
+            // и наклон тогда уже в самом файле.
+            fontFamily,
+            fontWeight,
+            fontStyle,
+            fontSize: px(v.size),
+            lineHeight: face?.lineHeight ?? 1.2,
+            color: svgReady ? 'transparent' : v.color,
+            caretColor: v.color,
+            textAlign: v.align,
+            padding: v.box ? px(v.boxPad) : undefined,
+          }}
+          onFocus={onCommit}
+          onBlur={(event) => {
+            setEditing(false)
+            if (!event.currentTarget.innerText.trim()) onRemove()
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') (event.target as HTMLElement).blur()
+            // Клавиши редактора (Delete, Ctrl+Z) — тексту, а не картинке.
+            event.stopPropagation()
+          }}
+          onInput={(event) => {
+            fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
+            onChange({ text: (event.currentTarget as HTMLDivElement).innerText })
+          }}
+        />
+      </div>
     </div>
   )
 }

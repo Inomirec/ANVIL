@@ -19,10 +19,11 @@ import { mediaUrl } from '../lib/api'
 import { noStraySelection } from '../lib/noSelect'
 import { humanSize } from '../lib/format'
 import { clientToShare, orientTransform, sideways, type Orient } from '../lib/orient'
+import { drawStrokes } from '../lib/paint'
 import type { FileInfo, ImagePreview, Rect, Stroke } from '../lib/types'
 import { RectCanvas, type Selection, type Tool } from './RectCanvas'
-import { ImageTexts, readTextStyle, type ImageTextMark } from './ImageTexts'
-import { ColorButton } from './ColorPicker'
+import { fullMark, ImageTexts, readTextStyle, type ImageTextMark } from './ImageTexts'
+import { ColorButton, registerColorSampler } from './ColorPicker'
 
 export interface ImageEdit {
   crop: Rect | null
@@ -118,6 +119,7 @@ export function ImageEditor({
   file,
   edit,
   preview,
+  squareCrop = false,
   onEditChange,
   onFocusChange,
   commitRef,
@@ -126,6 +128,8 @@ export function ImageEditor({
   edit: ImageEdit
   /** Просчитанный результат сжатия — то, что покажет кнопка «После». */
   preview?: ImagePreview | null
+  /** Ограничить обрезку квадратом 1:1 (для формата ICO). */
+  squareCrop?: boolean
   onEditChange: (edit: ImageEdit) => void
   /** Выбрали надпись или заливку — колонка справа покажет её настройки. */
   onFocusChange?: (focus: ImageFocus) => void
@@ -164,8 +168,14 @@ export function ImageEditor({
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [panning, setPanning] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const wrapperRef = useRef<HTMLDivElement>(null)
   const imageRef = useRef<HTMLImageElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
+  const editRef = useRef(edit)
+  editRef.current = edit
+  const onEditChangeRef = useRef(onEditChange)
+  onEditChangeRef.current = onEditChange
+  const autoIcoCropRef = useRef<Rect | null>(null)
   const spaceRef = useRef(false)
   const panRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
   // Обработчик колеса живёт вне React, поэтому текущие значения берём из ссылок.
@@ -187,6 +197,7 @@ export function ImageEditor({
     setSelection(null)
     setHistory([])
     setFuture([])
+    autoIcoCropRef.current = null
     resetView()
     setShowAfter(false)
     setMenu(null)
@@ -194,6 +205,51 @@ export function ImageEditor({
     setTextSel(null)
     setFreshText(null)
   }, [file.path, resetView])
+
+  // При выборе ICO сразу показываем квадратную обрезку 1:1 по центру.
+  useEffect(() => {
+    if (!natural.width || !natural.height) return
+    const cur = editRef.current
+    if (squareCrop) {
+      if (!cur.crop) {
+        const side = Math.min(natural.width, natural.height)
+        const square: Rect = {
+          x: Math.round((natural.width - side) / 2),
+          y: Math.round((natural.height - side) / 2),
+          width: side,
+          height: side,
+        }
+        autoIcoCropRef.current = square
+        onEditChangeRef.current({ ...cur, crop: square })
+      } else if (cur.crop.width !== cur.crop.height) {
+        const side = Math.min(cur.crop.width, cur.crop.height)
+        const square: Rect = {
+          x: Math.round(cur.crop.x + (cur.crop.width - side) / 2),
+          y: Math.round(cur.crop.y + (cur.crop.height - side) / 2),
+          width: side,
+          height: side,
+        }
+        autoIcoCropRef.current = null
+        onEditChangeRef.current({ ...cur, crop: square })
+      }
+      setTool('crop')
+      setSelection({ type: 'crop' })
+      return
+    }
+    const auto = autoIcoCropRef.current
+    autoIcoCropRef.current = null
+    if (
+      auto &&
+      cur.crop &&
+      cur.crop.x === auto.x &&
+      cur.crop.y === auto.y &&
+      cur.crop.width === auto.width &&
+      cur.crop.height === auto.height
+    ) {
+      onEditChangeRef.current({ ...cur, crop: null })
+      setSelection((was) => (was?.type === 'crop' ? null : was))
+    }
+  }, [squareCrop, natural.width, natural.height, file.path])
 
   // Ширина сцены — по ней ужимается картинка, повёрнутая боком.
   const [stageWidth, setStageWidth] = useState(0)
@@ -263,6 +319,145 @@ export function ImageEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [natural.width, natural.height, orient.rotate, orient.flipH],
   )
+
+  // Пипетка внутри настроек цвета должна видеть и саму картинку, и добавленные
+  // поверх неё мазки, заливки и надписи.
+  useEffect(() => {
+    const holder = wrapperRef.current
+    if (!holder || showAfter || !natural.width || !natural.height) return
+    let cached: Uint8ClampedArray | null = null
+
+    const renderComposite = (): Uint8ClampedArray | null => {
+      const img = imageRef.current
+      if (!img || !img.complete || !img.naturalWidth) return null
+      const w = natural.width
+      const h = natural.height
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      if (!ctx) return null
+      ctx.drawImage(img, 0, 0, w, h)
+
+      if (edit.strokes.length) {
+        const sc = document.createElement('canvas')
+        sc.width = w
+        sc.height = h
+        const sctx = sc.getContext('2d')
+        if (sctx) {
+          drawStrokes(sctx, edit.strokes, paintColor)
+          ctx.drawImage(sc, 0, 0)
+        }
+      }
+
+      const resetShadow = () => {
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+        ctx.shadowOffsetX = 0
+        ctx.shadowOffsetY = 0
+      }
+
+      for (const box of edit.boxes) {
+        const r = Math.min(box.radius ?? 0, Math.min(box.width, box.height) / 2)
+        const border = box.strokeOn && (box.stroke ?? 0) > 0 ? box.stroke ?? 0 : 0
+        const hasShadow = Boolean(box.shadowOn && (box.shadowAlpha ?? 0.75) > 0)
+        const applyBoxShadow = () => {
+          if (!hasShadow) return
+          ctx.shadowColor = hexAlpha(box.shadowColor ?? '#000000', box.shadowAlpha ?? 0.75)
+          ctx.shadowOffsetX = box.shadowX ?? 0
+          ctx.shadowOffsetY = box.shadowY ?? 0
+          ctx.shadowBlur = 2 * (box.shadowBlur ?? 0)
+        }
+        if (border > 0) {
+          applyBoxShadow()
+          fillRoundedRect(
+            ctx,
+            box.x - border,
+            box.y - border,
+            box.width + 2 * border,
+            box.height + 2 * border,
+            r > 0 ? r + border : 0,
+            box.strokeColor ?? '#ffffff',
+          )
+          resetShadow()
+        } else {
+          applyBoxShadow()
+        }
+        fillRoundedRect(ctx, box.x, box.y, box.width, box.height, r, box.color ?? '#000000')
+        resetShadow()
+      }
+
+      for (const rawMark of texts) {
+        const v = fullMark(rawMark)
+        if (!v.text.trim()) continue
+        ctx.font = `${v.italic ? 'italic ' : ''}${v.bold ? 'bold ' : ''}${v.size}px "${v.font}", Arial, sans-serif`
+        const lines = v.text.split('\n')
+        const first = ctx.measureText(lines[0] || ' ')
+        const last = ctx.measureText(lines[lines.length - 1] || ' ')
+        const ascent = first.fontBoundingBoxAscent || v.size * 0.8
+        const descent = first.fontBoundingBoxDescent || v.size * 0.2
+        const line = v.size * 1.2
+        const baseline = (line - (ascent + descent)) / 2 + ascent
+        const top = baseline - (first.actualBoundingBoxAscent || ascent)
+        const bottom = baseline + (lines.length - 1) * line + (last.actualBoundingBoxDescent || descent)
+        const inkShiftY = (line * lines.length) / 2 - (top + bottom) / 2
+        const topY = v.y + inkShiftY - (line * lines.length) / 2
+
+        const widths = lines.map((item) => ctx.measureText(item || ' ').width)
+        const wide = Math.max(...widths)
+        if (v.box) {
+          const leftX = v.align === 'left' ? v.x : v.align === 'right' ? v.x - wide : v.x - wide / 2
+          fillRoundedRect(
+            ctx,
+            leftX - v.boxPad,
+            topY + top - v.boxPad,
+            wide + 2 * v.boxPad,
+            Math.max(0, bottom - top) + 2 * v.boxPad,
+            v.boxRadius,
+            hexAlpha(v.boxColor, v.boxAlpha),
+          )
+        }
+
+        ctx.textAlign = v.align ?? 'center'
+        ctx.textBaseline = 'alphabetic'
+        if (v.shadowOn && v.shadowAlpha > 0) {
+          ctx.shadowColor = hexAlpha(v.shadowColor, v.shadowAlpha)
+          ctx.shadowOffsetX = v.shadowX
+          ctx.shadowOffsetY = v.shadowY
+          ctx.shadowBlur = 2 * v.shadowBlur
+        }
+        if (v.strokeOn && v.stroke > 0) {
+          ctx.lineJoin = 'round'
+          ctx.lineCap = 'round'
+          ctx.lineWidth = 2 * v.stroke
+          ctx.strokeStyle = v.strokeColor
+          for (let i = 0; i < lines.length; i += 1) {
+            ctx.strokeText(lines[i], v.x, topY + baseline + i * line)
+          }
+          resetShadow()
+        }
+        ctx.fillStyle = v.color
+        for (let i = 0; i < lines.length; i += 1) {
+          ctx.fillText(lines[i], v.x, topY + baseline + i * line)
+        }
+        resetShadow()
+      }
+
+      return ctx.getImageData(0, 0, w, h).data
+    }
+
+    return registerColorSampler(holder, (clientX, clientY) => {
+      const point = toImage(clientX, clientY)
+      if (!point) return null
+      const x = Math.floor(point.x)
+      const y = Math.floor(point.y)
+      if (x < 0 || y < 0 || x >= natural.width || y >= natural.height) return null
+      if (!cached) cached = renderComposite()
+      if (!cached) return null
+      const at = (y * natural.width + x) * 4
+      return `#${[cached[at], cached[at + 1], cached[at + 2]].map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    })
+  }, [file.path, edit, texts, paintColor, natural.width, natural.height, showAfter, toImage])
 
   useEffect(() => {
     if (!preview) setShowAfter(false)
@@ -578,6 +773,7 @@ export function ImageEditor({
             вместе с картинкой. Переменная --z отдана вниз: по ней рамки и
             маркеры ужимаются обратно, чтобы не пухли при зуме. */}
         <div
+          ref={wrapperRef}
           className="relative"
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) ${orientTransform(orient)}`,
@@ -589,7 +785,7 @@ export function ImageEditor({
             ref={imageRef}
             src={mediaUrl(file.path)}
             alt={file.name}
-            className="block select-none object-contain"
+            className={`block select-none object-contain ${showAfter && preview ? 'opacity-0' : ''}`}
             draggable={false}
             style={{
               maxWidth: turned ? fitHeight : '100%',
@@ -605,13 +801,26 @@ export function ImageEditor({
             <img
               src={preview.url}
               alt="после сжатия"
-              className="absolute left-1/2 top-1/2 max-w-none select-none object-contain"
+              className={
+                turned
+                  ? 'absolute left-1/2 top-1/2 max-w-none select-none object-contain'
+                  : 'absolute inset-0 h-full w-full select-none object-contain'
+              }
               draggable={false}
-              style={{
-                width: turned ? `${(natural.height / (natural.width || 1)) * 100}%` : '100%',
-                height: turned ? `${(natural.width / (natural.height || 1)) * 100}%` : '100%',
-                transform: `translate(-50%, -50%) rotate(${-orient.rotate}deg)${orient.flipH ? ' scaleX(-1)' : ''}`,
-              }}
+              style={
+                turned
+                  ? {
+                      width: `${(natural.height / (natural.width || 1)) * 100}%`,
+                      height: `${(natural.width / (natural.height || 1)) * 100}%`,
+                      transform: `translate(-50%, -50%) rotate(${-orient.rotate}deg)${orient.flipH ? ' scaleX(-1)' : ''}`,
+                    }
+                  : {
+                      transform:
+                        orient.rotate || orient.flipH
+                          ? `rotate(${-orient.rotate}deg)${orient.flipH ? ' scaleX(-1)' : ''}`
+                          : undefined,
+                    }
+              }
             />
           )}
 
@@ -640,6 +849,7 @@ export function ImageEditor({
                 onBoxMenu={(index, x, y) => setMenu({ index, x, y })}
                 marked={marked}
                 onMarquee={markArea}
+                squareCrop={squareCrop}
                 orient={orient}
               />
               <ImageTexts
@@ -964,4 +1174,41 @@ function BoxMenu({
       </button>
     </div>
   )
+}
+
+function hexAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  const r = parseInt(clean.slice(0, 2), 16) || 0
+  const g = parseInt(clean.slice(2, 4), 16) || 0
+  const b = parseInt(clean.slice(4, 6), 16) || 0
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function fillRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+  fill: string,
+): void {
+  const r = Math.max(0, Math.min(radius, Math.min(w, h) / 2))
+  ctx.beginPath()
+  if (r === 0) {
+    ctx.rect(x, y, w, h)
+  } else {
+    ctx.moveTo(x + r, y)
+    ctx.lineTo(x + w - r, y)
+    ctx.arcTo(x + w, y, x + w, y + r, r)
+    ctx.lineTo(x + w, y + h - r)
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
+    ctx.lineTo(x + r, y + h)
+    ctx.arcTo(x, y + h, x, y + h - r, r)
+    ctx.lineTo(x, y + r)
+    ctx.arcTo(x, y, x + r, y, r)
+    ctx.closePath()
+  }
+  ctx.fillStyle = fill
+  ctx.fill()
 }

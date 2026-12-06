@@ -94,6 +94,70 @@ function transform(
   return { ...origin, x, y, width: w, height: h }
 }
 
+/** Растягивает или сжимает рамку в строгом квадрате 1:1 (для значка ICO). */
+function resizeSquare(
+  origin: Rect,
+  grip: Grip,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+): Rect {
+  const minSide = Math.min(MIN_SIZE, width, height)
+  const moveW = grip.includes('w')
+  const moveE = grip.includes('e')
+  const moveN = grip.includes('n')
+  const moveS = grip.includes('s')
+
+  if ((moveW || moveE) && (moveN || moveS)) {
+    const ax = Math.round(clamp(moveW ? origin.x + origin.width : origin.x, 0, width))
+    const ay = Math.round(clamp(moveN ? origin.y + origin.height : origin.y, 0, height))
+    const mx = clamp((moveW ? origin.x : origin.x + origin.width) + dx, 0, width)
+    const my = clamp((moveN ? origin.y : origin.y + origin.height) + dy, 0, height)
+    const toRight = mx >= ax ? width - ax >= minSide || ax < minSide : ax < minSide
+    const toBottom = my >= ay ? height - ay >= minSide || ay < minSide : ay < minSide
+    const maxSide = Math.min(toRight ? width - ax : ax, toBottom ? height - ay : ay)
+    const side = Math.round(clamp(Math.max(Math.abs(mx - ax), Math.abs(my - ay)), minSide, Math.max(minSide, maxSide)))
+    return {
+      ...origin,
+      x: Math.round(clamp(toRight ? ax : ax - side, 0, Math.max(0, width - side))),
+      y: Math.round(clamp(toBottom ? ay : ay - side, 0, Math.max(0, height - side))),
+      width: side,
+      height: side,
+    }
+  }
+
+  if (moveW || moveE) {
+    const ax = Math.round(clamp(moveW ? origin.x + origin.width : origin.x, 0, width))
+    const mx = clamp((moveW ? origin.x : origin.x + origin.width) + dx, 0, width)
+    const toRight = mx >= ax ? width - ax >= minSide || ax < minSide : ax < minSide
+    const maxSide = Math.min(toRight ? width - ax : ax, height)
+    const side = Math.round(clamp(Math.abs(mx - ax), minSide, Math.max(minSide, maxSide)))
+    const cy = origin.y + origin.height / 2
+    return {
+      ...origin,
+      x: Math.round(clamp(toRight ? ax : ax - side, 0, Math.max(0, width - side))),
+      y: Math.round(clamp(cy - side / 2, 0, Math.max(0, height - side))),
+      width: side,
+      height: side,
+    }
+  }
+
+  const ay = Math.round(clamp(moveN ? origin.y + origin.height : origin.y, 0, height))
+  const my = clamp((moveN ? origin.y : origin.y + origin.height) + dy, 0, height)
+  const toBottom = my >= ay ? height - ay >= minSide || ay < minSide : ay < minSide
+  const maxSide = Math.min(toBottom ? height - ay : ay, width)
+  const side = Math.round(clamp(Math.abs(my - ay), minSide, Math.max(minSide, maxSide)))
+  const cx = origin.x + origin.width / 2
+  return {
+    ...origin,
+    x: Math.round(clamp(cx - side / 2, 0, Math.max(0, width - side))),
+    y: Math.round(clamp(toBottom ? ay : ay - side, 0, Math.max(0, height - side))),
+    width: side,
+    height: side,
+  }
+}
+
 /**
  * Слой поверх картинки, на котором живут маски закраски и рамка обрезки.
  *
@@ -120,6 +184,7 @@ export function RectCanvas({
   onBoxMenu,
   marked,
   onMarquee,
+  squareCrop = false,
   orient = NO_ORIENT,
 }: {
   width: number
@@ -145,6 +210,8 @@ export function RectCanvas({
   marked?: { boxes: number[]; strokes: number[] }
   /** Обвели область — родитель решает, что в неё попало. */
   onMarquee?: (rect: Rect) => void
+  /** Держать рамку обрезки строго квадратной (для формата ICO). */
+  squareCrop?: boolean
   /** Как картинка повёрнута и отражена в окне — мышь считаем обратно. */
   orient?: Orient
 }) {
@@ -255,6 +322,21 @@ export function RectCanvas({
         const x2 = clamp(point.x, 0, width)
         const y1 = clamp(drag.startY, 0, height)
         const y2 = clamp(point.y, 0, height)
+        if (tool === 'crop' && squareCrop) {
+          const dx = x2 - x1
+          const dy = y2 - y1
+          const maxSide = Math.min(dx >= 0 ? width - x1 : x1, dy >= 0 ? height - y1 : y1)
+          const side = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), maxSide)
+          const rect: Rect = {
+            x: dx >= 0 ? x1 : x1 - side,
+            y: dy >= 0 ? y1 : y1 - side,
+            width: side,
+            height: side,
+          }
+          draftRef.current = rect
+          setDraft(rect)
+          return
+        }
         const rect: Rect = {
           x: Math.min(x1, x2),
           y: Math.min(y1, y2),
@@ -266,7 +348,10 @@ export function RectCanvas({
         return
       }
 
-      const rounded = transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
+      const rounded =
+        drag.target?.type === 'crop' && drag.grip !== 'move' && squareCrop
+          ? resizeSquare(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
+          : transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
       if (drag.target?.type === 'crop') {
         onCropChange(rounded)
       } else if (drag.target?.type === 'box') {
@@ -288,15 +373,26 @@ export function RectCanvas({
       const drag = dragRef.current
       const pending = draftRef.current
       if (drag?.creating && pending && pending.width > MIN_SIZE && pending.height > MIN_SIZE) {
-        const x1 = Math.round(pending.x)
-        const y1 = Math.round(pending.y)
-        const x2 = Math.round(pending.x + pending.width)
-        const y2 = Math.round(pending.y + pending.height)
-        const rect: Rect = {
-          x: x1,
-          y: y1,
-          width: x2 - x1,
-          height: y2 - y1,
+        let rect: Rect
+        if (tool === 'crop' && squareCrop) {
+          const side = Math.min(Math.round(pending.width), width, height)
+          rect = {
+            x: Math.round(clamp(pending.x, 0, Math.max(0, width - side))),
+            y: Math.round(clamp(pending.y, 0, Math.max(0, height - side))),
+            width: side,
+            height: side,
+          }
+        } else {
+          const x1 = Math.round(pending.x)
+          const y1 = Math.round(pending.y)
+          const x2 = Math.round(pending.x + pending.width)
+          const y2 = Math.round(pending.y + pending.height)
+          rect = {
+            x: x1,
+            y: y1,
+            width: x2 - x1,
+            height: y2 - y1,
+          }
         }
         if (tool === 'select') {
           onMarquee?.(rect)
@@ -323,7 +419,7 @@ export function RectCanvas({
       window.removeEventListener('pointercancel', onUp)
     }
   }, [
-    dragging, boxes, strokes, tool, width, height, toImage,
+    dragging, boxes, strokes, tool, width, height, squareCrop, toImage,
     onBoxesChange, onCropChange, onStrokesChange, onSelect,
   ])
 

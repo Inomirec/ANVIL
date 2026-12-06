@@ -101,11 +101,13 @@ export function ImagePanel({
   file,
   edit,
   onPreview,
+  onFormatChange,
 }: {
   file: FileInfo
   edit: ImageEdit
   /** Готовое превью уходит наверх: показывает его холст, а не эта панель. */
   onPreview: (preview: ImagePreview | null) => void
+  onFormatChange?: (format: string) => void
 }) {
   const presets = useStore((state) => state.presets)
   const checked = useStore((state) => state.checked)
@@ -187,6 +189,10 @@ export function ImagePanel({
   useEffect(() => {
     savePrefs({ imagePreview: showPreview })
   }, [showPreview])
+
+  useEffect(() => {
+    onFormatChange?.(options.format)
+  }, [options.format, onFormatChange])
 
   const hasEdits =
     Boolean(edit.crop) || edit.boxes.length > 0 || edit.strokes.length > 0 ||
@@ -450,13 +456,6 @@ export function ImagePanel({
             <p className="rounded-lg bg-surface-2 px-3 py-2 text-[11px] leading-snug text-ink-dim">
               Это движущаяся картинка. Сохранить движение умеет только WebP — в
               остальных форматах остался бы один кадр.
-            </p>
-          )}
-
-          {options.format === 'ico' && (
-            <p className="rounded-lg bg-surface-2 px-3 py-2 text-[11px] leading-snug text-ink-dim">
-              Значок получится квадратным: картинка впишется целиком, а
-              лишнее по краям останется прозрачным.
             </p>
           )}
 

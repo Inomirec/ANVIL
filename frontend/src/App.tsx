@@ -7,6 +7,7 @@ import { ComposeTab } from './components/ComposeTab'
 import { DownloadPanel } from './components/DownloadPanel'
 import { ExportPanel } from './components/ExportPanel'
 import { FolderPicker } from './components/FolderPicker'
+import { loadPrefs } from './lib/prefs'
 import { setTooltipsEnabled } from './lib/tooltips'
 import { GifView } from './components/GifView'
 import { TopResizeEdge, WindowButtons, useWindowChrome } from './components/WindowBar'
@@ -73,6 +74,7 @@ export default function App() {
   const [workspacePicker, setWorkspacePicker] = useState(false)
   const [trim, setTrim] = useState<TrimState>({ in: null, out: null })
   const [imageEdit, setImageEdit] = useState<ImageEdit>(emptyImageEdit)
+  const [imageFormat, setImageFormat] = useState<string>(() => loadPrefs().image?.format ?? 'avif')
   // Превью считает панель справа, а показывает холст слева — состояние общее.
   const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null)
   // Выбранная на картинке надпись или заливка: колонка справа показывает её
@@ -279,6 +281,7 @@ export default function App() {
                   file={activeInfo}
                   edit={imageEdit}
                   preview={imagePreview}
+                  squareCrop={imageFormat === 'ico'}
                   onEditChange={setImageEdit}
                   onFocusChange={setImageFocus}
                   commitRef={imageCommit}
@@ -324,6 +327,7 @@ export default function App() {
                     file={activeInfo}
                     edit={imageEdit}
                     onPreview={setImagePreview}
+                    onFormatChange={setImageFormat}
                   />
                 </div>
               </>

@@ -17,6 +17,21 @@ import { Pipette } from 'lucide-react'
 
 type Hsv = { h: number; s: number; v: number }
 
+export type ColorSampler = (clientX: number, clientY: number) => string | null
+
+const samplers = new WeakMap<Element, ColorSampler>()
+
+/**
+ * Регистрирует чтение цвета поверх элемента (например, для картинки со слоями
+ * заливок и надписей), чтобы пипетка видела не только нижний тег img.
+ */
+export function registerColorSampler(element: Element, sampler: ColorSampler): () => void {
+  samplers.set(element, sampler)
+  return () => {
+    if (samplers.get(element) === sampler) samplers.delete(element)
+  }
+}
+
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '')
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0')
@@ -340,6 +355,13 @@ function ScreenPick({ onPick }: { onPick: (hex: string | null) => void }) {
     if (own) own.style.pointerEvents = 'none'
     const stack = document.elementsFromPoint(clientX, clientY)
     if (own) own.style.pointerEvents = ''
+    for (const element of stack) {
+      const custom = samplers.get(element)
+      if (custom) {
+        const picked = custom(clientX, clientY)
+        if (picked) return picked
+      }
+    }
     const media = stack.find(
       (element) => element instanceof HTMLImageElement || element instanceof HTMLVideoElement,
     ) as HTMLImageElement | HTMLVideoElement | undefined

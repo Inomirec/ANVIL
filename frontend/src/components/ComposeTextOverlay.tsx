@@ -144,8 +144,8 @@ export function inkShift(element: HTMLElement, text: string): number {
 export function inkBounds(
   element: HTMLElement,
   text: string,
-): { shift: number; top: number; bottom: number; side: number } {
-  const none = { shift: 0, top: 0, bottom: 0, side: 0 }
+): { shift: number; top: number; bottom: number; side: number; baseline: number; line: number } {
+  const none = { shift: 0, top: 0, bottom: 0, side: 0, baseline: 0, line: 0 }
   const style = getComputedStyle(element)
   const size = parseFloat(style.fontSize)
   const line = parseFloat(style.lineHeight)
@@ -178,7 +178,7 @@ export function inkBounds(
     right = Math.max(right, start + item.actualBoundingBoxRight)
   }
   const side = Number.isFinite(left) ? (left + right - wide) / 2 : 0
-  return { shift: (line * lines.length) / 2 - (top + bottom) / 2, top, bottom, side }
+  return { shift: (line * lines.length) / 2 - (top + bottom) / 2, top, bottom, side, baseline, line }
 }
 
 /**
