@@ -118,12 +118,14 @@ function BusyMark({ from, text }: { from: { x: number; y: number }; text: string
  * превратилось в 16, и дальше вместо 1920 набирается что попало.
  */
 function SizeField({
-  label,
+  axis,
+  title,
   value,
   limit,
   onDone,
 }: {
-  label: string
+  axis: string
+  title: string
   value: number
   limit: number
   onDone: (value: number) => void
@@ -138,19 +140,28 @@ function SizeField({
   }
 
   return (
-    <label className="flex-1">
-      <span className="label">{label}</span>
+    <label
+      title={title}
+      className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[9px] border border-line bg-surface-2 px-2.5 transition-colors focus-within:border-accent focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--color-accent)_22%,transparent)]"
+    >
+      <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-faint">{axis}</span>
       <input
         type="number"
-        className="field"
+        className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] font-medium tabular-nums text-ink outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         value={draft ?? value}
         min={16}
         max={limit}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={apply}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') apply()
-          if (event.key === 'Escape') setDraft(null)
+          if (event.key === 'Enter') {
+            apply()
+            event.currentTarget.blur()
+          }
+          if (event.key === 'Escape') {
+            setDraft(null)
+            event.currentTarget.blur()
+          }
         }}
       />
     </label>
@@ -1369,16 +1380,18 @@ export function ComposeTab() {
               ]}
             />
             {custom ? (
-              <div className="flex items-end gap-2">
+              <div className="flex h-[38px] items-center gap-1.5">
                 <SizeField
-                  label="Ширина"
+                  axis="X"
+                  title="Ширина кадра в пикселях"
                   value={width}
                   limit={7680}
                   onDone={(next) => setCustomSize(next, height)}
                 />
-                <span className="pb-2.5 text-ink-faint">×</span>
+                <span className="shrink-0 text-[12px] text-ink-faint">×</span>
                 <SizeField
-                  label="Высота"
+                  axis="Y"
+                  title="Высота кадра в пикселях"
                   value={height}
                   limit={4320}
                   onDone={(next) => setCustomSize(width, next)}

@@ -41,7 +41,7 @@ export function Ruler({
 
   return (
     <div
-      className="relative h-6 cursor-pointer border-b border-line-soft bg-surface"
+      className="relative h-6 cursor-pointer overflow-hidden border-b border-line-soft bg-surface"
       onMouseDown={(event) => {
         const box = event.currentTarget.getBoundingClientRect()
         onSeek(Math.max(0, (event.clientX - box.left) / scale))

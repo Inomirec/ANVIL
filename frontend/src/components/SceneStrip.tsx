@@ -67,9 +67,9 @@ export function SceneStrip({
 
   return (
     <div className={`pointer-events-none absolute inset-0 overflow-hidden ${className}`}>
-      {tiles.map((item) => (
+      {tiles.map((item, index) => (
         <div
-          key={item.left}
+          key={index}
           className="absolute top-0 h-full bg-no-repeat"
           style={{
             left: item.left,
@@ -80,9 +80,9 @@ export function SceneStrip({
           }}
         />
       ))}
-      {edges.slice(1, -1).map((x) => (
+      {edges.slice(1, -1).map((x, index) => (
         <div
-          key={`cut-${x}`}
+          key={index}
           className="absolute top-0 h-full w-px -translate-x-1/2 bg-white/35"
           style={{ left: x }}
         />

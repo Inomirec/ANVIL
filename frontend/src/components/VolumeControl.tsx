@@ -58,12 +58,11 @@ export function VolumeControl({
         {shown === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
       </IconButton>
       {(open || dragging) && (
-        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 ${popupClassName}`}>
-          <span className="flex w-[34px] select-none flex-col items-center gap-1.5 border border-line bg-surface-2 px-1 pb-2 pt-1.5 shadow-xl">
-            <span className="font-mono text-[10px] tabular-nums text-ink-dim">{Math.round(shown * 100)}</span>
+        <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 pb-1.5 ${popupClassName}`}>
+          <span className="group/vol flex w-7 select-none flex-col items-center rounded-lg border border-line bg-surface-2 py-2.5 shadow-xl">
             <div
               ref={bar}
-              className="relative h-24 w-1.5 cursor-pointer bg-surface-3"
+              className="relative flex h-20 w-5 cursor-pointer justify-center"
               onPointerDown={(event) => {
                 event.currentTarget.setPointerCapture(event.pointerId)
                 setDragging(true)
@@ -75,15 +74,15 @@ export function VolumeControl({
               onPointerUp={() => setDragging(false)}
               onLostPointerCapture={() => setDragging(false)}
             >
-              <div className="absolute inset-x-0 bottom-0 bg-accent" style={{ height: `${shown * 100}%` }} />
-              <div
-                className="absolute left-1/2 h-1.5 w-3.5 -translate-x-1/2 translate-y-1/2 bg-ink shadow"
-                style={{ bottom: `${shown * 100}%` }}
-              />
+              <div className="relative h-full w-1 rounded-full bg-surface-3">
+                <div className="absolute inset-x-0 bottom-0 rounded-full bg-accent" style={{ height: `${shown * 100}%` }} />
+                <div
+                  className="absolute left-1/2 h-[14px] w-[14px] -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-base bg-accent transition-transform group-hover/vol:scale-110"
+                  style={{ bottom: `${shown * 100}%` }}
+                />
+              </div>
             </div>
           </span>
-          {/* Мостик до самой иконки, чтобы перехватывать курсор и не цеплять край таймлайна */}
-          <span className="absolute -bottom-1.5 inset-x-0 h-1.5 bg-transparent" />
         </span>
       )}
     </span>
