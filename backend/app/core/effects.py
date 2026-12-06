@@ -45,6 +45,9 @@ ANIMATABLE = {
 
 CROP_FIELDS = ("cropLeft", "cropTop", "cropRight", "cropBottom")
 
+#: Эффекты, которые поддерживает «Корректирующий клип» (``kind: "effect"``).
+EFFECT_CLIP_TYPES = frozenset({"color", "lut", "mono", "blur", "denoise", "pixelate", "delogo"})
+
 
 @dataclass(slots=True)
 class Timing:
@@ -52,13 +55,15 @@ class Timing:
 
     ``skip`` — сколько клипа прошло к началу куска (время внутри цепочки
     клипа идёт от нуля), ``take`` — длина куска, ``tag`` — метка клипа в
-    графе: из неё собираются имена фильтров, которым шлются команды.
+    графе: из неё собираются имена фильтров, которым шлются команды,
+    ``offset`` — сдвиг клипа на потоке (для слоя эффектов, где PTS общий).
     """
 
     skip: float
     take: float
     fps: float
     tag: str
+    offset: float = 0.0
 
 
 def _escaped(path: str) -> str:
@@ -144,7 +149,10 @@ def _video_effect(
     def keyed(param: str) -> bool:
         return timing is not None and _keyed(clip, effect, param)
 
-    moment = f"(t+{timing.skip:.4f})" if timing else "t"
+    if timing and timing.offset:
+        moment = f"(t{timing.skip - timing.offset:+.4f})"
+    else:
+        moment = f"(t+{timing.skip:.4f})" if timing else "t"
     name = f"{timing.tag}e{clip.effects.index(effect)}" if timing else ""
 
     def first(param: str, convert: Callable[[float], float]) -> float:
@@ -156,10 +164,13 @@ def _video_effect(
         assert timing is not None
         lines: list[tuple[float, str]] = []
         for option, param, convert in options:
-            lines += anim.commands(
+            cmds = anim.commands(
                 clip, field(param), f"{filter_name}@{name}", option,
                 skip=timing.skip, take=timing.take, fps=timing.fps, scale=convert,
             )
+            if timing.offset:
+                cmds = [(max(0.0, t + timing.offset), c) for t, c in cmds]
+            lines += cmds
         return f"sendcmd=f={command_file(lines)},"
 
     if kind == "delogo":
@@ -460,8 +471,161 @@ def scaled_for_preview(clip: ComposeClip, factor: float) -> ComposeClip:
 
 
 def has_mask(clip: ComposeClip) -> bool:
-    """Маска у картинки, ролика или заливки — заливке она даёт сложную форму."""
-    return clip.kind in {"video", "image", "color"} and clip.mask is not None and clip.mask.on
+    """Маска у картинки, ролика, заливки или корректирующего клипа."""
+    return clip.kind in {"video", "image", "color", "effect"} and clip.mask is not None and clip.mask.on
+
+
+def has_effect_layer_fx(clip: ComposeClip) -> bool:
+    """Есть ли на корректирующем клипе хотя бы один поддерживаемый эффект."""
+    return any(e.on and e.type in EFFECT_CLIP_TYPES for e in clip.effects)
+
+
+def patch_padding(clip: ComposeClip, scale_ratio: float = 1.0) -> int:
+    """Нужный запас вокруг вырезаемой области для blur и delogo."""
+    pad = 0
+    for effect in clip.effects:
+        if not effect.on:
+            continue
+        if effect.type == "delogo":
+            pad = max(pad, 8)
+        elif effect.type == "blur":
+            sigma = _number(effect, "strength", 10, 0.5, 80) * scale_ratio
+            for key in clip.anim.get(f"fx.{effect.id}.strength", []):
+                sigma = max(sigma, float(key.v) * scale_ratio)
+            pad = max(pad, min(24, max(8, math.ceil(sigma * 2))))
+    return pad
+
+
+def effect_patch_chain(
+    clip: ComposeClip,
+    pw: int,
+    ph: int,
+    cw: int,
+    ch: int,
+    dx: int,
+    dy: int,
+    *,
+    preview: bool,
+    timing: Timing,
+    scale_ratio: float = 1.0,
+) -> str:
+    """Цепочка фильтров для корректирующего клипа внутри области ``cw x ch``."""
+    fx_clip = clip.model_copy(deep=True)
+    fx_clip.effects = [
+        e.model_copy(deep=True)
+        for e in clip.effects
+        if e.on and e.type in EFFECT_CLIP_TYPES
+    ]
+    if not fx_clip.effects:
+        return ""
+    if abs(scale_ratio - 1.0) > 1e-3:
+        pixel = {"blur": "strength", "pixelate": "size"}
+        for effect in fx_clip.effects:
+            param = pixel.get(effect.type)
+            if not param:
+                continue
+            try:
+                effect.params[param] = float(effect.params.get(param, 0)) * scale_ratio
+            except (TypeError, ValueError):
+                pass
+            for key in fx_clip.anim.get(f"fx.{effect.id}.{param}", []):
+                key.v *= scale_ratio
+
+    parts: list[str] = []
+    for effect in fx_clip.effects:
+        if effect.type == "delogo":
+            if cw < 8 or ch < 8:
+                continue
+            left = _number(effect, "left", 0, 0, 100) / 100
+            top = _number(effect, "top", 0, 0, 100) / 100
+            w_pct = _number(effect, "width", 100, 1, 100) / 100
+            h_pct = _number(effect, "height", 100, 1, 100) / 100
+            rw = max(4, min(cw - 3, round(pw * w_pct)))
+            rh = max(4, min(ch - 3, round(ph * h_pct)))
+            rx = min(max(1, round(dx + pw * left)), cw - rw - 2)
+            ry = min(max(1, round(dy + ph * top)), ch - rh - 2)
+            parts.append(f"delogo=x={rx}:y={ry}:w={rw}:h={rh}")
+        else:
+            chunk = _video_effect(effect, fx_clip, preview, timing)
+            if chunk:
+                parts.append(chunk)
+    return ",".join(parts)
+
+
+def patch_mask_filters(
+    clip: ComposeClip,
+    source: str,
+    out: str,
+    tag: str,
+    shape: str,
+    pw: int,
+    ph: int,
+    timing: Timing,
+) -> list[str]:
+    """Ограничивает маской ``clip.mask`` область действия корректирующего клипа."""
+    mask = clip.mask
+    assert mask is not None
+    if mask.show_inside and mask.show_outside:
+        return [f"{source}null{out}"]
+
+    parts: list[str] = []
+    moment = f"(t{timing.skip - timing.offset:+.4f})" if timing.offset else f"(t+{timing.skip:.4f})"
+    if points_animated(clip):
+        box = min(mask.w * pw, mask.h * ph)
+        sigma = _feather(clip) * box / 2 / 2.5
+        soft = f",gblur=sigma={sigma:.2f},lut=c0='min(255,2*val)'" if sigma > 0.3 else ""
+        parts.append(
+            f"{shape}setpts=PTS-STARTPTS,format=gray,scale={pw}:{ph}:flags=bilinear{soft}[{tag}m]"
+        )
+        cur = source
+    else:
+        px, py = mask_margin(clip)
+        wide = anim.expression(clip, "mask.w", moment)
+        tall = anim.expression(clip, "mask.h", moment)
+        parts.append(f"{source}split[{tag}s][{tag}mc]")
+        cur = f"[{tag}s]"
+        parts.append(f"[{tag}mc]format=gray,lut=c0=0[{tag}mb]")
+        parts.append(
+            f"{shape}format=gray,scale=w='max(2,{pw}*({wide})*{1 + 2 * px:.5f})'"
+            f":h='max(2,{ph}*({tall})*{1 + 2 * py:.5f})':eval=frame[{tag}ms]"
+        )
+        parts.append(
+            f"[{tag}mb][{tag}ms]overlay=x='W*({anim.expression(clip, 'mask.x', moment)})-w/2'"
+            f":y='H*({anim.expression(clip, 'mask.y', moment)})-h/2':eval=frame,format=gray[{tag}m]"
+        )
+
+    if feather_animated(clip):
+        lines: list[tuple[float, str]] = []
+        last = ""
+        for number in range(max(1, int(math.ceil(timing.take * timing.fps)) + 1)):
+            tau = number / timing.fps
+            local = tau + timing.skip
+            box = min(
+                anim.value_at(clip, "mask.w", local) * pw,
+                anim.value_at(clip, "mask.h", local) * ph,
+            )
+            sigma = f"{max(0.01, anim.value_at(clip, 'mask.feather', local) * box / 2 / 2.5):.2f}"
+            if sigma != last:
+                lines.append((tau + timing.offset, f"gblur@{tag}mg sigma {sigma}"))
+                last = sigma
+        first = lines[0][1].rsplit(" ", 1)[1]
+        parts.append(
+            f"[{tag}m]sendcmd=f={command_file(lines)},gblur@{tag}mg=sigma={first},"
+            f"lut=c0='min(255,2*val)'[{tag}mf]"
+        )
+        matte = f"[{tag}mf]"
+    else:
+        matte = f"[{tag}m]"
+
+    if mask.show_outside and not mask.show_inside:
+        parts.append(f"{matte}lut=c0='255-val'[{tag}vo]")
+        matte = f"[{tag}vo]"
+    elif not mask.show_inside and not mask.show_outside:
+        parts.append(f"{matte}lut=c0=0[{tag}vo]")
+        matte = f"[{tag}vo]"
+
+    parts.append(_multiply(cur, matte, out, f"{tag}v"))
+    return parts
 
 
 def needs_graph(clip: ComposeClip) -> bool:

@@ -260,6 +260,18 @@ export function ClipBox({
         // Надпись — свой цвет, которого нет ни у дорожек, ни у заливки: иначе
         // тёмная надпись и тёмная заливка сливались, и было не понять, где что.
         <div className="absolute inset-0 bg-[#6b3fd1]/70" />
+      ) : clip.kind === 'effect' ? (
+        // Корректирующий клип: жёлто-оливковая основа с чёрной диагональной штриховкой
+        // и яркой жёлтой окантовкой, чтобы сразу выделялся поверх видео.
+        <div
+          className="absolute inset-0"
+          style={{
+            backgroundColor: '#9b8d0e',
+            backgroundImage:
+              'repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.55) 0 1px, transparent 1px 7px)',
+            boxShadow: 'inset 2px 0 0 #d9f218, inset 0 -2px 0 #d9f218',
+          }}
+        />
       ) : sound ? (
         <>
           <div className="absolute inset-0 bg-ok/12" />

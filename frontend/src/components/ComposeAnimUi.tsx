@@ -160,11 +160,11 @@ export function PlaceFields({
               title="Ширина места клипа в процентах кадра"
               onDone={(value) => applyValues(clip.id, { size: Math.max(1, value) / 100 })}
             />
-            {clip.kind === 'color' && (
+            {(clip.kind === 'color' || clip.kind === 'effect') && (
               <NumberBox
                 value={(now.sizeY && now.sizeY > 0 ? now.sizeY : now.size) * 100}
                 unit="%"
-                title="Высота заливки в процентах кадра"
+                title="Высота области в процентах кадра"
                 onDone={(value) => applyValues(clip.id, { sizeY: Math.max(1, value) / 100 })}
               />
             )}

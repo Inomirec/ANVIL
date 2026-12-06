@@ -1,3 +1,4 @@
+import { ComposeOcr } from './ComposeOcr'
 import { ComposeSpeech } from './ComposeSpeech'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -571,7 +572,7 @@ export function ComposeTab() {
         useCompose
           .getState()
           .tracks.flatMap((track) => track.clips)
-          .filter((clip) => clip.kind !== 'color' && clip.kind !== 'text' && clip.source)
+          .filter((clip) => clip.kind !== 'color' && clip.kind !== 'text' && clip.kind !== 'effect' && clip.source)
           .map((clip) => clip.source),
       ),
     ]
@@ -863,7 +864,9 @@ export function ComposeTab() {
     const all = tracks.flatMap((track) => track.clips)
     const chosen = all.filter((clip) => selected.includes(clip.id))
     const media = (clip?: ComposeClip) =>
-      clip && (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio') ? clip : undefined
+      clip && (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio' || clip.kind === 'effect')
+        ? clip
+        : undefined
     if (chosen.length === 1) return media(chosen[0])
     if (chosen.length === 2 && partnerOf(chosen[0].id)?.id === chosen[1].id) {
       // Показываем ту половину, по которой нажали, — важно лишь для подписи.
@@ -1308,8 +1311,11 @@ export function ComposeTab() {
           ) : trackFx ? (
             <ComposeTrackFxPanel trackId={trackFx} />
           ) : columnTab === 'tools' ? (
-            // Речь — про весь монтаж, как и сборка: субтитры, поиск по словам.
-            <ComposeSpeech directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
+            <>
+              {/* Речь и текст в кадре — инструменты про весь монтаж: субтитры, перекрытия и поиск. */}
+              <ComposeSpeech directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
+              <ComposeOcr directory={outputDir ?? defaultOut} name={outputName.trim() || DEFAULT_NAME} />
+            </>
           ) : (
           <>
           {/* Кадр проекта. Без заголовка и без лишних чисел: что выбрано,

@@ -24,7 +24,7 @@ from ..models import (
     VideoOptions,
 )
 from . import (
-    benchmark, binaries, compose, download, encode, fsutil, images, presets,
+    benchmark, binaries, compose, download, encode, fsutil, images, ocr, presets,
     speech, toolchain, trash,
 )
 from .events import bus
@@ -733,7 +733,9 @@ def submit_compose(request: ComposeBuildRequest, project: ComposeProject) -> Job
     # (оставили от ролика одну звуковую дорожку): тогда и файл звуковой, а
     # не видео с чёрным кадром.
     visual = any(
-        clip.kind in {"video", "image", "text", "color"} for track in project.tracks for clip in track.clips
+        clip.kind in {"video", "image", "text", "color", "effect"}
+        for track in project.tracks
+        for clip in track.clips
     )
     sound_only = render.audio_only or not visual
     if sound_only:
@@ -1053,7 +1055,7 @@ def submit_transcription(
         runner=runner,
         pool="download",
         source=str(source),
-        meta={"speech": "transcribe", "model": model},
+        meta={"speech": "transcribe", "model": model, "ephemeral": True},
     )
 
 
@@ -1141,4 +1143,200 @@ def submit_deno_install() -> Job:
         runner=runner,
         pool="download",
         meta={"tool": "deno"},
+    )
+
+
+def submit_ocr_install(languages: list[str] | None = None) -> Job:
+    """Ставит RapidOCR и загружает модели распознавания текста в очередь задач."""
+
+    async def runner(ctx: JobContext) -> None:
+        async def report(value: float, message: str) -> None:
+            ctx.progress(value, message)
+
+        ctx.job.output = await ocr.install(report, languages, ctx=ctx)
+
+    return manager.submit(
+        kind="download",
+        title="Установка распознавания текста (OCR)",
+        runner=runner,
+        pool="download",
+        meta={"ocr": "install", "languages": languages or ["auto", "ru"]},
+    )
+
+
+def submit_ocr_scan(
+    source: Path, options: dict, cache_target: Path, waiting: asyncio.Future
+) -> Job:
+    """Сканирование текста в кадре — задачей в очереди с прогрессом и отменой."""
+
+    async def runner(ctx: JobContext) -> None:
+        result = await ocr.run_scan(ctx, source, options, cache_target, waiting)
+        events = result.get("events", [])
+        wms = result.get("watermarks", [])
+        ctx.meta(
+            events=len(events),
+            watermarks=len(wms),
+            info=result.get("info"),
+        )
+        ctx.log(f"Найдено реплик: {len(events) - len(wms)}, вотермарок: {len(wms)}")
+
+    return manager.submit(
+        kind="download",
+        title=f"Поиск текста в кадре · {source.name}",
+        runner=runner,
+        pool="download",
+        source=str(source),
+        meta={"ocr": "scan", "language": options.get("language", "auto"), "ephemeral": True},
+    )
+
+
+def submit_compose_speech_srt(
+    pieces: list[dict],
+    *,
+    language: str,
+    words: bool,
+    unit: str,
+    limit: int,
+    two_lines: bool,
+    directory: str | None,
+    name: str,
+) -> Job:
+    """Создаёт файл .srt по речи монтажа задачей в очереди."""
+    folder = Path(directory).expanduser() if directory else fsutil.downloads_dir()
+    stem = fsutil.sanitize_name(name, fallback="Субтитры")
+
+    async def runner(ctx: JobContext) -> None:
+        item = speech.model()
+        if item is None or speech.engine() is None:
+            raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
+        wanted = language or "auto"
+        transcripts: dict[str, dict] = {}
+        loop = asyncio.get_running_loop()
+        for piece in pieces:
+            src_str = str(piece["source"])
+            if src_str in transcripts:
+                continue
+            path = fsutil.safe_path(src_str)
+            cache = speech._cache_file(path, item, wanted)
+            if cache.exists():
+                transcripts[src_str] = json.loads(cache.read_text("utf-8"))
+            else:
+                transcripts[src_str] = await speech.run_transcription(
+                    ctx, path, wanted, cache, loop.create_future()
+                )
+
+        lines: list[dict] = []
+        for piece in pieces:
+            found = transcripts[str(piece["source"])]
+            speed = float(piece.get("speed") or 1.0)
+            begin = float(piece["begin"])
+            end = float(piece["end"])
+            start = float(piece["start"])
+            inside = [
+                w for w in found["words"]
+                if w["start"] >= begin - 0.05 and w["start"] < end
+            ]
+            for line in speech.phrases(inside, words, unit=unit, limit=limit, two_lines=two_lines):
+                lines.append({
+                    "start": round(start + (line["start"] - begin) / speed, 3),
+                    "end": round(start + (min(line["end"], end) - begin) / speed, 3),
+                    "text": line["text"],
+                })
+        lines.sort(key=lambda row: row["start"])
+        if not lines:
+            raise RuntimeError("В звуке монтажа не нашлось речи")
+
+        folder.mkdir(parents=True, exist_ok=True)
+        place = fsutil.unique_path(folder / f"{stem}.srt", reserve=True)
+        try:
+            await asyncio.to_thread(place.write_text, speech.srt(lines), "utf-8")
+        finally:
+            fsutil.release_path(place)
+
+        ctx.job.output = str(place)
+        size = place.stat().st_size if place.exists() else 0
+        ctx.meta(speech="subtitles", subtitles=len(lines), subtitlesOnly=True, sizeAfter=size)
+        ctx.progress(1.0, f"Готово · субтитров: {len(lines)}")
+
+    return manager.submit(
+        kind="download",
+        title=f"{stem}.srt",
+        runner=runner,
+        pool="download",
+        meta={"speech": "subtitles", "subtitlesOnly": True},
+    )
+
+
+def submit_compose_ocr_srt(
+    pieces: list[dict],
+    *,
+    language: str,
+    region: list[float] | None,
+    ignore_watermarks: bool,
+    sample_fps: float,
+    min_score: float,
+    refine: bool,
+    directory: str | None,
+    name: str,
+) -> Job:
+    """Создаёт файл .srt по тексту в кадре монтажа задачей в очереди."""
+    folder = Path(directory).expanduser() if directory else fsutil.downloads_dir()
+    stem = fsutil.sanitize_name(name, fallback="Субтитры")
+
+    async def runner(ctx: JobContext) -> None:
+        if not await asyncio.to_thread(ocr.ready):
+            raise RuntimeError(
+                "Распознавание текста в кадре не установлено: поставьте его в настройках, раздел «Нейросети»."
+            )
+        opts = {
+            "language": language,
+            "sample_fps": sample_fps,
+            "region": region,
+            "min_score": min_score,
+            "refine": refine,
+            "auto_install": False,
+        }
+        scans: dict[str, dict] = {}
+        loop = asyncio.get_running_loop()
+        for piece in pieces:
+            src_str = str(piece["source"])
+            if src_str in scans:
+                continue
+            path = fsutil.safe_path(src_str)
+            cache = ocr._cache_file(path, language, sample_fps, region, min_score, refine)
+            if cache.is_file():
+                try:
+                    scans[src_str] = json.loads(cache.read_text("utf-8"))
+                    continue
+                except (OSError, ValueError):
+                    pass
+            waiting = ocr._running.get(cache)
+            if waiting is not None:
+                scans[src_str] = await asyncio.shield(waiting)
+            else:
+                scans[src_str] = await ocr.run_scan(ctx, path, opts, cache, loop.create_future())
+
+        events, _ = ocr.map_scan_to_pieces(pieces, scans, ignore_watermarks=ignore_watermarks)
+        if not events:
+            raise RuntimeError("Текст в кадре не нашёлся")
+
+        items = [{"start": e["start"], "end": e["end"], "text": e["text"]} for e in events]
+        folder.mkdir(parents=True, exist_ok=True)
+        place = fsutil.unique_path(folder / f"{stem}.srt", reserve=True)
+        try:
+            await asyncio.to_thread(place.write_text, speech.srt(items), "utf-8")
+        finally:
+            fsutil.release_path(place)
+
+        ctx.job.output = str(place)
+        size = place.stat().st_size if place.exists() else 0
+        ctx.meta(ocr="subtitles", subtitles=len(items), subtitlesOnly=True, sizeAfter=size)
+        ctx.progress(1.0, f"Готово · субтитров: {len(items)}")
+
+    return manager.submit(
+        kind="download",
+        title=f"{stem}.srt",
+        runner=runner,
+        pool="download",
+        meta={"ocr": "subtitles", "subtitlesOnly": True},
     )

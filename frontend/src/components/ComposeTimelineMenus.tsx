@@ -199,6 +199,7 @@ export function TrackMenu({
   onAdd,
   onFill,
   onText,
+  onEffect,
   onPaste,
 }: {
   at: { x: number; y: number }
@@ -210,6 +211,7 @@ export function TrackMenu({
   onAdd: (kind: 'video' | 'audio') => void
   onFill: () => void
   onText: () => void
+  onEffect: () => void
   /** Вставить скопированное туда, где нажали; нет — буфер пуст. */
   onPaste?: () => void
 }) {
@@ -281,6 +283,8 @@ export function TrackMenu({
           <div className="my-1 h-px bg-line-soft" />
           {item('Добавить надпись сюда', onText)}
           {item('Добавить заливку сюда', onFill)}
+          {item('Добавить корректирующий клип сюда', onEffect)}
+          {item('Добавить корректирующий клип сюда', onEffect)}
         </>
       ) : (
         <>

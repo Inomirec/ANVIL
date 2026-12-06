@@ -87,17 +87,18 @@ export const MASK_FIELDS = ['mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feathe
 export function groupsOf(clip: ComposeClip): AnimGroup[] {
   const groups: AnimGroup[] = []
   const visual = clip.kind === 'video' || clip.kind === 'image'
-  if (visual || clip.kind === 'text' || clip.kind === 'color') {
+  const layered = visual || clip.kind === 'color' || clip.kind === 'effect'
+  if (layered || clip.kind === 'text') {
     groups.push({ id: 'position', label: 'Положение', fields: ['x', 'y'] })
   }
-  if (visual || clip.kind === 'color') {
+  if (layered) {
     groups.push({ id: 'size', label: 'Размер', fields: ['size', 'sizeY'] })
   }
   if (clip.kind === 'text') groups.push({ id: 'fontSize', label: 'Размер текста', fields: ['fontSize'] })
   if (clip.kind !== 'audio') groups.push({ id: 'opacity', label: 'Непрозрачность', fields: ['opacity'] })
   if (visual) groups.push({ id: 'crop', label: 'Обрезка', fields: CROP_FIELDS, auto: true })
-  // Маска — и у заливки: так ей дают сложную форму.
-  if ((visual || clip.kind === 'color') && clip.mask) {
+  // Маска — у видео, картинок, заливки и корректирующего клипа.
+  if (layered && clip.mask) {
     // У своей формы по ключам меняются и сами точки — форма может меняться.
     const fields = clip.mask.shape === 'custom' ? [...MASK_FIELDS, POINTS] : MASK_FIELDS
     groups.push({ id: 'mask', label: 'Маска', fields, auto: true })

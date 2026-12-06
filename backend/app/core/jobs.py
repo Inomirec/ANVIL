@@ -528,6 +528,8 @@ class JobManager:
             job.finished_at = time.time()
             self._tasks.pop(job.id, None)
             self._contexts.pop(job.id, None)
+            if job.meta.get("ephemeral") and job.status is JobStatus.DONE:
+                self._forget(job.id)
             self.emit(job, event="job.finished")
             # Программа закрывается — файл не трогаем: в нём как раз то, что
             # не успело доделаться, и это вернём при следующем запуске.

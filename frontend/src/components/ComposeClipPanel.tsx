@@ -67,22 +67,23 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
   if (sound) parts.push({ clip: sound, target: 'audio', title: 'Звук' })
   const both = parts.length > 1
   const picture = visual && (visual.kind === 'video' || visual.kind === 'image') ? visual : null
+  const layered = visual && (visual.kind === 'video' || visual.kind === 'image' || visual.kind === 'effect') ? visual : null
 
   return (
     <div className="space-y-3">
-      {(visual ?? sound) && <Transforms clip={(visual ?? sound)!} />}
+      {(picture || sound) && <Transforms clip={(picture ?? sound)!} />}
 
-      {picture && <PictureCard clip={picture} />}
+      {layered && <PictureCard clip={layered} />}
 
-      {picture && (
+      {layered && (
         <Card id="place" title="Место в кадре" icon={<Move size={13} />} focusGroup="position">
-          <PlaceFields clip={picture} opacity={false} />
+          <PlaceFields clip={layered} opacity={false} />
         </Card>
       )}
 
       {picture && <CropCard clip={picture} />}
 
-      {picture && <MaskCard clip={picture} mask={picture.mask ?? null} />}
+      {layered && <MaskCard clip={layered} mask={layered.mask ?? null} />}
 
       {sound && <SoundCard clip={sound} />}
 
@@ -301,13 +302,23 @@ export function ClipAddBar({ clip }: { clip: ComposeClip }) {
   const small =
     'flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-line-soft px-2 text-[11.5px] transition-colors'
   const idle = 'bg-surface-2 text-ink-dim hover:border-line hover:text-ink'
+  const exclude = visual?.kind === 'effect' ? ['stabilize', 'blurfill', 'chromakey'] : []
+  const placedEffectLayer = Boolean(
+    visual?.kind === 'effect' && (visual.size < 1 || (visual.sizeY ?? 0) > 0),
+  )
   return (
     <div className="flex gap-1.5">
       <button type="button" className={`${small} ${idle}`} onClick={() => setPicking(true)} title="Добавить эффект">
         <Plus size={13} />
         Добавить эффект
       </button>
-      <EffectPicker open={picking} onClose={() => setPicking(false)} parts={parts} />
+      <EffectPicker
+        open={picking}
+        onClose={() => setPicking(false)}
+        parts={parts}
+        exclude={exclude}
+        placedEffectLayer={placedEffectLayer}
+      />
     </div>
   )
 }
@@ -974,6 +985,7 @@ export function EffectPicker({
   onClose,
   parts,
   exclude = [],
+  placedEffectLayer = false,
 }: {
   open: boolean
   onClose: () => void
@@ -981,6 +993,8 @@ export function EffectPicker({
   parts: { clip: Pick<ComposeClip, 'id' | 'effects'>; target: EffectTarget }[]
   /** Эффекты, которых здесь не предлагать. */
   exclude?: string[]
+  /** Корректирующий клип со своим размером: ретушь сразу закрывает всю его область без второй рамки. */
+  placedEffectLayer?: boolean
 }) {
   const addEffect = useCompose((state) => state.addEffect)
   const groups: { title: string; target: EffectTarget }[] = [
@@ -1006,7 +1020,11 @@ export function EffectPicker({
                     type="button"
                     disabled={taken.has(effect.type)}
                     onClick={() => {
-                      addEffect(part.clip.id, effect.type, effectParams(effect.type))
+                      const defaults =
+                        effect.type === 'delogo' && placedEffectLayer
+                          ? { left: 0, top: 0, width: 100, height: 100, show: 0 }
+                          : effectParams(effect.type)
+                      addEffect(part.clip.id, effect.type, defaults)
                       onClose()
                     }}
                     className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"

@@ -20,6 +20,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -177,6 +178,7 @@ export function ComposeTimeline({
   const removeClips = useCompose((state) => state.removeClips)
   const addColor = useCompose((state) => state.addColor)
   const addText = useCompose((state) => state.addText)
+  const addEffectLayer = useCompose((state) => state.addEffectLayer)
   const addTrack = useCompose((state) => state.addTrack)
   const removeTrack = useCompose((state) => state.removeTrack)
   const moveTrack = useCompose((state) => state.moveTrack)
@@ -607,7 +609,11 @@ export function ComposeTimeline({
         // с которой он играет: иначе кусок «съезжал» бы по содержимому.
         // У картинки, надписи и заливки нет файла с началом — их тянут влево
         // сколько угодно; упираться в «начало файла» может только ролик.
-        const sourceless = origin.kind === 'image' || origin.kind === 'text' || origin.kind === 'color'
+        const sourceless =
+          origin.kind === 'image' ||
+          origin.kind === 'text' ||
+          origin.kind === 'color' ||
+          origin.kind === 'effect'
         const sourceIn = sourceless ? 0 : Math.max(0, origin.sourceIn + shift * speed)
         const limited = sourceless ? begin : origin.start + (sourceIn - origin.sourceIn) / speed
         state.resizeClip(
@@ -1142,6 +1148,12 @@ export function ComposeTimeline({
             onClick={() => addText()}
           >
             <Type size={14} />
+          </IconButton>
+          <IconButton className={TOOL}
+            title="Накладывает эффекты на всё, что лежит на дорожках ниже. Размер и место можно задать рамкой в окне просмотра"
+            onClick={() => addEffectLayer()}
+          >
+            <Wand2 size={14} />
           </IconButton>
           <span className={DIVIDER} />
           {/* Запись голоса: красная, пока пишет, рядом — сколько записано. */}
@@ -1679,6 +1691,7 @@ export function ComposeTimeline({
           onAdd={addTrack}
           onFill={() => addColor('#101018', trackMenu.id, trackMenu.at)}
           onText={() => addText(trackMenu.id, trackMenu.at)}
+          onEffect={() => addEffectLayer(trackMenu.id, trackMenu.at)}
           onPaste={
             useCompose.getState().hasCopy()
               ? () => useCompose.getState().pasteClips(trackMenu.at)

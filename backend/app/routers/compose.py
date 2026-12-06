@@ -18,13 +18,14 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from .. import config, paths
-from ..core import binaries, compose, fonts, fsutil, pipeline, speech, trash
+from ..core import binaries, compose, fonts, fsutil, ocr, pipeline, speech, trash
 from ..models import (
     ComposeBuildRequest,
     ComposeCheckRequest,
     ComposeFindRequest,
     ComposeDraftRequest,
     ComposeFrameRequest,
+    ComposeModel,
     ComposeProjectFile,
     ComposeSnapshotRequest,
     StabilizeRequest,
@@ -690,16 +691,19 @@ class SpeechSrt(SpeechLines):
 
 @router.post("/speech/srt")
 async def speech_srt(request: SpeechSrt) -> dict:
-    """Субтитры монтажа файлом .srt — туда же, куда ляжет готовый ролик."""
-    lines = await _timeline_lines(request)
-    if not lines:
-        raise HTTPException(422, "В звуке монтажа не нашлось речи")
-    folder = Path(request.directory).expanduser() if request.directory else fsutil.downloads_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    name = fsutil.sanitize_name(request.name, fallback="Субтитры")
-    target = fsutil.unique_path(folder / f"{name}.srt")
-    await asyncio.to_thread(target.write_text, speech.srt(lines), "utf-8")
-    return {"path": str(target), "count": len(lines)}
+    """Субтитры монтажа файлом .srt задачей в очереди — туда же, куда ляжет готовый ролик."""
+    if not request.pieces:
+        raise HTTPException(422, "В монтаже нет звука — распознавать нечего")
+    return pipeline.submit_compose_speech_srt(
+        [piece.model_dump() for piece in request.pieces],
+        language=request.language,
+        words=request.words,
+        unit=request.unit,
+        limit=request.limit,
+        two_lines=request.two_lines,
+        directory=request.directory,
+        name=request.name,
+    ).to_dict()
 
 
 class SpeechSearch(BaseModel):
@@ -734,6 +738,312 @@ async def speech_search(request: SpeechSearch) -> dict:
                     "time": round(piece.start + (moment - piece.begin) / speed, 3),
                     "text": " ".join(item["word"] for item in around),
                 })
+    hits.sort(key=lambda item: item["time"])
+    return {"hits": hits[:200]}
+
+
+class OcrInstallRequest(BaseModel):
+    languages: list[str] = ["auto", "ru"]
+
+
+class OcrScanRequest(BaseModel):
+    source: str
+    language: str = "auto"
+    sample_fps: float = 4.0
+    region: list[float] | None = None
+    min_score: float = 0.55
+    refine: bool = True
+    auto_install: bool = True
+    force: bool = False
+    wait: bool = True
+
+
+class OcrDraftRequest(OcrScanRequest):
+    ignore_watermarks: bool = True
+    font: str = "Pribambas"
+    bold: bool = False
+    text_color: str = "#ffffff"
+    plate_color: str = "#000000"
+    font_px_1080: float | None = None
+    font_px_min_1080: float = 26.0
+    font_px_max_1080: float = 60.0
+    plate_pad_x_1080: float = 28.0
+    plate_pad_y_1080: float = 22.0
+    plate_cover_1080: float = 14.0
+    signature: dict | None = None
+    bridge_gap_frames: int = 2
+    save_name: str | None = None
+    overwrite: bool = False
+
+
+class OcrSrtRequest(OcrScanRequest):
+    ignore_watermarks: bool = True
+    directory: str | None = None
+    name: str | None = None
+
+
+class OcrPiece(ComposeModel):
+    """Видеоклип на таймлайне: какой кусок исходника где лежит в монтаже."""
+
+    source: str
+    begin: float
+    end: float
+    start: float
+    speed: float = 1.0
+    clip_id: str = ""
+
+
+class OcrTimelineRequest(BaseModel):
+    pieces: list[OcrPiece]
+    language: str = "auto"
+    region: list[float] | None = None
+    ignore_watermarks: bool = True
+    sample_fps: float = 4.0
+    min_score: float = 0.55
+    refine: bool = True
+
+
+class OcrTimelineSrtRequest(OcrTimelineRequest):
+    directory: str | None = None
+    name: str = "Субтитры"
+
+
+class OcrSearchRequest(OcrTimelineRequest):
+    query: str = ""
+
+
+async def _timeline_ocr(request: OcrTimelineRequest) -> tuple[list[dict], int]:
+    """Сканирует уникальные ролики таймлайна и переводит события во время монтажа."""
+    if not await asyncio.to_thread(ocr.ready):
+        raise HTTPException(
+            422,
+            "Распознавание текста в кадре не установлено: поставьте его в настройках, раздел «Нейросети».",
+        )
+
+    opts = {
+        "language": request.language,
+        "sample_fps": request.sample_fps,
+        "region": request.region,
+        "min_score": request.min_score,
+        "refine": request.refine,
+        "auto_install": False,
+    }
+    scans: dict[str, dict] = {}
+    for piece in request.pieces:
+        if piece.source in scans:
+            continue
+        try:
+            path = fsutil.safe_path(piece.source)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        cached, _, waiting = await ocr.start_scan(path, opts, force=False)
+        if cached is not None:
+            scans[piece.source] = cached
+        else:
+            assert waiting is not None
+            try:
+                scans[piece.source] = await asyncio.shield(waiting)
+            except RuntimeError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+    return ocr.map_scan_to_pieces(
+        request.pieces, scans, ignore_watermarks=request.ignore_watermarks
+    )
+
+
+def _ocr_scan_options(request: OcrScanRequest) -> dict:
+    return {
+        "language": request.language,
+        "sample_fps": request.sample_fps,
+        "region": request.region,
+        "min_score": request.min_score,
+        "refine": request.refine,
+        "auto_install": request.auto_install,
+    }
+
+
+async def _run_ocr_scan(path: Path, request: OcrScanRequest) -> tuple[dict | None, dict | None]:
+    """Запускает OCR-сканирование: возвращает (result, None) или (None, job_dict)."""
+    cached, job, waiting = await ocr.start_scan(
+        path, _ocr_scan_options(request), force=request.force
+    )
+    if cached is not None:
+        return cached, None
+    if not request.wait:
+        return None, (job.to_dict() if job is not None else {"status": "running"})
+    assert waiting is not None
+    try:
+        return await asyncio.shield(waiting), None
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/ocr")
+async def ocr_status() -> dict:
+    """Состояние встроенного OCR (`core/ocr.py`)."""
+    return await asyncio.to_thread(ocr.status)
+
+
+@router.post("/ocr/install")
+async def ocr_install(request: OcrInstallRequest) -> dict:
+    """Ставит RapidOCR и загружает модели выбранных языков задачей в очереди."""
+    return pipeline.submit_ocr_install(request.languages).to_dict()
+
+
+@router.post("/ocr/remove")
+async def ocr_remove() -> dict:
+    """Удаляет установленные пакеты, модели и кэш OCR из data/ocr."""
+    await asyncio.to_thread(ocr.remove)
+    return await asyncio.to_thread(ocr.status)
+
+
+@router.post("/ocr/scan")
+async def ocr_scan(request: OcrScanRequest) -> dict:
+    """Ищет и распознаёт текст в кадре ролика (с кэшем и очередью задач)."""
+    try:
+        path = fsutil.safe_path(request.source)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    result, job_dict = await _run_ocr_scan(path, request)
+    if job_dict is not None:
+        return job_dict
+    assert result is not None
+    return result
+
+
+@router.post("/ocr/draft")
+async def ocr_draft(request: OcrDraftRequest) -> dict:
+    """Сканирует ролик через OCR и собирает готовый черновик проекта .sghproj."""
+    try:
+        path = fsutil.safe_path(request.source)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    if request.save_name and not request.overwrite:
+        preview_target = _project_path(request.save_name)
+        if preview_target.exists():
+            raise HTTPException(409, f"Проект «{preview_target.stem}» уже есть — выберите другое имя")
+
+    result, job_dict = await _run_ocr_scan(path, request)
+    if job_dict is not None:
+        return job_dict
+    assert result is not None
+
+    draft_opts = {
+        "ignore_watermarks": request.ignore_watermarks,
+        "font": request.font,
+        "bold": request.bold,
+        "text_color": request.text_color,
+        "plate_color": request.plate_color,
+        "font_px_1080": request.font_px_1080,
+        "font_px_min_1080": request.font_px_min_1080,
+        "font_px_max_1080": request.font_px_max_1080,
+        "plate_pad_x_1080": request.plate_pad_x_1080,
+        "plate_pad_y_1080": request.plate_pad_y_1080,
+        "plate_cover_1080": request.plate_cover_1080,
+        "signature": request.signature,
+        "bridge_gap_frames": request.bridge_gap_frames,
+    }
+    built = await asyncio.to_thread(
+        ocr.build_draft_project, path, result["info"], result["events"], draft_opts
+    )
+    saved_path: str | None = None
+    if request.save_name:
+        target = _project_path(request.save_name)
+        if target.exists() and not request.overwrite:
+            raise HTTPException(409, f"Проект «{target.stem}» уже есть — выберите другое имя")
+        body = json.dumps(built["project"], ensure_ascii=False, indent=1)
+        await asyncio.to_thread(target.write_text, body, "utf-8")
+        saved_path = str(target)
+
+    return {
+        "project": built["project"],
+        "events": result["events"],
+        "watermarks": result["watermarks"],
+        "fontPx": built["fontPx"],
+        "lanes": built["lanes"],
+        "bridgedGaps": built["bridgedGaps"],
+        "savedPath": saved_path,
+    }
+
+
+@router.post("/ocr/srt")
+async def ocr_srt(request: OcrSrtRequest) -> dict:
+    """Выгружает распознанный в кадре текст отдельным файлом .srt."""
+    try:
+        path = fsutil.safe_path(request.source)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    result, job_dict = await _run_ocr_scan(path, request)
+    if job_dict is not None:
+        return job_dict
+    assert result is not None
+
+    active = [
+        e for e in result["events"]
+        if not (request.ignore_watermarks and e.get("watermark"))
+    ]
+    if not active:
+        raise HTTPException(422, "В кадре не нашлось текста")
+
+    folder = Path(request.directory).expanduser() if request.directory else path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = fsutil.sanitize_name(request.name or path.stem, fallback="Субтитры")
+    target = fsutil.unique_path(folder / f"{stem}.srt")
+    items = [{"start": e["start"], "end": e["end"], "text": e["text"]} for e in active]
+    await asyncio.to_thread(target.write_text, speech.srt(items), "utf-8")
+    return {"path": str(target), "count": len(items)}
+
+
+@router.post("/ocr/timeline")
+async def ocr_timeline(request: OcrTimelineRequest) -> dict:
+    """Распознанный текст в кадре на отрезках таймлайна монтажа."""
+    events, watermarks = await _timeline_ocr(request)
+    return {"events": events, "watermarks": watermarks}
+
+
+@router.post("/ocr/timeline-srt")
+async def ocr_timeline_srt(request: OcrTimelineSrtRequest) -> dict:
+    """Сохраняет распознанный в кадре текст монтажа файлом .srt задачей в очереди."""
+    if not request.pieces:
+        raise HTTPException(422, "На выбранной дорожке нет видеоклипов")
+    return pipeline.submit_compose_ocr_srt(
+        [piece.model_dump() for piece in request.pieces],
+        language=request.language,
+        region=request.region,
+        ignore_watermarks=request.ignore_watermarks,
+        sample_fps=request.sample_fps,
+        min_score=request.min_score,
+        refine=request.refine,
+        directory=request.directory,
+        name=request.name,
+    ).to_dict()
+
+
+@router.post("/ocr/search")
+async def ocr_search(request: OcrSearchRequest) -> dict:
+    """Ищет слова и фразы среди распознанного в кадре текста."""
+    raw_q = request.query.strip()
+    norm_q = speech._norm(raw_q)
+    tokens = [speech._norm(part) for part in raw_q.split() if speech._norm(part)]
+    if not norm_q and not raw_q:
+        return {"hits": []}
+    events, _ = await _timeline_ocr(request)
+    hits: list[dict] = []
+    for ev in events:
+        txt = ev.get("text") or ""
+        norm_txt = speech._norm(txt)
+        ev_words = [speech._norm(w) for w in txt.split() if speech._norm(w)]
+        matched = False
+        if norm_q and norm_q in norm_txt:
+            matched = True
+        elif tokens and len(tokens) > 1:
+            matched = all(any(w.startswith(tok) or tok in w for w in ev_words) for tok in tokens)
+        elif raw_q and raw_q.lower() in txt.lower():
+            matched = True
+        if matched:
+            hits.append({"time": ev["start"], "text": txt.replace("\n", " ")})
     hits.sort(key=lambda item: item["time"])
     return {"hits": hits[:200]}
 

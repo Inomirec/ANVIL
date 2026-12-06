@@ -291,7 +291,7 @@ export async function captionsFromSpeech(options: {
   toast(`Субтитров на таймлайне: ${answer.lines.length}`, 'ok', 'speech')
 }
 
-/** Субтитры монтажа файлом .srt — туда же, куда ляжет готовый ролик. */
+/** Субтитры монтажа файлом .srt — задачей в очереди, туда же, куда ляжет готовый ролик. */
 export async function srtFromSpeech(options: {
   words: boolean
   unit: 'words' | 'chars'
@@ -300,19 +300,18 @@ export async function srtFromSpeech(options: {
   directory: string | null
   name: string
 }) {
-  const toast = useStore.getState().toast
+  const { toast, upsertJob, revealQueue } = useStore.getState()
   const pieces = soundPieces()
   if (!pieces.length) {
     toast('В монтаже нет звука — распознавать нечего', 'error', 'speech')
     return
   }
-  const answer = await working(() =>
+  const job = await working(() =>
     api.speechSrt({ pieces, language: useCompose.getState().speechLanguage, ...options }),
   )
-  if (!answer) return
-  toast(`Субтитры сохранены: ${answer.path}`, 'ok', 'speech')
-  // Файл показываем сразу в проводнике: иначе непонятно, куда он лёг.
-  void api.reveal(answer.path).catch(() => undefined)
+  if (!job) return
+  upsertJob(job)
+  revealQueue()
 }
 
 /** Где в монтаже звучат слова ``query``. */

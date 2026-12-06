@@ -39,7 +39,7 @@ export { KEY_NEAR, shownAt } from './composeAnim'
  * Время везде в секундах, положение клипа — от начала таймлайна.
  */
 
-export type ClipKind = 'video' | 'image' | 'audio' | 'color' | 'text'
+export type ClipKind = 'video' | 'image' | 'audio' | 'color' | 'text' | 'effect'
 
 /**
  * Маска клипа: где он виден или где действуют его эффекты.
@@ -398,8 +398,8 @@ export function clipRect(
 ): { w: number; h: number } {
   const boxW = clip.size
   const boxH = clip.sizeY && clip.sizeY > 0 ? clip.sizeY : clip.size
-  // У заливки формы нет — она занимает отведённое место целиком.
-  if (!clip.ratio || clip.ratio <= 0 || clip.kind === 'color') return { w: boxW, h: boxH }
+  // У заливки и корректирующего клипа формы нет — занимают отведённое место целиком.
+  if (!clip.ratio || clip.ratio <= 0 || clip.kind === 'color' || clip.kind === 'effect') return { w: boxW, h: boxH }
   // Вписываем прямоугольник формы ratio в отведённое место.
   const wide = (boxH * frameH * clip.ratio) / frameW
   const w = Math.min(boxW, wide)
@@ -874,8 +874,12 @@ interface State extends Saved {
   addColor: (color: string, trackId?: string, at?: number) => string
   /** Кладёт надпись под иглу: свой инструмент, файла ей не нужно. */
   addText: (trackId?: string, at?: number) => string
+  /** Кладёт корректирующий клип под иглу: накладывает эффекты на дорожки ниже. */
+  addEffectLayer: (trackId?: string, at?: number) => string
   /** Надписи субтитров по речи — новой дорожкой сверху (`lib/speech.ts`). */
   addCaptions: (items: Partial<ComposeClip>[]) => string[]
+  /** Дорожки текста и плашек/слоёв эффектов из OCR одним действием истории. */
+  addOcrBatch: (lanes: { name: string; clips: Partial<ComposeClip>[] }[]) => string[]
   addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
@@ -1789,6 +1793,107 @@ export const useCompose = create<State>((set, get) => ({
     return id
   },
 
+  addEffectLayer(trackId, at) {
+    const start = Math.round((at ?? get().playhead) * 100) / 100
+    const { target, created } = freeVideoTrack(trackId, start, DEFAULT_FILL_SECONDS)
+    const state = get()
+    const id = get().addClip(
+      {
+        source: '',
+        name: 'Корректирующий клип',
+        kind: 'effect',
+        start,
+        duration: DEFAULT_FILL_SECONDS,
+        sourceIn: 0,
+        sourceDuration: 0,
+        hasAudio: false,
+        volume: 1,
+        fadeIn: 0,
+        fadeOut: 0,
+        muted: true,
+        opacity: 1,
+        zoom: 1,
+        size: 1,
+        sizeY: 0,
+        ratio: 0,
+        x: 0.5,
+        y: 0.5,
+        ...effectDefaults(state.height),
+      },
+      target?.id,
+    )
+    if (created) history.pop()
+    return id
+  },
+
+  addOcrBatch(lanes) {
+    if (!lanes.length) return []
+    get().mark()
+    const state = get()
+    const freeSlots = Math.max(0, MAX_TRACKS - state.tracks.length)
+    const createdTracks: ComposeTrack[] = []
+    const extraClips: ComposeClip[] = []
+    const addedIds: string[] = []
+
+    const makeClip = (item: Partial<ComposeClip>): ComposeClip => {
+      const id = nextId()
+      addedIds.push(id)
+      const isText = item.kind === 'text'
+      const isColor = item.kind === 'color'
+      return {
+        id,
+        source: '',
+        name: isText ? TEXT_DEFAULTS.text : isColor ? 'Заливка' : 'Корректирующий клип',
+        kind: 'text',
+        start: 0,
+        duration: DEFAULT_TEXT_SECONDS,
+        sourceIn: 0,
+        sourceDuration: 0,
+        hasAudio: false,
+        volume: 1,
+        fadeIn: 0,
+        fadeOut: 0,
+        muted: true,
+        opacity: 1,
+        zoom: 1,
+        size: 1,
+        sizeY: 0,
+        ratio: 0,
+        x: 0.5,
+        y: 0.5,
+        ...(isText ? TEXT_DEFAULTS : {}),
+        ...(isColor ? { color: '#000000', radius: 0, strokeOn: false, strokeColor: '#ffffff', shadowOn: false, shadowColor: '#000000' } : {}),
+        ...effectDefaults(state.height),
+        ...item,
+      }
+    }
+
+    lanes.forEach((lane, idx) => {
+      const clips = lane.clips.map(makeClip)
+      if (!clips.length) return
+      if (idx < freeSlots) {
+        createdTracks.push({ id: nextId(), kind: 'video', clips, level: 1, name: lane.name })
+      } else {
+        extraClips.push(...clips)
+      }
+    })
+
+    set((now) => {
+      let nextTracks = [...createdTracks, ...now.tracks]
+      if (extraClips.length) {
+        const top = nextTracks.find((one) => one.kind === 'video')
+        if (top) {
+          nextTracks = nextTracks.map((one) =>
+            one.id === top.id ? { ...one, clips: [...one.clips, ...extraClips] } : one,
+          )
+        }
+      }
+      return { tracks: settle(nextTracks), selected: addedIds }
+    })
+    save(get())
+    return addedIds
+  },
+
   /**
    * Кладёт ролик вместе с его звуком: картинку на видеодорожку, звук —
    * отдельным клипом под ней. Человек видит, что звук есть, и может отдельно
@@ -2514,7 +2619,11 @@ export const useCompose = create<State>((set, get) => ({
     const state = get()
     const picture = state.selected
       .map((id) => state.findClip(id)?.clip)
-      .find((clip) => clip && (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'color'))
+      .find(
+        (clip) =>
+          clip &&
+          (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'color' || clip.kind === 'effect'),
+      )
     set({
       animFocus: group,
       cropping: group === 'crop' && picture ? picture.id : null,
@@ -2862,8 +2971,17 @@ export const useCompose = create<State>((set, get) => ({
     for (const id of targets) {
       const clip = get().findClip(id)?.clip
       if (!clip) continue
-      const wanted = clip.kind === 'audio' ? 'audio' : clip.kind === 'video' || clip.kind === 'image' ? 'video' : null
-      const fitting = copy.effects.filter((effect) => effectKind(effect.type)?.target === wanted)
+      const wanted =
+        clip.kind === 'audio'
+          ? 'audio'
+          : clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'effect'
+            ? 'video'
+            : null
+      const disallowed =
+        clip.kind === 'effect' ? new Set(['stabilize', 'blurfill', 'chromakey']) : new Set<string>()
+      const fitting = copy.effects.filter(
+        (effect) => effectKind(effect.type)?.target === wanted && !disallowed.has(effect.type),
+      )
       if (!fitting.length) continue
       // Такой же эффект уже есть — заменяем его, а не ставим второй.
       const types = new Set(fitting.map((effect) => effect.type))
@@ -2936,7 +3054,7 @@ export const useCompose = create<State>((set, get) => ({
     get().mark()
     for (const id of ids) {
       const clip = get().findClip(id)?.clip
-      if (!clip || clip.kind === 'audio' || clip.kind === 'text') continue
+      if (!clip || clip.kind === 'audio' || clip.kind === 'text' || clip.kind === 'effect') continue
       get().updateClip(id, axis === 'h' ? { flipH: !clip.flipH } : { flipV: !clip.flipV })
     }
   },
@@ -2945,7 +3063,7 @@ export const useCompose = create<State>((set, get) => ({
     get().mark()
     for (const id of ids) {
       const clip = get().findClip(id)?.clip
-      if (!clip || clip.kind === 'audio' || clip.kind === 'text') continue
+      if (!clip || clip.kind === 'audio' || clip.kind === 'text' || clip.kind === 'effect') continue
       // Повёрнутый на бок клип меняет форму — рамка в окне просмотра должна
       // лечь по новой картинке, а не по прежней.
       get().updateClip(id, {

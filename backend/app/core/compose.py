@@ -351,7 +351,7 @@ def clip_box(clip: ComposeClip, width: int, height: int) -> tuple[int, int]:
     ролика такое «место» вылезало за кадр в несколько раз, и размер прыгал.
     """
     tall = clip.size_y if clip.size_y > 0 else clip.size
-    if clip.kind == "color":
+    if clip.kind in {"color", "effect"}:
         # Заливке чётность не нужна: она сплошная и сводится в yuv444p.
         # С чётной стороной её край в кадре поменьше (окно просмотра,
         # черновик 360p) уезжал на пиксель от того, что в готовом файле.
@@ -1772,8 +1772,8 @@ async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int
     # Маски — тоже картинки, рисуются здесь же и по той же причине.
     # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
     # её размеру маска и считается.
-    if clip.kind == "color" and effects.has_mask(clip):
-        if clip.fill_image:
+    if clip.kind in {"color", "effect"} and effects.has_mask(clip):
+        if clip.kind == "color" and clip.fill_image:
             clip.source_width, clip.source_height = _image_size(clip.fill_image)
         else:
             clip.source_width, clip.source_height = (
@@ -1999,6 +1999,61 @@ def _graph_args(chain: list[str]) -> list[str]:
     return ["-/filter_complex", str(target)]
 
 
+def _effect_fade_filters(
+    clip: ComposeClip,
+    at: float,
+    offset: float,
+    take: float,
+    fps: float,
+    tag: str,
+    *,
+    has_mask: bool,
+) -> str:
+    """Появление, уход и непрозрачность корректирующего клипа с учётом сдвига ``offset``."""
+    skip = max(0.0, at - clip.start)
+    need = (
+        clip.fade_in > MIN_FADE
+        or clip.fade_out > MIN_FADE
+        or clip.opacity < 1.0
+        or anim.animated(clip, "opacity")
+    )
+    if not need:
+        return ""
+    midway_in = 0 < skip < clip.fade_in - MIN_FADE
+    starts_out = offset + (clip.duration - skip) - clip.fade_out
+    midway_out = clip.fade_out > MIN_FADE and starts_out < 0
+    if (
+        has_mask
+        or anim.animated(clip, "opacity")
+        or fades.custom(clip.fade_in_curve)
+        or fades.custom(clip.fade_out_curve)
+        or midway_in
+        or midway_out
+    ):
+        rate_val = max(fps, 1.0)
+        lines: list[tuple[float, str]] = []
+        last = ""
+        for idx in range(max(1, int(math.ceil(take * rate_val)) + 1)):
+            tau = idx / rate_val
+            local = skip + tau
+            opacity = min(1.0, max(0.0, anim.value_at(clip, "opacity", local)))
+            val = f"{opacity * fade_gain(clip, clip.start + local):.3f}"
+            if val != last:
+                lines.append((round(offset + anim.command_time(tau, rate_val), 4), f"colorchannelmixer@{tag} aa {val}"))
+                last = val
+        first = lines[0][1].rsplit(" ", 1)[-1]
+        return f"sendcmd=f={effects.command_file(lines)},colorchannelmixer@{tag}=aa={first}"
+
+    parts: list[str] = []
+    if clip.fade_in > MIN_FADE:
+        parts.append(f"fade=t=in:st={offset:.3f}:d={clip.fade_in:.3f}:alpha=1")
+    if clip.fade_out > MIN_FADE and starts_out < offset + take:
+        parts.append(f"fade=t=out:st={max(offset, starts_out):.3f}:d={min(clip.fade_out, clip.duration):.3f}:alpha=1")
+    if clip.opacity < 1.0:
+        parts.append(f"colorchannelmixer=aa={clip.opacity:.3g}")
+    return ",".join(parts)
+
+
 def build_segment(
     project: ComposeProject,
     output: Path,
@@ -2061,6 +2116,8 @@ def build_segment(
     index = 0
     #: Картинки масок: их входы идут после всех клипов.
     masks: list[tuple[str, float]] = []
+    #: Данные корректирующих клипов: ``(take, offset, shape_placeholder)``.
+    effect_meta: dict[int, tuple[float, float, str]] = {}
     for _, clip in clips_at(project, at, span):
         # Кадр под иглой — только то, что видно в сам этот миг. Окно в кадр
         # длиной захватывало и клип, который начинается чуть позже иглы, а
@@ -2070,6 +2127,16 @@ def build_segment(
             continue
         seek, take, offset = _window(clip, at, span)
         if take <= 0:
+            continue
+        if clip.kind == "effect":
+            if audio_only or not effects.has_effect_layer_fx(clip):
+                continue
+            shape = ""
+            if effects.has_mask(clip) and clip.mask_image:
+                masks.append((clip.mask_image, max(0.0, at - clip.start)))
+                shape = f"@MASK{len(masks) - 1}@"
+            effect_meta[len(video_labels)] = (take, offset, shape)
+            video_labels.append(("", clip))
             continue
         sound = (
             not clip.muted
@@ -2250,6 +2317,82 @@ def build_segment(
     layer = "[bg]"
     for number, (label, clip) in enumerate(video_labels):
         nxt = f"[s{number}]"
+        if label == "" and clip.kind == "effect":
+            if is_placed(clip):
+                box_w, box_h = clip_box(clip, width, height)
+                left = round(width * clip.x - box_w / 2)
+                top = round(height * clip.y - box_h / 2)
+                x0 = max(0, left)
+                y0 = max(0, top)
+                x1 = min(width, left + box_w)
+                y1 = min(height, top + box_h)
+                pw, ph = x1 - x0, y1 - y0
+            else:
+                x0, y0, pw, ph = 0, 0, width, height
+            if pw < 2 or ph < 2:
+                continue
+
+            take_ef, offset_ef, shape_ef = effect_meta[number]
+            scale_ratio = height / project.height if project.height else 1.0
+            pad = effects.patch_padding(clip, scale_ratio) if (pw < width or ph < height) else 0
+            px0 = max(0, x0 - pad)
+            py0 = max(0, y0 - pad)
+            px1 = min(width, x0 + pw + pad)
+            py1 = min(height, y0 + ph + pad)
+            cw, ch = px1 - px0, py1 - py0
+            dx, dy = x0 - px0, y0 - py0
+
+            timing_ef = effects.Timing(
+                skip=max(0.0, at - clip.start), take=take_ef, fps=fps, tag=f"ef{number}", offset=offset_ef,
+            )
+            fx_chain = effects.effect_patch_chain(
+                clip, pw, ph, cw, ch, dx, dy,
+                preview=preview, timing=timing_ef, scale_ratio=scale_ratio,
+            )
+            if not fx_chain:
+                continue
+
+            chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
+            p_steps: list[str] = []
+            if cw < width or ch < height:
+                p_steps.append(f"crop={cw}:{ch}:{px0}:{py0}")
+            p_steps.append(fx_chain)
+            if cw != pw or ch != ph:
+                p_steps.append(f"crop={pw}:{ph}:{dx}:{dy}")
+            p_steps.append("format=gbrap")
+            chain.append(f"[esrc{number}]" + ",".join(p_steps) + f"[ep{number}]")
+            cur_p = f"[ep{number}]"
+
+            has_ef_mask = bool(effects.has_mask(clip) and shape_ef)
+            if has_ef_mask:
+                chain.extend(
+                    effects.patch_mask_filters(
+                        clip, cur_p, f"[epm{number}]", f"em{number}", shape_ef, pw, ph, timing_ef,
+                    )
+                )
+                cur_p = f"[epm{number}]"
+
+            if still:
+                alpha = frame_alpha(clip, at)
+                if alpha < 0.999:
+                    chain.append(f"{cur_p}colorchannelmixer=aa={alpha:.4g}[epo{number}]")
+                    cur_p = f"[epo{number}]"
+                enable_opt = ""
+            else:
+                ef_fade = _effect_fade_filters(
+                    clip, at, offset_ef, take_ef, fps, f"efop{number}", has_mask=has_ef_mask,
+                )
+                if ef_fade:
+                    chain.append(f"{cur_p}{ef_fade}[epo{number}]")
+                    cur_p = f"[epo{number}]"
+                f0 = round(offset_ef * fps)
+                f1 = max(f0, round((offset_ef + take_ef) * fps) - 1)
+                enable_opt = f":enable='between(n,{f0},{f1})'"
+
+            chain.append(f"[ebg{number}]{cur_p}overlay=x={x0}:y={y0}:format=gbrp{enable_opt}{nxt}")
+            layer = nxt
+            continue
+
         # Переставленный клип ставим серединой туда, куда его поместили:
         # x и y — доли кадра, 0.5 это центр. Считаем от середины, а не от
         # свободного места, иначе клип крупнее кадра было бы некуда двигать.
@@ -2409,8 +2552,8 @@ async def prepare(
         for clip in track.clips:
             # Ключи, которые ничего не меняют, — обычные значения клипа.
             anim.settle(clip)
-            # У сплошного фона и у надписи файла нет — и проверять нечего.
-            if clip.kind in {"color", "text"}:
+            # У сплошного фона, надписи и корректирующего клипа файла нет — и проверять нечего.
+            if clip.kind in {"color", "text", "effect"}:
                 clip.has_audio = False
                 kept.append(clip)
                 continue

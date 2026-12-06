@@ -393,7 +393,7 @@ class RenameRequest(BaseModel):
 
 # --- монтаж -------------------------------------------------------------
 
-ClipKind = Literal["video", "image", "audio", "color", "text"]
+ClipKind = Literal["video", "image", "audio", "color", "text", "effect"]
 
 
 class ComposeModel(BaseModel):

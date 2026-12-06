@@ -150,9 +150,9 @@ export const EFFECTS: EffectKind[] = [
   },
   {
     type: 'delogo',
-    name: 'Убрать водяной знак',
+    name: 'Ретушь области',
     target: 'video',
-    hint: 'Закрасить прямоугольник цветом от его краёв. Лучше всего выходит на спокойном фоне',
+    hint: 'Аккуратно закрашивает выбранный прямоугольник цветом от краёв — подходит для логотипов, надписей и лишних деталей',
     params: [
       { key: 'show', label: 'Показать область в кадре — её можно тянуть мышью за края и середину', kind: 'check', default: 1 },
       { key: 'left', label: 'Слева', min: 0, max: 100, step: 0.5, unit: '%', default: 75 },
@@ -313,7 +313,7 @@ export function effectKind(type: string): EffectKind | undefined {
 /** К чему применяются эффекты этого клипа: у звука — звуковые, у остальных — картинка. */
 export function targetOf(kind: string): EffectTarget | null {
   if (kind === 'audio') return 'audio'
-  if (kind === 'video' || kind === 'image') return 'video'
+  if (kind === 'video' || kind === 'image' || kind === 'effect') return 'video'
   return null
 }
 

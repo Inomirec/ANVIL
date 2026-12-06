@@ -308,7 +308,7 @@ export const api = {
     two_lines: boolean
     directory: string | null
     name: string
-  }) => post<{ path: string; count: number }>('/api/compose/speech/srt', payload),
+  }) => post<Job>('/api/compose/speech/srt', payload),
   speechSearch: (payload: { pieces: SpeechPiece[]; query: string; language: string }) =>
     post<{ hits: { time: number; text: string }[] }>('/api/compose/speech/search', payload),
   /** Субтитры .srt по речи файлов медиатеки — задачами в очереди. */
@@ -321,6 +321,34 @@ export const api = {
     two_lines: boolean
     beside: boolean
   }) => post<{ jobs: Job[] }>('/api/media/subtitles', payload),
+
+  /** Поиск текста в кадре (OCR): статус, установка, удаление, разметка, SRT и поиск. */
+  ocrStatus: () => request<import('./ocr').OcrStatus>('/api/compose/ocr'),
+  ocrInstall: (languages: string[] = ['auto', 'ru']) =>
+    post<Job>('/api/compose/ocr/install', { languages }),
+  ocrRemove: () => post<import('./ocr').OcrStatus>('/api/compose/ocr/remove', {}),
+  ocrTimeline: (payload: {
+    pieces: import('./ocr').OcrPiece[]
+    language: string
+    region: number[] | null
+    ignore_watermarks: boolean
+  }) =>
+    post<{ events: import('./ocr').OcrEvent[]; watermarks: number }>('/api/compose/ocr/timeline', payload),
+  ocrTimelineSrt: (payload: {
+    pieces: import('./ocr').OcrPiece[]
+    language: string
+    region: number[] | null
+    ignore_watermarks: boolean
+    directory: string | null
+    name: string
+  }) => post<Job>('/api/compose/ocr/timeline-srt', payload),
+  ocrSearch: (payload: {
+    pieces: import('./ocr').OcrPiece[]
+    query: string
+    language: string
+    region: number[] | null
+    ignore_watermarks: boolean
+  }) => post<{ hits: { time: number; text: string }[] }>('/api/compose/ocr/search', payload),
 
   /** Шрифты, установленные в системе: для надписей в монтаже. */
   fonts: () =>

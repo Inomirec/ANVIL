@@ -17,6 +17,7 @@ import { api, type StorageSummary } from '../lib/api'
 import { humanSize, plural } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { ToolInfo } from '../lib/types'
+import { refreshOcr, useOcr } from '../lib/ocr'
 import { refreshSpeech, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
 import { Button, Dropdown, Modal, NumberField, QuietHints, Section, Segmented, Select, Spinner, Toggle } from './ui'
@@ -548,6 +549,9 @@ export function SettingsDialog({
           <div className={`max-w-xl space-y-7 ${panel('neural')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'neural'}>
             <Section title="Распознавание речи · Whisper">
               <SpeechPicker onPatch={patch} />
+            </Section>
+            <Section title="Текст в кадре · OCR">
+              <OcrPicker />
             </Section>
 
           </div>
@@ -1162,6 +1166,76 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
               </Button>
             ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+/** Локальный OCR: находит вшитые субтитры и надписи прямо в кадре видео. */
+function OcrPicker() {
+  const { status } = useOcr()
+  const jobs = useStore((state) => state.jobs)
+  const toast = useStore((state) => state.toast)
+  const [doomed, setDoomed] = useState(false)
+
+  const finished = jobs.filter((job) => job.meta?.ocr === 'install' && job.status === 'done').length
+  useEffect(() => {
+    void refreshOcr()
+  }, [finished])
+
+  if (!status) return <p className="text-[11.5px] text-ink-faint">Узнаю, что установлено…</p>
+
+  const job = jobs.find(
+    (item) => item.meta?.ocr === 'install' && (item.status === 'queued' || item.status === 'running'),
+  )
+
+  async function install() {
+    try {
+      await api.ocrInstall(['auto', 'ru'])
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    }
+  }
+
+  async function remove() {
+    if (!doomed) {
+      setDoomed(true)
+      return
+    }
+    setDoomed(false)
+    try {
+      await api.ocrRemove()
+      await refreshOcr()
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[11.5px] leading-snug text-ink-faint">
+        Находит вшитые субтитры и надписи прямо в кадре видео — без интернета и видеокарты. Ставится по
+        желанию в папку программы.
+      </p>
+      {job ? (
+        <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
+          <Spinner size={12} />
+          {job.message || 'Устанавливаю'} · {Math.round((job.progress ?? 0) * 100)}%
+        </p>
+      ) : status.ready ? (
+        <div className="flex items-center gap-2">
+          <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
+            <CheckCircle2 size={13} />
+            Установлено · {humanSize(status.sizeBytes)}
+          </span>
+          <Button onClick={() => void remove()} className="!h-7 !px-2 text-[11.5px]">
+            {doomed ? 'Точно удалить?' : 'Удалить'}
+          </Button>
+        </div>
+      ) : (
+        <Button tone="primary" onClick={() => void install()} className="w-full">
+          Установить · ~310 МБ
+        </Button>
       )}
     </div>
   )

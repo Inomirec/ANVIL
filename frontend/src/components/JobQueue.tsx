@@ -39,10 +39,17 @@ const FULL_HEIGHT = 290
 
 export function JobQueue() {
   const everything = useStore((state) => state.jobs)
-  // Законченное распознавание речи из списка убираем: открыть его нечего,
-  // результат уже в субтитрах или надписях. Пока идёт — виден ход.
+  // Временные фоновые задачи (распознавание речи/поиск текста в кадре) после
+  // успешного завершения убираются сами; ошибки остаются, чтобы их увидели.
   const jobs = useMemo(
-    () => everything.filter((job) => !(job.meta?.speech === 'transcribe' && job.status === 'done')),
+    () =>
+      everything.filter(
+        (job) =>
+          !(
+            (job.meta?.ephemeral || job.meta?.speech === 'transcribe' || job.meta?.ocr === 'scan') &&
+            job.status === 'done'
+          ),
+      ),
     [everything],
   )
   const open = useStore((state) => state.queueOpen)
@@ -372,7 +379,9 @@ const JobRow = memo(function JobRow({
   }, [job.id, toast])
   const running = job.status === 'running' || job.status === 'queued'
   // Одни субтитры — не сжатая копия: «−99%» про них ничего не значит.
-  const subtitlesOnly = Boolean(job.meta?.subtitlesOnly)
+  const subtitlesOnly = Boolean(
+    job.meta?.subtitlesOnly || job.meta?.speech === 'subtitles' || job.meta?.ocr === 'subtitles',
+  )
   const compression = subtitlesOnly ? null : savings(job.meta?.sizeBefore, job.meta?.sizeAfter)
   // Файл мог и потяжелеть. Зелёным такое показывать нельзя: цвет читается
   // как «всё хорошо», а тут ровно наоборот.

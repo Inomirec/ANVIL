@@ -148,7 +148,7 @@ export function ComposeDelogoBox({ clip, effect }: { clip: ComposeClip; effect: 
         ref={area}
         className="pointer-events-auto absolute cursor-move"
         style={{ left: `${l * 100}%`, top: `${t * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}
-        title="Область водяного знака: тяните за край или уголок, чтобы изменить, за середину — чтобы передвинуть"
+        title="Область ретуши: тяните за край или уголок, чтобы изменить, за середину — чтобы передвинуть"
         onMouseDown={(event) => {
           if (!start(event)) return
           drag.current = { kind: 'move', fromX: event.clientX, fromY: event.clientY, l, t }
@@ -176,7 +176,7 @@ export function ComposeDelogoBox({ clip, effect }: { clip: ComposeClip; effect: 
           style={fit.label}
           className="pointer-events-none absolute left-0 whitespace-nowrap rounded bg-black/60 px-1.5 font-mono text-[9.5px] leading-[15px] tabular-nums text-white/85"
         >
-          водяной знак · {Math.round(wide * w * frameW)} × {Math.round(tall * h * frameH)}
+          ретушь · {Math.round(wide * w * frameW)} × {Math.round(tall * h * frameH)}
         </span>
       </div>
     </div>

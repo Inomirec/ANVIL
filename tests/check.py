@@ -333,6 +333,47 @@ def server_checks(media: dict[str, Path]) -> None:
         check("автосохранение монтажа файлом", status == 200 and status2 == 200
               and isinstance(data, dict) and data.get("savedAt") == 123 and data.get("project", {}).get("fps") == 30)
 
+        status, data = server.call("GET", "/api/compose/ocr")
+        check("OCR статус отвечает и перечисляет языки",
+              status == 200 and isinstance(data, dict)
+              and "ready" in data and "folder" in data and bool(data.get("languages")),
+              f"код {status}")
+
+        ef_proj = {
+            "width": 640, "height": 360, "fps": 30, "quality": 360, "shape": "16:9", "turned": False, "custom": False,
+            "tracks": [
+                {"id": "ef_top", "kind": "video", "level": 1, "name": "Корректирующий", "clips": [
+                    # blur в прямоугольнике
+                    {"id": "ef1", "source": "", "kind": "effect", "start": 0.5, "duration": 2.0,
+                     "size": 0.4, "sizeY": 0.25, "x": 0.5, "y": 0.5, "opacity": 1.0,
+                     "fadeIn": 0.3, "fadeOut": 0.3,
+                     "effects": [{"id": "b1", "type": "blur", "on": True, "params": {"strength": 10}}]},
+                    # пустой корректирующий клип — не должен падать
+                    {"id": "ef2", "source": "", "kind": "effect", "start": 2.6, "duration": 0.5,
+                     "size": 0.3, "sizeY": 0.2, "x": 0.5, "y": 0.5, "effects": []},
+                ]},
+                {"id": "ef_delogo", "kind": "video", "level": 1, "name": "Ретушь", "clips": [
+                    # delogo строго в левом верхнем углу x=0, y=0 — не должен падать
+                    {"id": "ef3", "source": "", "kind": "effect", "start": 0.5, "duration": 2.0,
+                     "size": 0.3, "sizeY": 0.2, "x": 0.15, "y": 0.1, "opacity": 1.0,
+                     "effects": [{"id": "d1", "type": "delogo", "on": True,
+                                  "params": {"left": 0, "top": 0, "width": 100, "height": 100, "show": 0}}]},
+                ]},
+                {"id": "ef_vid", "kind": "video", "level": 1, "name": "Видео", "clips": [
+                    {"id": "v_ef", "source": str(media["video"]), "kind": "video", "start": 0.0, "duration": 3.5},
+                ]},
+            ],
+        }
+        s_ef_f, d_ef_f = server.call("POST", "/api/compose/frame", {"project": ef_proj, "at": 1.5, "preview_width": 640})
+        check("корректирующий клип: кадр под иглой (blur + угловой delogo)",
+              s_ef_f == 200 and isinstance(d_ef_f, bytes) and len(d_ef_f) > 1000, f"код {s_ef_f}")
+        s_ef_d, d_ef_d = server.call("POST", "/api/compose/draft", {
+            "project": ef_proj, "at": 0, "span": 3.5, "total": 3.5, "height": 360,
+        })
+        check("корректирующий клип: кусок просмотра с пустым, blur и угловым delogo",
+              s_ef_d == 200 and isinstance(d_ef_d, dict) and abs(d_ef_d.get("span", 0) - 3.5) < 0.01,
+              f"код {s_ef_d}: {str(d_ef_d)[:200]}")
+
         print("\n== Очередь после вылета")
         survive_crash(server, media)
         server = Server()
@@ -607,6 +648,178 @@ def failure_checks() -> None:
           str(getattr(error, "hint", None))[:80])
 
 
+def ocr_checks() -> None:
+    """Офлайн-проверки логики OCR: трекинг, отсев вотермарок и сборка черновика."""
+    from app.core import ocr
+    from app.models import ComposeProject
+
+    print("\n== OCR: трекинг, вотермарки и черновик")
+    fps = 24.0
+    W, H = 1920, 1080
+    frames = [
+        {"frame": 0, "blocks": [
+            {"text": "Hello world!", "box": [600, 960, 1320, 1010], "score": 0.95, "lines": 1, "f0": 0, "f1": 5},
+            {"text": "Top title", "box": [700, 40, 1220, 90], "score": 0.92, "lines": 1, "f0": 0, "f1": 5},
+        ]},
+        {"frame": 6, "blocks": [
+            {"text": "Hello world!", "box": [604, 962, 1324, 1012], "score": 0.96, "lines": 1, "f0": 6, "f1": 11},
+            {"text": "Top title", "box": [700, 40, 1220, 90], "score": 0.91, "lines": 1, "f0": 6, "f1": 11},
+        ]},
+        # пропуск 1 опорного кадра (кадр 12 пустой — 6 кадров < max_gap_sec 0.45с)
+        {"frame": 18, "blocks": [
+            {"text": "Hello world", "box": [602, 961, 1322, 1011], "score": 0.90, "lines": 1, "f0": 18, "f1": 23},
+        ]},
+        # однокадровая вспышка шума короче min_duration с низким score
+        {"frame": 30, "blocks": [
+            {"text": "x", "box": [100, 100, 120, 120], "score": 0.60, "lines": 1, "f0": 30, "f1": 30},
+        ]},
+        # 2-кадровый блик из 1-2 символов с высоким score — тоже должен отсеиваться
+        {"frame": 40, "blocks": [
+            {"text": "0", "box": [400, 300, 420, 320], "score": 0.95, "lines": 1, "f0": 40, "f1": 41},
+        ]},
+        # одиночный опорный кадр (_obs == 1) с раздутым интервалом 6 кадров (0.292 с) — отсеивается
+        {"frame": 60, "blocks": [
+            {"text": "8", "box": [400, 300, 425, 330], "score": 0.92, "lines": 1, "f0": 60, "f1": 66},
+            {"text": "AI", "box": [500, 300, 560, 340], "score": 0.96, "lines": 1, "f0": 60, "f1": 66},
+        ]},
+        # ложный гигантский бокс с "AI" 1400x380 даже на двух опорных кадрах — отсеивается
+        {"frame": 80, "blocks": [
+            {"text": "AI", "box": [200, 200, 1600, 580], "score": 0.95, "lines": 1, "f0": 80, "f1": 85},
+        ]},
+        {"frame": 86, "blocks": [
+            {"text": "AI", "box": [200, 200, 1600, 580], "score": 0.95, "lines": 1, "f0": 86, "f1": 90},
+        ]},
+        # 2-кадровый одиночный символ "8" (0.29 с) и неуверенный фоновый текстурный шум — отсеиваются
+        {"frame": 92, "blocks": [
+            {"text": "8", "box": [1174, 868, 1233, 918], "score": 0.92, "lines": 1, "f0": 92, "f1": 92},
+            {"text": "XS", "box": [630, 807, 720, 848], "score": 0.69, "lines": 1, "f0": 92, "f1": 92},
+            {"text": "WAMAMH", "box": [1296, 610, 1432, 711], "score": 0.58, "lines": 1, "f0": 92, "f1": 92},
+        ]},
+        {"frame": 98, "blocks": [
+            {"text": "8", "box": [1176, 868, 1234, 918], "score": 0.91, "lines": 1, "f0": 98, "f1": 98},
+            {"text": "XS", "box": [632, 807, 720, 848], "score": 0.70, "lines": 1, "f0": 98, "f1": 98},
+            {"text": "WAMAMH", "box": [1296, 610, 1432, 711], "score": 0.59, "lines": 1, "f0": 98, "f1": 98},
+        ]},
+        {"frame": 104, "blocks": [
+            {"text": "WAMAMH", "box": [1296, 610, 1432, 711], "score": 0.58, "lines": 1, "f0": 104, "f1": 104},
+        ]},
+        # нормальная короткая реплика "Да!" на 2+ опорных кадрах — остаётся
+        {"frame": 120, "blocks": [
+            {"text": "Да!", "box": [900, 960, 990, 1010], "score": 0.95, "lines": 1, "f0": 120, "f1": 125},
+        ]},
+        {"frame": 126, "blocks": [
+            {"text": "Да!", "box": [901, 960, 991, 1010], "score": 0.96, "lines": 1, "f0": 126, "f1": 130},
+        ]},
+    ]
+    merged = ocr.merge_frame_tracks(frames, fps, W, H, max_gap_sec=0.45, min_duration=0.18)
+    by_txt = {e["text"]: (e["f0"], e["f1"]) for e in merged}
+    check("трекинг склеил дрожащие дубли, отсеял 1-кадровые 8/AI и гигантские боксы, оставил «Да!»",
+          len(merged) == 3 and by_txt.get("Hello world!") == (0, 23)
+          and by_txt.get("Top title") == (0, 11) and by_txt.get("Да!") == (120, 130),
+          str([(e["text"], e["f0"], e["f1"]) for e in merged]))
+
+    events = [
+        {"i": 0, "start": 0.0, "end": 12.0, "f0": 0, "f1": 287, "lines": 1, "box": [30, 30, 260, 70], "text": "WaterMark"},
+        {"i": 1, "start": 1.0, "end": 2.5, "f0": 24, "f1": 59, "lines": 1, "box": [40, 40, 200, 75], "text": "Bounce"},
+        {"i": 2, "start": 4.0, "end": 5.5, "f0": 96, "f1": 131, "lines": 1, "box": [1400, 50, 1580, 85], "text": "Bounce"},
+        {"i": 3, "start": 7.0, "end": 8.5, "f0": 168, "f1": 203, "lines": 1, "box": [900, 500, 1080, 535], "text": "Bounce"},
+        {"i": 4, "start": 2.0, "end": 3.5, "f0": 48, "f1": 83, "lines": 1, "box": [50, 900, 260, 935], "text": "@test_channel"},
+        {"i": 5, "start": 6.0, "end": 7.5, "f0": 144, "f1": 179, "lines": 1, "box": [50, 900, 260, 935], "text": "@test_channel"},
+        {"i": 6, "start": 1.0, "end": 3.0, "f0": 24, "f1": 71, "lines": 1, "box": [500, 980, 1420, 1012], "text": "Normal line one"},
+        {"i": 7, "start": 3.083, "end": 5.0, "f0": 74, "f1": 119, "lines": 1, "box": [500, 980, 1420, 1012], "text": "Normal line two"},
+        {"i": 8, "start": 3.5, "end": 4.5, "f0": 84, "f1": 107, "lines": 1, "box": [600, 80, 1300, 112], "text": "Simultaneous top"},
+        # правый @handle и субтитр с прилипшим хвостом вотермарки
+        {"i": 9, "start": 8.0, "end": 9.5, "f0": 192, "f1": 227, "lines": 1, "box": [1625, 975, 1870, 1015], "text": "@ZeyHashimoto"},
+        {"i": 10, "start": 11.0, "end": 12.5, "f0": 264, "f1": 299, "lines": 1, "box": [1625, 975, 1870, 1015], "text": "@ZeyHashimoto"},
+        {"i": 11, "start": 9.6, "end": 10.9, "f0": 230, "f1": 261, "lines": 2, "box": [235, 920, 1870, 1020],
+         "text": "I didn't mean—\nI didn't know it was that kind of spell!yHashimoto"},
+    ]
+    marked = ocr.detect_watermarks(events, 20.0, W, H)
+    reasons = {e["i"]: (e["watermark"], e["watermarkReason"]) for e in marked}
+    by_id = {e["i"]: e for e in marked}
+    check("статичная, плавающая вотермарки и @handle помечены, обычные — нет",
+          reasons[0] == (True, "static")
+          and reasons[1] == (True, "floating")
+          and reasons[4] == (True, "handle")
+          and reasons[9] == (True, "handle")
+          and not reasons[6][0] and not reasons[7][0] and not reasons[8][0] and not reasons[11][0],
+          str(reasons))
+    check("прилипший к субтитру хвост @handle обрезан и бокс выровнен",
+          by_id[11]["text"].endswith("spell!") and by_id[11]["box"][2] <= 1700,
+          str((by_id[11]["text"], by_id[11]["box"])))
+
+    built = ocr.build_draft_project(
+        MEDIA / "ролик.mp4" if (MEDIA / "ролик.mp4").exists() else Path("sample.mp4"),
+        {"W": W, "H": H, "fps": fps, "duration": 20.0, "audio": True},
+        marked,
+        {"ignore_watermarks": True, "bridge_gap_frames": 2},
+    )
+    proj = built["project"]
+    validated = ComposeProject.model_validate(proj)
+    track_names = [t["name"] for t in proj["tracks"]]
+    check("черновик валиден, 2 дорожки, пауза в 2 кадра склеена, вотермарки убраны",
+          validated.width == W and built["lanes"] == 2 and built["bridgedGaps"] == 1
+          and "Текст 2" in track_names and "Заливка 2" in track_names
+          and sum(len(t["clips"]) for t in proj["tracks"] if t["name"].startswith("Текст")) == 4
+          and built["fontPx"] < 60,
+          f"fontPx={built['fontPx']}, lanes={built['lanes']}, gaps={built['bridgedGaps']}, tracks={track_names}")
+
+    from app.core import ocr_worker
+
+    geom = ocr_worker._region_geometry(W, H, [0.0, 0.65, 1.0, 1.0])
+    check("область «Нижняя часть» строит crop до scale начиная с 0.65*H",
+          geom["ox"] == 0 and geom["oy"] == 702 and geom["cw"] == 1920 and geom["ch"] == 378
+          and geom["vf"] == "crop=1920:378:0:702,scale=1280:252",
+          str(geom))
+
+    clustered_bad = ocr_worker._cluster_lines([
+        {"text": "Heh, that's our Draco.", "box": [672, 962, 1245, 1028], "score": 0.99},
+        {"text": "16", "box": [920, 1032, 970, 1076], "score": 0.92},
+    ], W)
+    clustered_ok = ocr_worker._cluster_lines([
+        {"text": "Heh, that's our Draco.", "box": [672, 962, 1245, 1028], "score": 0.99},
+        {"text": "No!", "box": [890, 1032, 1020, 1076], "score": 0.95},
+    ], W)
+    check("короткий числовой мусор не приклеивается к нормальной строке, а реальная вторая строка склеивается",
+          len(clustered_bad) == 2 and clustered_bad[0]["text"] == "Heh, that's our Draco."
+          and len(clustered_ok) == 1 and clustered_ok[0]["text"] == "Heh, that's our Draco.\nNo!",
+          str((clustered_bad, clustered_ok)))
+
+    h_merged = ocr_worker._cluster_lines([
+        {"text": "Of course I am,", "box": [668, 963, 1030, 1031], "score": 0.99},
+        {"text": "Goyle.", "box": [1048, 966, 1245, 1030], "score": 0.98},
+        {"text": "@ZeyHashimoto", "box": [1320, 968, 1550, 1020], "score": 0.99},
+    ], W)
+    check("разорванная строка на одном уровне склеивается горизонтально, а правый @handle остаётся отдельно",
+          len(h_merged) == 2 and h_merged[0]["text"] == "Of course I am, Goyle."
+          and h_merged[1]["text"] == "@ZeyHashimoto",
+          str(h_merged))
+
+    nested_frames = [
+        {"frame": 0, "blocks": [
+            {"text": "Of course I am, Goyle.", "box": [668, 963, 1245, 1032], "score": 0.99, "f0": 0, "f1": 5},
+            {"text": "Top subtitle", "box": [700, 60, 1220, 110], "score": 0.96, "f0": 0, "f1": 5},
+        ]},
+        {"frame": 6, "blocks": [
+            {"text": "Of course I am, Goyle.", "box": [668, 963, 1245, 1032], "score": 0.99, "f0": 6, "f1": 11},
+            {"text": "Top subtitle", "box": [700, 60, 1220, 110], "score": 0.96, "f0": 6, "f1": 11},
+        ]},
+        {"frame": 12, "blocks": [
+            {"text": "Of course I am, Goyle.", "box": [668, 963, 1245, 1032], "score": 0.99, "f0": 12, "f1": 17},
+            {"text": ",Goyle.", "box": [1044, 966, 1245, 1031], "score": 0.96, "f0": 12, "f1": 17},
+        ]},
+        {"frame": 18, "blocks": [
+            {"text": "Of course I am, Goyle.", "box": [668, 963, 1245, 1032], "score": 0.99, "f0": 18, "f1": 23},
+            {"text": ",Goyle.", "box": [1044, 966, 1245, 1031], "score": 0.96, "f0": 18, "f1": 23},
+        ]},
+    ]
+    nested_res = ocr.merge_frame_tracks(nested_frames, fps, W, H, max_gap_sec=0.45, min_duration=0.18)
+    nested_txts = [e["text"] for e in nested_res]
+    check("вложенный дубль «Goyle.» внутри «Of course I am, Goyle.» отбрасывается, а верхняя реплика остаётся",
+          len(nested_txts) == 2 and set(nested_txts) == {"Of course I am, Goyle.", "Top subtitle"},
+          str(nested_txts))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")
     parser.add_argument("--golden", action="store_true", help="только команды монтажа")
@@ -621,6 +834,7 @@ def main() -> int:
             server_checks(media)
         golden_checks(media, args.update)
         failure_checks()
+        ocr_checks()
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)

@@ -335,6 +335,10 @@ export const useStore = create<State>((set, get) => ({
 
   upsertJob(job) {
     const jobs = get().jobs
+    if (job.meta?.ephemeral && job.status === 'done') {
+      set({ jobs: jobs.filter((item) => item.id !== job.id) })
+      return
+    }
     const index = jobs.findIndex((item) => item.id === job.id)
     if (index === -1) {
       set({ jobs: [...jobs, job] })

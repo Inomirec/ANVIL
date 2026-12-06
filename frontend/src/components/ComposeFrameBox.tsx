@@ -418,7 +418,7 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
           любой формы — это как раз то, зачем её кладут. Картинку и ролик
           растягивать некуда — они всё равно сохраняют свою форму, и уголков
           для размера достаточно. */}
-      {clip.kind === 'color' &&
+      {(clip.kind === 'color' || clip.kind === 'effect') &&
         EDGES.filter((edge) => (edge.x === 0.5 ? fit.midX : fit.midY)).map((edge) =>
         handle(
           edge.id,
