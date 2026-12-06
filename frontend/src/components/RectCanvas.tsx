@@ -35,49 +35,63 @@ const GRIPS: { id: Grip; x: number; y: number; cursor: string }[] = [
 /** Минимальная сторона прямоугольника в пикселях оригинала. */
 const MIN_SIZE = 8
 
-function clampRect(rect: Rect, width: number, height: number): Rect {
-  const x = Math.max(0, Math.min(rect.x, width - MIN_SIZE))
-  const y = Math.max(0, Math.min(rect.y, height - MIN_SIZE))
-  return {
-    x,
-    y,
-    width: Math.max(MIN_SIZE, Math.min(rect.width, width - x)),
-    height: Math.max(MIN_SIZE, Math.min(rect.height, height - y)),
-  }
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(value, max))
 }
 
-/** Двигает или растягивает прямоугольник в зависимости от схваченной точки. */
-function transform(origin: Rect, grip: Grip, dx: number, dy: number): Rect {
+function clampMove(rect: Rect, width: number, height: number): Rect {
+  const minW = Math.min(MIN_SIZE, width)
+  const minH = Math.min(MIN_SIZE, height)
+  const w = Math.round(clamp(rect.width, minW, width))
+  const h = Math.round(clamp(rect.height, minH, height))
+  const x = Math.round(clamp(rect.x, 0, Math.max(0, width - w)))
+  const y = Math.round(clamp(rect.y, 0, Math.max(0, height - h)))
+  return { ...rect, x, y, width: w, height: h }
+}
+
+function resizeAxis(
+  start: number,
+  size: number,
+  delta: number,
+  moveStart: boolean,
+  moveEnd: boolean,
+  limit: number,
+): [number, number] {
+  const minSize = Math.min(MIN_SIZE, limit)
+  if (!moveStart && !moveEnd) {
+    const w = Math.round(clamp(size, minSize, limit))
+    const x = Math.round(clamp(start, 0, Math.max(0, limit - w)))
+    return [x, w]
+  }
+  const anchor = Math.round(clamp(moveStart ? start + size : start, 0, limit))
+  const moved = Math.round(clamp((moveStart ? start : start + size) + delta, 0, limit))
+  const forward = moved > anchor || (moved === anchor && !moveStart)
+  if (forward) {
+    const end = Math.min(limit, Math.max(moved, anchor + minSize))
+    const begin = Math.min(anchor, Math.max(0, end - minSize))
+    return [begin, end - begin]
+  }
+  const begin = Math.max(0, Math.min(moved, anchor - minSize))
+  const end = Math.max(anchor, Math.min(limit, begin + minSize))
+  return [begin, end - begin]
+}
+
+/** Двигает или растягивает прямоугольник в пределах картинки, не сплющивая у края. */
+function transform(
+  origin: Rect,
+  grip: Grip,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+): Rect {
   if (grip === 'move') {
-    return { ...origin, x: origin.x + dx, y: origin.y + dy }
+    return clampMove({ ...origin, x: origin.x + dx, y: origin.y + dy }, width, height)
   }
 
-  let { x, y, width, height } = origin
-  if (grip.includes('w')) {
-    x = origin.x + dx
-    width = origin.width - dx
-  }
-  if (grip.includes('e')) {
-    width = origin.width + dx
-  }
-  if (grip.includes('n')) {
-    y = origin.y + dy
-    height = origin.height - dy
-  }
-  if (grip.includes('s')) {
-    height = origin.height + dy
-  }
-
-  // Протянули за противоположную сторону — прямоугольник переворачивается.
-  if (width < 0) {
-    x += width
-    width = -width
-  }
-  if (height < 0) {
-    y += height
-    height = -height
-  }
-  return { x, y, width, height }
+  const [x, w] = resizeAxis(origin.x, origin.width, dx, grip.includes('w'), grip.includes('e'), width)
+  const [y, h] = resizeAxis(origin.y, origin.height, dy, grip.includes('n'), grip.includes('s'), height)
+  return { ...origin, x, y, width: w, height: h }
 }
 
 /**
@@ -237,32 +251,22 @@ export function RectCanvas({
       if (!drag || !point) return
 
       if (drag.creating) {
-        const rect = clampRect(
-          {
-            x: Math.min(drag.startX, point.x),
-            y: Math.min(drag.startY, point.y),
-            width: Math.abs(point.x - drag.startX),
-            height: Math.abs(point.y - drag.startY),
-          },
-          width,
-          height,
-        )
+        const x1 = clamp(drag.startX, 0, width)
+        const x2 = clamp(point.x, 0, width)
+        const y1 = clamp(drag.startY, 0, height)
+        const y2 = clamp(point.y, 0, height)
+        const rect: Rect = {
+          x: Math.min(x1, x2),
+          y: Math.min(y1, y2),
+          width: Math.abs(x2 - x1),
+          height: Math.abs(y2 - y1),
+        }
         draftRef.current = rect
         setDraft(rect)
         return
       }
 
-      const moved = transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY)
-      const next = clampRect(moved, width, height)
-      const rounded: Rect = {
-        // Цвет берём из исходного прямоугольника: пересобирая его заново,
-        // легко потерять всё, кроме координат.
-        ...drag.origin,
-        x: Math.round(next.x),
-        y: Math.round(next.y),
-        width: Math.round(next.width),
-        height: Math.round(next.height),
-      }
+      const rounded = transform(drag.origin, drag.grip, point.x - drag.startX, point.y - drag.startY, width, height)
       if (drag.target?.type === 'crop') {
         onCropChange(rounded)
       } else if (drag.target?.type === 'box') {
@@ -284,11 +288,15 @@ export function RectCanvas({
       const drag = dragRef.current
       const pending = draftRef.current
       if (drag?.creating && pending && pending.width > MIN_SIZE && pending.height > MIN_SIZE) {
+        const x1 = Math.round(pending.x)
+        const y1 = Math.round(pending.y)
+        const x2 = Math.round(pending.x + pending.width)
+        const y2 = Math.round(pending.y + pending.height)
         const rect: Rect = {
-          x: Math.round(pending.x),
-          y: Math.round(pending.y),
-          width: Math.round(pending.width),
-          height: Math.round(pending.height),
+          x: x1,
+          y: y1,
+          width: x2 - x1,
+          height: y2 - y1,
         }
         if (tool === 'select') {
           onMarquee?.(rect)
