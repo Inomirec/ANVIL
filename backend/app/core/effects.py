@@ -229,6 +229,23 @@ def delogo_polygon_spec(
     by2 = min(canvas_h - 2, max(by + 4, max_y))
     bw = bx2 - bx
     bh = by2 - by
+    # Чётные ширина и высота: crop на yuva420p округляет нечётные размеры вниз на 1 px.
+    if bw % 2:
+        if bx + bw < canvas_w - 2:
+            bw += 1
+        elif bx > 1:
+            bx -= 1
+            bw += 1
+        else:
+            bw -= 1
+    if bh % 2:
+        if by + bh < canvas_h - 2:
+            bh += 1
+        elif by > 1:
+            by -= 1
+            bh += 1
+        else:
+            bh -= 1
     if bw < 4 or bh < 4:
         return None
 
@@ -753,11 +770,11 @@ def effect_patch_graph(
             m_in = register_mask(mask_path)
             t = f"{tag}p{step}"
             step += 1
-            parts.append(f"{cur}format=yuva420p,split[{t}bg][{t}fg]")
-            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by},format=yuva420p[{t}dl]")
+            parts.append(f"{cur}format=yuva444p,split[{t}bg][{t}fg]")
+            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by}:exact=1,format=yuva444p[{t}dl]")
             parts.append(f"{m_in}format=gray[{t}dm]")
             parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
-            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva420p[{t}out]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva444p[{t}out]")
             cur = f"[{t}out]"
         elif effect.type == "delogo":
             chunk = _delogo_rect_in_patch(effect, pw, ph, cw, ch, dx, dy)
@@ -1052,11 +1069,11 @@ def _apply_effects_graph(
             (bx, by, bw, bh), m_in = delogo_masks[effect.id]
             t = f"{tag}ed{step}"
             step += 1
-            parts.append(f"{cur}format=yuva420p,split[{t}bg][{t}fg]")
-            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by},format=yuva420p[{t}dl]")
+            parts.append(f"{cur}format=yuva444p,split[{t}bg][{t}fg]")
+            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by}:exact=1,format=yuva444p[{t}dl]")
             parts.append(f"{m_in}format=gray[{t}dm]")
             parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
-            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva420p[{t}out]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva444p[{t}out]")
             cur = f"[{t}out]"
         else:
             chunk = _video_effect(effect, clip, preview, timing)

@@ -518,7 +518,7 @@ def server_checks(media: dict[str, Path]) -> None:
                              "params": {"left": 5, "top": 5, "width": 20, "height": 15, "shape": "rect"}},
                             {"id": "d_poly", "type": "delogo", "on": True,
                              "params": {"shape": "polygon", "left": 55, "top": 55, "width": 30, "height": 30,
-                                        "points": "0.55,0.55;0.82,0.58;0.85,0.82;0.65,0.85;0.52,0.72"}},
+                                        "points": "0.551,0.551;0.823,0.58;0.851,0.821;0.65,0.851;0.521,0.72"}},
                             {"id": "b1", "type": "blur", "on": True, "params": {"strength": 4}},
                             {"id": "b2", "type": "blur", "on": True, "params": {"strength": 8}},
                         ],
