@@ -1244,9 +1244,21 @@ export function ComposeTab() {
                       <ComposeFrameBox clip={shownAt(placing, playhead)} grid={grid} />
                       {/* Область водяного знака — поверх рамки клипа: её
                           тянут прямо в кадре, а не ползунками. */}
-                      {shownDelogos(placing).map((effect) => (
-                        <ComposeDelogoBox key={effect.id} clip={shownAt(placing, playhead)} effect={effect} />
-                      ))}
+                      {(() => {
+                        const allDelogos = (placing.effects ?? []).filter((item) => item.type === 'delogo')
+                        return shownDelogos(placing).map((effect) => (
+                          <ComposeDelogoBox
+                            key={effect.id}
+                            clip={shownAt(placing, playhead)}
+                            effect={effect}
+                            ordinal={
+                              allDelogos.length > 1
+                                ? allDelogos.findIndex((item) => item.id === effect.id) + 1
+                                : undefined
+                            }
+                          />
+                        ))
+                      })()}
                     </>
                   )
                 )}

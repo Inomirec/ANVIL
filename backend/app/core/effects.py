@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
+import struct
+import zlib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from .. import paths
@@ -105,6 +109,139 @@ def _colour(effect: ClipEffect, key: str, default: str) -> str:
     if not _HEX.fullmatch(value):
         value = default
     return "0x" + value.lstrip("#")
+
+
+def parse_delogo_points(effect: ClipEffect) -> list[tuple[float, float]] | None:
+    """Вершины многоугольника ретуши в долях 0..1 или None для обычного прямоугольника."""
+    if str(effect.params.get("shape", "rect")) != "polygon":
+        return None
+    raw = str(effect.params.get("points", "")).strip()
+    if not raw:
+        return None
+    points: list[tuple[float, float]] = []
+    for part in raw.split(";"):
+        piece = part.split(",")
+        if len(piece) != 2:
+            continue
+        try:
+            u = min(1.0, max(0.0, float(piece[0])))
+            v = min(1.0, max(0.0, float(piece[1])))
+        except ValueError:
+            continue
+        points.append((u, v))
+    return points if len(points) >= 3 else None
+
+
+def has_polygon_delogo(clip: ComposeClip) -> bool:
+    """Есть ли на клипе включённая ретушь в форме многоугольника."""
+    return any(
+        effect.on and effect.type == "delogo" and parse_delogo_points(effect) is not None
+        for effect in clip.effects
+    )
+
+
+def _rasterize_polygon_mask(width: int, height: int, points: list[tuple[float, float]]) -> bytearray:
+    """Рисует мягкую чёрно-белую маску многоугольника на буфере ``width x height``."""
+    buf = bytearray(width * height)
+    if len(points) >= 3:
+        edges = list(zip(points, points[1:] + points[:1]))
+        for row in range(height):
+            middle = row + 0.5
+            crossings: list[float] = []
+            for (x1, y1), (x2, y2) in edges:
+                if (y1 > middle) != (y2 > middle):
+                    crossings.append(x1 + (middle - y1) * (x2 - x1) / (y2 - y1))
+            crossings.sort()
+            base = row * width
+            for start, end in zip(crossings[0::2], crossings[1::2]):
+                left = max(0, int(start + 0.5))
+                right = min(width, int(end + 0.5))
+                if right > left:
+                    buf[base + left:base + right] = b"\xff" * (right - left)
+
+    # Два прохода 3×3 размытия — мягкий край ~1.5 px без внешних библиотек.
+    for _ in range(2):
+        nxt = bytearray(width * height)
+        for y in range(height):
+            row = y * width
+            y0 = max(0, y - 1) * width
+            y1 = min(height - 1, y + 1) * width
+            for x in range(width):
+                x0 = max(0, x - 1)
+                x1 = min(width - 1, x + 1)
+                total = (
+                    buf[y0 + x0] + buf[y0 + x] + buf[y0 + x1]
+                    + buf[row + x0] + buf[row + x] + buf[row + x1]
+                    + buf[y1 + x0] + buf[y1 + x] + buf[y1 + x1]
+                )
+                nxt[row + x] = total // 9
+        buf = nxt
+    return buf
+
+
+def _write_gray_png(path: Path, width: int, height: int, pixels: bytearray) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        raw.extend(pixels[y * width:(y + 1) * width])
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_bytes(png)
+    os.replace(tmp, path)
+
+
+def delogo_polygon_spec(
+    effect: ClipEffect,
+    width: int,
+    height: int,
+    *,
+    dx: int = 0,
+    dy: int = 0,
+    cw: int = 0,
+    ch: int = 0,
+) -> tuple[tuple[int, int, int, int], Path] | None:
+    """Ограничивающий прямоугольник для ``delogo`` и путь к мягкой PNG-маске многоугольника."""
+    points = parse_delogo_points(effect)
+    if not points:
+        return None
+    canvas_w = cw or width
+    canvas_h = ch or height
+    if canvas_w < 8 or canvas_h < 8 or width < 2 or height < 2:
+        return None
+    pts = [(dx + u * width, dy + v * height) for u, v in points]
+    min_x = math.floor(min(x for x, _ in pts)) - 2
+    min_y = math.floor(min(y for _, y in pts)) - 2
+    max_x = math.ceil(max(x for x, _ in pts)) + 2
+    max_y = math.ceil(max(y for _, y in pts)) + 2
+
+    bx = max(1, min(canvas_w - 6, min_x))
+    by = max(1, min(canvas_h - 6, min_y))
+    bx2 = min(canvas_w - 2, max(bx + 4, max_x))
+    by2 = min(canvas_h - 2, max(by + 4, max_y))
+    bw = bx2 - bx
+    bh = by2 - by
+    if bw < 4 or bh < 4:
+        return None
+
+    rel = [(px - bx, py - by) for px, py in pts]
+    key_src = f"{bw}x{bh}|" + ";".join(f"{px:.2f},{py:.2f}" for px, py in rel)
+    digest = hashlib.sha1(key_src.encode("utf-8")).hexdigest()[:20]
+    folder = paths.data_dir() / "masks"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"d_{digest}.png"
+    if not target.exists():
+        pixels = _rasterize_polygon_mask(bw, bh, rel)
+        _write_gray_png(target, bw, bh, pixels)
+    return (bx, by, bw, bh), target
 
 
 def _delogo(effect: ClipEffect, clip: ComposeClip) -> str:
@@ -496,6 +633,42 @@ def patch_padding(clip: ComposeClip, scale_ratio: float = 1.0) -> int:
     return pad
 
 
+def _prepare_effect_patch_clip(clip: ComposeClip, scale_ratio: float) -> ComposeClip:
+    fx_clip = clip.model_copy(deep=True)
+    fx_clip.effects = [
+        e.model_copy(deep=True)
+        for e in clip.effects
+        if e.on and e.type in EFFECT_CLIP_TYPES
+    ]
+    if fx_clip.effects and abs(scale_ratio - 1.0) > 1e-3:
+        pixel = {"blur": "strength", "pixelate": "size"}
+        for effect in fx_clip.effects:
+            param = pixel.get(effect.type)
+            if not param:
+                continue
+            try:
+                effect.params[param] = float(effect.params.get(param, 0)) * scale_ratio
+            except (TypeError, ValueError):
+                pass
+            for key in fx_clip.anim.get(f"fx.{effect.id}.{param}", []):
+                key.v *= scale_ratio
+    return fx_clip
+
+
+def _delogo_rect_in_patch(effect: ClipEffect, pw: int, ph: int, cw: int, ch: int, dx: int, dy: int) -> str:
+    if cw < 8 or ch < 8:
+        return ""
+    left = _number(effect, "left", 0, 0, 100) / 100
+    top = _number(effect, "top", 0, 0, 100) / 100
+    w_pct = _number(effect, "width", 100, 1, 100) / 100
+    h_pct = _number(effect, "height", 100, 1, 100) / 100
+    rw = max(4, min(cw - 3, round(pw * w_pct)))
+    rh = max(4, min(ch - 3, round(ph * h_pct)))
+    rx = min(max(1, round(dx + pw * left)), cw - rw - 2)
+    ry = min(max(1, round(dy + ph * top)), ch - rh - 2)
+    return f"delogo=x={rx}:y={ry}:w={rw}:h={rh}"
+
+
 def effect_patch_chain(
     clip: ComposeClip,
     pw: int,
@@ -510,46 +683,95 @@ def effect_patch_chain(
     scale_ratio: float = 1.0,
 ) -> str:
     """Цепочка фильтров для корректирующего клипа внутри области ``cw x ch``."""
-    fx_clip = clip.model_copy(deep=True)
-    fx_clip.effects = [
-        e.model_copy(deep=True)
-        for e in clip.effects
-        if e.on and e.type in EFFECT_CLIP_TYPES
-    ]
+    fx_clip = _prepare_effect_patch_clip(clip, scale_ratio)
     if not fx_clip.effects:
         return ""
-    if abs(scale_ratio - 1.0) > 1e-3:
-        pixel = {"blur": "strength", "pixelate": "size"}
-        for effect in fx_clip.effects:
-            param = pixel.get(effect.type)
-            if not param:
-                continue
-            try:
-                effect.params[param] = float(effect.params.get(param, 0)) * scale_ratio
-            except (TypeError, ValueError):
-                pass
-            for key in fx_clip.anim.get(f"fx.{effect.id}.{param}", []):
-                key.v *= scale_ratio
 
     parts: list[str] = []
     for effect in fx_clip.effects:
         if effect.type == "delogo":
-            if cw < 8 or ch < 8:
-                continue
-            left = _number(effect, "left", 0, 0, 100) / 100
-            top = _number(effect, "top", 0, 0, 100) / 100
-            w_pct = _number(effect, "width", 100, 1, 100) / 100
-            h_pct = _number(effect, "height", 100, 1, 100) / 100
-            rw = max(4, min(cw - 3, round(pw * w_pct)))
-            rh = max(4, min(ch - 3, round(ph * h_pct)))
-            rx = min(max(1, round(dx + pw * left)), cw - rw - 2)
-            ry = min(max(1, round(dy + ph * top)), ch - rh - 2)
-            parts.append(f"delogo=x={rx}:y={ry}:w={rw}:h={rh}")
+            chunk = _delogo_rect_in_patch(effect, pw, ph, cw, ch, dx, dy)
+            if chunk:
+                parts.append(chunk)
         else:
             chunk = _video_effect(effect, fx_clip, preview, timing)
             if chunk:
                 parts.append(chunk)
     return ",".join(parts)
+
+
+def effect_patch_graph(
+    clip: ComposeClip,
+    source: str,
+    out: str,
+    tag: str,
+    pw: int,
+    ph: int,
+    cw: int,
+    ch: int,
+    dx: int,
+    dy: int,
+    px0: int,
+    py0: int,
+    width: int,
+    height: int,
+    *,
+    preview: bool,
+    timing: Timing,
+    scale_ratio: float = 1.0,
+    register_mask: Callable[[Path], str],
+) -> list[str]:
+    """Граф корректирующего клипа, когда среди эффектов есть многоугольная ретушь."""
+    fx_clip = _prepare_effect_patch_clip(clip, scale_ratio)
+    if not fx_clip.effects:
+        return []
+
+    parts: list[str] = []
+    pre = f"crop={cw}:{ch}:{px0}:{py0}," if (cw < width or ch < height) else ""
+    parts.append(f"{source}{pre}format=yuva420p[{tag}in]")
+    cur = f"[{tag}in]"
+    step = 0
+    batch: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur, step
+        if not batch:
+            return
+        nxt = f"[{tag}b{step}]"
+        step += 1
+        parts.append(f"{cur}{','.join(batch)}{nxt}")
+        cur = nxt
+        batch.clear()
+
+    for effect in fx_clip.effects:
+        if effect.type == "delogo" and parse_delogo_points(effect) is not None:
+            spec = delogo_polygon_spec(effect, pw, ph, dx=dx, dy=dy, cw=cw, ch=ch)
+            if not spec:
+                continue
+            flush()
+            (bx, by, bw, bh), mask_path = spec
+            m_in = register_mask(mask_path)
+            t = f"{tag}p{step}"
+            step += 1
+            parts.append(f"{cur}format=yuva420p,split[{t}bg][{t}fg]")
+            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by},format=yuva420p[{t}dl]")
+            parts.append(f"{m_in}format=gray[{t}dm]")
+            parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva420p[{t}out]")
+            cur = f"[{t}out]"
+        elif effect.type == "delogo":
+            chunk = _delogo_rect_in_patch(effect, pw, ph, cw, ch, dx, dy)
+            if chunk:
+                batch.append(chunk)
+        else:
+            chunk = _video_effect(effect, fx_clip, preview, timing)
+            if chunk:
+                batch.append(chunk)
+
+    flush()
+    tail = f"crop={pw}:{ph}:{dx}:{dy}," if (cw != pw or ch != ph) else ""
+    parts.append(f"{cur}{tail}format=gbrap{out}")
+    return parts
 
 
 def patch_mask_filters(
@@ -629,8 +851,8 @@ def patch_mask_filters(
 
 
 def needs_graph(clip: ComposeClip) -> bool:
-    """Нужен ли клипу граф, а не одна цепочка: маска или обрезка по ключам."""
-    return has_mask(clip) or crop_animated(clip)
+    """Нужен ли клипу граф, а не одна цепочка: маска, обрезка по ключам или полигональная ретушь."""
+    return has_mask(clip) or crop_animated(clip) or has_polygon_delogo(clip)
 
 
 def needs_size(clip: ComposeClip) -> bool:
@@ -796,10 +1018,68 @@ def _multiply(source: str, matte: str, out: str, tag: str) -> str:
     )
 
 
+def _apply_effects_graph(
+    clip: ComposeClip,
+    source: str,
+    out: str,
+    tag: str,
+    *,
+    preview: bool,
+    timing: Timing,
+    delogo_masks: dict[str, tuple[tuple[int, int, int, int], str]],
+) -> list[str]:
+    """Применяет список эффектов клипа по порядку, смешивая многоугольные ретуши через их маски."""
+    parts: list[str] = []
+    cur = source
+    step = 0
+    batch: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur, step
+        if not batch:
+            return
+        nxt = f"[{tag}eb{step}]"
+        step += 1
+        parts.append(f"{cur}{','.join(batch)}{nxt}")
+        cur = nxt
+        batch.clear()
+
+    for effect in clip.effects:
+        if not effect.on:
+            continue
+        if effect.id in delogo_masks:
+            flush()
+            (bx, by, bw, bh), m_in = delogo_masks[effect.id]
+            t = f"{tag}ed{step}"
+            step += 1
+            parts.append(f"{cur}format=yuva420p,split[{t}bg][{t}fg]")
+            parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by},format=yuva420p[{t}dl]")
+            parts.append(f"{m_in}format=gray[{t}dm]")
+            parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva420p[{t}out]")
+            cur = f"[{t}out]"
+        else:
+            chunk = _video_effect(effect, clip, preview, timing)
+            if chunk:
+                batch.append(chunk)
+
+    flush()
+    parts.append(f"{cur}format=yuva420p{out}")
+    return parts
+
+
 def clip_graph(
-    clip: ComposeClip, source: str, out: str, tag: str, *, shape: str, preview: bool, timing: Timing
+    clip: ComposeClip,
+    source: str,
+    out: str,
+    tag: str,
+    *,
+    shape: str,
+    preview: bool,
+    timing: Timing,
+    delogo_masks: dict[str, tuple[tuple[int, int, int, int], str]] | None = None,
 ) -> str:
-    """Граф клипа с маской или обрезкой по ключам: от входа до ``out``.
+    """Граф клипа с маской, обрезкой по ключам или многоугольной ретушью: от входа до ``out``.
 
     Маска — картинка формы (``shape`` — её вход), которую на каждом кадре
     растягивают до нужного размера и кладут на чёрный холст размером с клип;
@@ -813,12 +1093,14 @@ def clip_graph(
     moment = f"(t+{timing.skip:.4f})"
     parts = [f"{source}{base_chain(clip)}format=yuva420p[{tag}0]"]
     current = f"[{tag}0]"
-    fx = effect_chain(clip, preview=preview, timing=timing)
+    d_masks = delogo_masks or {}
+    fx = "" if d_masks else effect_chain(clip, preview=preview, timing=timing)
+    has_fx = bool(d_masks) or bool(fx)
     mask = clip.mask if has_mask(clip) and shape else None
 
     if mask is not None:
         uses: list[str] = []
-        if fx and mask.effects_area != "all":
+        if has_fx and mask.effects_area != "all":
             uses.append("fx")
         if not (mask.show_inside and mask.show_outside):
             uses.append("vis")
@@ -885,7 +1167,15 @@ def clip_graph(
 
         if "fx" in matte_for:
             parts.append(f"{current}split[{tag}o][{tag}e]")
-            parts.append(f"[{tag}e]{fx}format=yuva420p[{tag}f]")
+            if d_masks:
+                parts.extend(
+                    _apply_effects_graph(
+                        clip, f"[{tag}e]", f"[{tag}f]", f"{tag}fx",
+                        preview=preview, timing=timing, delogo_masks=d_masks,
+                    )
+                )
+            else:
+                parts.append(f"[{tag}e]{fx}format=yuva420p[{tag}f]")
             area = matte_for["fx"]
             if mask.effects_area == "outside":
                 parts.append(f"{area}lut=c0='255-val'[{tag}fo]")
@@ -893,8 +1183,16 @@ def clip_graph(
             parts.append(_multiply(f"[{tag}f]", area, f"[{tag}fm]", f"{tag}f"))
             parts.append(f"[{tag}o][{tag}fm]overlay=format=auto:shortest=1,format=yuva420p[{tag}2]")
             current = f"[{tag}2]"
-        elif fx:
-            parts.append(f"{current}{fx}format=yuva420p[{tag}2]")
+        elif has_fx:
+            if d_masks:
+                parts.extend(
+                    _apply_effects_graph(
+                        clip, current, f"[{tag}2]", f"{tag}fx",
+                        preview=preview, timing=timing, delogo_masks=d_masks,
+                    )
+                )
+            else:
+                parts.append(f"{current}{fx}format=yuva420p[{tag}2]")
             current = f"[{tag}2]"
 
         if "vis" in matte_for:
@@ -907,8 +1205,16 @@ def clip_graph(
                 visible = f"[{tag}vo]"
             parts.append(_multiply(current, visible, f"[{tag}3]", f"{tag}v"))
             current = f"[{tag}3]"
-    elif fx:
-        parts.append(f"{current}{fx}format=yuva420p[{tag}2]")
+    elif has_fx:
+        if d_masks:
+            parts.extend(
+                _apply_effects_graph(
+                    clip, current, f"[{tag}2]", f"{tag}fx",
+                    preview=preview, timing=timing, delogo_masks=d_masks,
+                )
+            )
+        else:
+            parts.append(f"{current}{fx}format=yuva420p[{tag}2]")
         current = f"[{tag}2]"
 
     if crop_animated(clip):

@@ -152,13 +152,27 @@ export const EFFECTS: EffectKind[] = [
     type: 'delogo',
     name: 'Ретушь области',
     target: 'video',
-    hint: 'Аккуратно закрашивает выбранный прямоугольник цветом от краёв — подходит для логотипов, надписей и лишних деталей',
+    hint: 'Аккуратно закрашивает выбранную область цветом от краёв — подходит для логотипов, надписей и лишних деталей',
     params: [
-      { key: 'show', label: 'Показать область в кадре — её можно тянуть мышью за края и середину', kind: 'check', default: 1 },
-      { key: 'left', label: 'Слева', min: 0, max: 100, step: 0.5, unit: '%', default: 75 },
-      { key: 'top', label: 'Сверху', min: 0, max: 100, step: 0.5, unit: '%', default: 5 },
-      { key: 'width', label: 'Ширина', min: 1, max: 100, step: 0.5, unit: '%', default: 20 },
-      { key: 'height', label: 'Высота', min: 1, max: 100, step: 0.5, unit: '%', default: 12 },
+      { key: 'show', label: 'Показать область в кадре — её можно тянуть мышью', kind: 'check', default: 1 },
+      {
+        key: 'shape',
+        label: 'Форма',
+        kind: 'choice',
+        default: 'rect',
+        options: [
+          { value: 'rect', label: 'Прямоугольник', hint: 'Обычная прямоугольная область' },
+          {
+            value: 'polygon',
+            label: 'Своя форма',
+            hint: 'Многоугольник: клик по границе добавляет точку, тяните точки, правый клик по точке удаляет её',
+          },
+        ],
+      },
+      { key: 'left', label: 'Слева', min: 0, max: 100, step: 0.5, unit: '%', default: 75, showIf: { key: 'shape', value: 'rect' } },
+      { key: 'top', label: 'Сверху', min: 0, max: 100, step: 0.5, unit: '%', default: 5, showIf: { key: 'shape', value: 'rect' } },
+      { key: 'width', label: 'Ширина', min: 1, max: 100, step: 0.5, unit: '%', default: 20, showIf: { key: 'shape', value: 'rect' } },
+      { key: 'height', label: 'Высота', min: 1, max: 100, step: 0.5, unit: '%', default: 12, showIf: { key: 'shape', value: 'rect' } },
     ],
   },
   {
@@ -315,6 +329,59 @@ export function targetOf(kind: string): EffectTarget | null {
   if (kind === 'audio') return 'audio'
   if (kind === 'video' || kind === 'image' || kind === 'effect') return 'video'
   return null
+}
+
+/** Разбирает вершины многоугольника «Ретуши области» (в долях кадра 0..1). */
+export function parseDelogoPoints(effect: { params?: Record<string, number | string> }): [number, number][] {
+  const raw = String(effect.params?.points ?? '').trim()
+  if (raw) {
+    const parsed: [number, number][] = []
+    for (const part of raw.split(';')) {
+      const [xs, ys] = part.split(',')
+      const x = Number(xs)
+      const y = Number(ys)
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        parsed.push([Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))])
+      }
+    }
+    if (parsed.length >= 3) return parsed
+  }
+  const pct = (key: string, fallback: number) => {
+    const val = Number(effect.params?.[key])
+    return Number.isFinite(val) ? Math.min(1, Math.max(0, val / 100)) : fallback
+  }
+  const l = pct('left', 0.75)
+  const t = pct('top', 0.05)
+  const w = Math.max(0.01, Math.min(1 - l, pct('width', 0.2)))
+  const h = Math.max(0.01, Math.min(1 - t, pct('height', 0.12)))
+  return [
+    [l, t],
+    [l + w, t],
+    [l + w, t + h],
+    [l, t + h],
+  ]
+}
+
+export function serializeDelogoPoints(points: [number, number][]): string {
+  return points.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(';')
+}
+
+/** Возвращает обновлённые параметры ретуши: вершины и охватывающий прямоугольник в процентах. */
+export function delogoPointsParams(points: [number, number][]): Record<string, number | string> {
+  const xs = points.map((p) => p[0])
+  const ys = points.map((p) => p[1])
+  const l = Math.min(...xs)
+  const t = Math.min(...ys)
+  const r = Math.max(...xs)
+  const b = Math.max(...ys)
+  const pct = (val: number) => Math.round(val * 10000) / 100
+  return {
+    left: pct(l),
+    top: pct(t),
+    width: Math.max(1, pct(r - l)),
+    height: Math.max(1, pct(b - t)),
+    points: serializeDelogoPoints(points),
+  }
 }
 
 /** Настройки эффекта по умолчанию. */

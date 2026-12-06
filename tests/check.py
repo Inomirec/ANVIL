@@ -506,6 +506,40 @@ def server_checks(media: dict[str, Path]) -> None:
               s_ef_d == 200 and isinstance(d_ef_d, dict) and abs(d_ef_d.get("span", 0) - 3.5) < 0.01,
               f"код {s_ef_d}: {str(d_ef_d)[:200]}")
 
+        multi_fx_proj = {
+            "width": 640, "height": 360, "fps": 30, "masterVolume": 1.0, "loudnorm": False,
+            "tracks": [
+                {"id": "mv", "kind": "video", "level": 0, "name": "Видео", "clips": [
+                    {
+                        "id": "mv1", "source": str(media["video"]), "kind": "video",
+                        "start": 0.0, "duration": 2.0,
+                        "effects": [
+                            {"id": "d_rect", "type": "delogo", "on": True,
+                             "params": {"left": 5, "top": 5, "width": 20, "height": 15, "shape": "rect"}},
+                            {"id": "d_poly", "type": "delogo", "on": True,
+                             "params": {"shape": "polygon", "left": 55, "top": 55, "width": 30, "height": 30,
+                                        "points": "0.55,0.55;0.82,0.58;0.85,0.82;0.65,0.85;0.52,0.72"}},
+                            {"id": "b1", "type": "blur", "on": True, "params": {"strength": 4}},
+                            {"id": "b2", "type": "blur", "on": True, "params": {"strength": 8}},
+                        ],
+                        "anim": {
+                            "fx.b1.strength": [{"t": 0.0, "v": 2.0}, {"t": 1.5, "v": 10.0}],
+                            "fx.b2.strength": [{"t": 0.0, "v": 12.0}, {"t": 1.5, "v": 3.0}],
+                        },
+                    },
+                ]},
+            ],
+        }
+        s_mf_f, d_mf_f = server.call("POST", "/api/compose/frame", {"project": multi_fx_proj, "at": 1.0, "preview_width": 640})
+        check("монтаж: два delogo (прямоугольник + полигон) и два blur с разными ключами — кадр",
+              s_mf_f == 200 and isinstance(d_mf_f, bytes) and len(d_mf_f) > 1000, f"код {s_mf_f}")
+        s_mf_d, d_mf_d = server.call("POST", "/api/compose/draft", {
+            "project": multi_fx_proj, "at": 0, "span": 2.0, "total": 2.0, "height": 360,
+        })
+        check("монтаж: два delogo (прямоугольник + полигон) и два blur с разными ключами — видео",
+              s_mf_d == 200 and isinstance(d_mf_d, dict) and abs(d_mf_d.get("span", 0) - 2.0) < 0.01,
+              f"код {s_mf_d}: {str(d_mf_d)[:200]}")
+
         print("\n== Очередь после вылета")
         survive_crash(server, media)
         server = Server()

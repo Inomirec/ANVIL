@@ -246,6 +246,7 @@ export function ImageLayersSection({
     <Section
       title="Слои"
       id="image.layers"
+      hideActionWhenFolded
       summary={`${layers.length} · ${activeLayer.name}`}
       action={
         <div className="flex items-center gap-1">

@@ -444,6 +444,7 @@ export function Section({
   title,
   children,
   action,
+  hideActionWhenFolded = false,
   id,
   summary,
   hint,
@@ -452,6 +453,7 @@ export function Section({
   title: string
   children: ReactNode
   action?: ReactNode
+  hideActionWhenFolded?: boolean
   /** Ключ для запоминания свёрнутости. Без него раздел не сворачивается. */
   id?: string
   /** Что показать у заголовка, пока раздел свёрнут. */
@@ -515,7 +517,7 @@ export function Section({
         ) : (
           heading
         )}
-        {action}
+        {(!folded || !hideActionWhenFolded) && action}
       </header>
       {!folded && children}
     </section>

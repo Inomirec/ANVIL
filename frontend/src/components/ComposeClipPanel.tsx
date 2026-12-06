@@ -30,8 +30,11 @@ import {
 import { POINTS, shownAt, valueAt, withoutGroup } from '../composeAnim'
 import {
   EFFECTS,
+  delogoPointsParams,
   effectKind,
   effectParams,
+  parseDelogoPoints,
+  serializeDelogoPoints,
   targetOf,
   type EffectTarget,
 } from '../composeEffects'
@@ -87,18 +90,27 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
 
       {sound && <SoundCard clip={sound} />}
 
-      {parts.map((part) => (
-        <div key={part.clip.id} className="space-y-2">
-          {both && (part.clip.effects ?? []).length > 0 && (
-            <h4 className="pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
-              {part.title}
-            </h4>
-          )}
-          {(part.clip.effects ?? []).map((effect) => (
-            <EffectCard key={effect.id} clipId={part.clip.id} effect={effect} />
-          ))}
-        </div>
-      ))}
+      {parts.map((part) => {
+        const list = part.clip.effects ?? []
+        const ordinals = effectOrdinals(list)
+        return (
+          <div key={part.clip.id} className="space-y-2">
+            {both && list.length > 0 && (
+              <h4 className="pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+                {part.title}
+              </h4>
+            )}
+            {list.map((effect) => (
+              <EffectCard
+                key={effect.id}
+                clipId={part.clip.id}
+                effect={effect}
+                ordinal={ordinals.get(effect.id)}
+              />
+            ))}
+          </div>
+        )
+      })}
 
       {/* Эффектов пока нет — колонка не должна выглядеть пустой и сломанной. */}
       {!parts.some((part) => (part.clip.effects ?? []).length) && (
@@ -109,6 +121,22 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
       )}
     </div>
   )
+}
+
+/** Считает порядковый номер эффекта среди эффектов того же типа (или undefined, если он один). */
+function effectOrdinals(effects: ClipEffect[]): Map<string, number> {
+  const totals = new Map<string, number>()
+  for (const e of effects) totals.set(e.type, (totals.get(e.type) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  const result = new Map<string, number>()
+  for (const e of effects) {
+    if ((totals.get(e.type) ?? 0) > 1) {
+      const n = (seen.get(e.type) ?? 0) + 1
+      seen.set(e.type, n)
+      result.set(e.id, n)
+    }
+  }
+  return result
 }
 
 /**
@@ -147,9 +175,17 @@ export function ComposeTrackFxPanel({ trackId }: { trackId: string }) {
         Действуют на каждый клип этой дорожки — и на те, что положите на неё
         потом. Свои эффекты клипа идут раньше.
       </p>
-      {effects.map((effect) => (
-        <EffectCard key={effect.id} clipId={track.id} effect={effect} />
-      ))}
+      {(() => {
+        const ordinals = effectOrdinals(effects)
+        return effects.map((effect) => (
+          <EffectCard
+            key={effect.id}
+            clipId={track.id}
+            effect={effect}
+            ordinal={ordinals.get(effect.id)}
+          />
+        ))
+      })()}
       <button
         type="button"
         className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line-soft bg-surface-2 px-2 text-[11.5px] text-ink-dim transition-colors hover:border-line hover:text-ink"
@@ -716,7 +752,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
  * Подсказок при наведении нет: настройки названы понятно, а всплывающие
  * описания мешали, пока подбираешь значение.
  */
-function EffectCard({ clipId, effect }: { clipId: string; effect: ClipEffect }) {
+function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipEffect; ordinal?: number }) {
   const updateEffect = useCompose((state) => state.updateEffect)
   const removeEffect = useCompose((state) => state.removeEffect)
   const mark = useCompose((state) => state.mark)
@@ -755,7 +791,7 @@ function EffectCard({ clipId, effect }: { clipId: string; effect: ClipEffect }) 
             effect.on ? 'text-ink' : 'text-ink-faint line-through'
           }`}
         >
-          {kind.name}
+          {ordinal ? `${kind.name} #${ordinal}` : kind.name}
         </button>
         <button
           type="button"
@@ -807,18 +843,33 @@ function EffectCard({ clipId, effect }: { clipId: string; effect: ClipEffect }) 
               )
             }
             if (param.kind === 'choice') {
+              const cols = Math.min(3, Math.max(1, (param.options ?? []).length))
               return (
                 <div key={param.key} className="space-y-1">
                   <span className="block text-[11.5px] text-ink-dim">{param.label}</span>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-3/40 p-0.5">
+                  <div
+                    className="grid gap-1 rounded-lg bg-surface-3/40 p-0.5"
+                    style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+                  >
                     {(param.options ?? []).map((option) => (
                       <button
                         key={option.value}
                         type="button"
                         title={option.hint}
-                        onClick={() =>
+                        onClick={() => {
+                          mark()
+                          if (
+                            effect.type === 'delogo' &&
+                            param.key === 'shape' &&
+                            option.value === 'polygon' &&
+                            !String(effect.params.points ?? '').trim()
+                          ) {
+                            const initPts = serializeDelogoPoints(parseDelogoPoints(effect))
+                            updateEffect(clipId, effect.id, { params: { shape: 'polygon', points: initPts } })
+                            return
+                          }
                           updateEffect(clipId, effect.id, { params: { [param.key]: option.value } })
-                        }
+                        }}
                         className={`rounded-md py-1 text-[11px] transition-colors ${
                           String(value) === option.value
                             ? 'bg-surface-3 text-ink shadow-sm'
@@ -902,6 +953,26 @@ function EffectCard({ clipId, effect }: { clipId: string; effect: ClipEffect }) 
               </div>
             )
           })}
+          {effect.type === 'delogo' && String(effect.params.shape ?? 'rect') === 'polygon' && (
+            <div className="space-y-1.5 pt-0.5">
+              <p className="text-[10.5px] leading-snug text-ink-faint">
+                Клик по границе добавляет точку · тяните вершины · правый клик по точке удаляет её
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  mark()
+                  const resetRect = delogoPointsParams(
+                    parseDelogoPoints({ params: { ...effect.params, points: '' } }),
+                  )
+                  updateEffect(clipId, effect.id, { params: resetRect })
+                }}
+                className="text-[11px] text-accent-soft hover:underline"
+              >
+                Сбросить в прямоугольник
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -980,6 +1051,15 @@ function StabilizeState({ clipId, effect }: { clipId: string; effect: ClipEffect
  * клипу помечены и не добавляются второй раз: два одинаковых эффекта подряд
  * — это просто один посильнее.
  */
+const SINGLETON_EFFECTS = new Set(['stabilize', 'blurfill'])
+
+/**
+ * Окно выбора эффекта — посреди экрана.
+ *
+ * Эффекты разложены по тому, к чему применяются. Большинство эффектов
+ * можно добавлять несколько раз (например, разные области ретуши или
+ * размытия с отдельными ключами).
+ */
 export function EffectPicker({
   open,
   onClose,
@@ -1007,34 +1087,56 @@ export function EffectPicker({
         {groups.map((group) => {
           const part = parts.find((item) => item.target === group.target)
           if (!part) return null
-          const taken = new Set((part.clip.effects ?? []).map((effect) => effect.type))
+          const counts = new Map<string, number>()
+          for (const item of part.clip.effects ?? []) {
+            counts.set(item.type, (counts.get(item.type) ?? 0) + 1)
+          }
           return (
             <div key={group.target} className="space-y-2">
               <h4 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
                 {group.title}
               </h4>
               <div className="grid grid-cols-3 gap-2">
-                {EFFECTS.filter((effect) => effect.target === group.target && !exclude.includes(effect.type)).map((effect) => (
-                  <button
-                    key={effect.type}
-                    type="button"
-                    disabled={taken.has(effect.type)}
-                    onClick={() => {
-                      const defaults =
-                        effect.type === 'delogo' && placedEffectLayer
-                          ? { left: 0, top: 0, width: 100, height: 100, show: 0 }
-                          : effectParams(effect.type)
-                      addEffect(part.clip.id, effect.type, defaults)
-                      onClose()
-                    }}
-                    className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <span className="block text-[13px] font-medium text-ink">{effect.name}</span>
-                    <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
-                      {taken.has(effect.type) ? 'Уже добавлен' : effect.hint}
-                    </span>
-                  </button>
-                ))}
+                {EFFECTS.filter((effect) => effect.target === group.target && !exclude.includes(effect.type)).map((effect) => {
+                  const count = counts.get(effect.type) ?? 0
+                  const blocked = SINGLETON_EFFECTS.has(effect.type) && count > 0
+                  return (
+                    <button
+                      key={effect.type}
+                      type="button"
+                      disabled={blocked}
+                      onClick={() => {
+                        let defaults =
+                          effect.type === 'delogo' && placedEffectLayer
+                            ? { left: 0, top: 0, width: 100, height: 100, show: 0, shape: 'rect' }
+                            : effectParams(effect.type)
+                        if (effect.type === 'delogo' && !placedEffectLayer && count > 0) {
+                          const shift = (count % 5) * 6
+                          defaults = {
+                            ...defaults,
+                            left: Math.max(4, Math.min(76, 75 - shift)),
+                            top: Math.max(4, Math.min(82, 5 + shift)),
+                          }
+                        }
+                        addEffect(part.clip.id, effect.type, defaults)
+                        onClose()
+                      }}
+                      className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                        <span className="truncate">{effect.name}</span>
+                        {count > 0 && !blocked && (
+                          <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft">
+                            ×{count + 1}
+                          </span>
+                        )}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
+                        {blocked ? 'Уже добавлен' : effect.hint}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )

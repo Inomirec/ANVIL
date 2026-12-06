@@ -1772,7 +1772,7 @@ async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int
     # Маски — тоже картинки, рисуются здесь же и по той же причине.
     # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
     # её размеру маска и считается.
-    if clip.kind in {"color", "effect"} and effects.has_mask(clip):
+    if clip.kind in {"color", "effect"} and (effects.has_mask(clip) or effects.has_polygon_delogo(clip)):
         if clip.kind == "color" and clip.fill_image:
             clip.source_width, clip.source_height = _image_size(clip.fill_image)
         else:
@@ -2242,9 +2242,19 @@ def build_segment(
                 if effects.has_mask(clip) and clip.mask_image:
                     masks.append((clip.mask_image, max(0.0, at - clip.start)))
                     shape = f"@MASK{len(masks) - 1}@"
+                delogo_masks: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+                if effects.has_polygon_delogo(clip):
+                    dw, dh = effects.mask_size(clip)
+                    for ef in clip.effects:
+                        if ef.on and ef.type == "delogo":
+                            spec = effects.delogo_polygon_spec(ef, dw, dh)
+                            if spec:
+                                d_box, d_path = spec
+                                masks.append((str(d_path), 0.0))
+                                delogo_masks[ef.id] = (d_box, f"@MASK{len(masks) - 1}@")
                 chain.append(effects.clip_graph(
                     clip, pre_label + shrink, f"[pre{index}]", f"k{index}",
-                    shape=shape, preview=preview, timing=timing,
+                    shape=shape, preview=preview, timing=timing, delogo_masks=delogo_masks,
                 ))
                 pre_label = f"[pre{index}]"
                 pre_chain = ""
@@ -2304,16 +2314,6 @@ def build_segment(
             audio_labels.append(f"[a{index}]")
         index += 1
 
-    # Входы масок — после входов клипов. Картинка маски повторяется весь
-    # отрезок: клип сам решает, сколько её взять.
-    for number, (image, skip) in enumerate(masks):
-        if image.endswith(".mkv"):
-            # Маска-ролик: с того места клипа, с которого читается сам клип.
-            inputs += ["-ss", f"{skip:.4f}", "-t", f"{span:.3f}", "-i", image]
-        else:
-            inputs += ["-loop", "1", "-t", f"{span:.3f}", "-i", image]
-        chain = [part.replace(f"@MASK{number}@", f"[{index + number}:v]") for part in chain]
-
     # Слои снизу вверх. eof_action=pass — кончившийся клип просто перестаёт
     # показываться, а не обрывает всю картинку.
     layer = "[bg]"
@@ -2347,22 +2347,38 @@ def build_segment(
             timing_ef = effects.Timing(
                 skip=max(0.0, at - clip.start), take=take_ef, fps=fps, tag=f"ef{number}", offset=offset_ef,
             )
-            fx_chain = effects.effect_patch_chain(
-                clip, pw, ph, cw, ch, dx, dy,
-                preview=preview, timing=timing_ef, scale_ratio=scale_ratio,
-            )
-            if not fx_chain:
-                continue
+            if effects.has_polygon_delogo(clip):
+                def _reg_mask(mask_path: Path) -> str:
+                    masks.append((str(mask_path), 0.0))
+                    return f"@MASK{len(masks) - 1}@"
 
-            chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
-            p_steps: list[str] = []
-            if cw < width or ch < height:
-                p_steps.append(f"crop={cw}:{ch}:{px0}:{py0}")
-            p_steps.append(fx_chain)
-            if cw != pw or ch != ph:
-                p_steps.append(f"crop={pw}:{ph}:{dx}:{dy}")
-            p_steps.append("format=gbrap")
-            chain.append(f"[esrc{number}]" + ",".join(p_steps) + f"[ep{number}]")
+                patch_steps = effects.effect_patch_graph(
+                    clip, f"[esrc{number}]", f"[ep{number}]", f"efp{number}",
+                    pw, ph, cw, ch, dx, dy, px0, py0, width, height,
+                    preview=preview, timing=timing_ef, scale_ratio=scale_ratio,
+                    register_mask=_reg_mask,
+                )
+                if not patch_steps:
+                    continue
+                chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
+                chain.extend(patch_steps)
+            else:
+                fx_chain = effects.effect_patch_chain(
+                    clip, pw, ph, cw, ch, dx, dy,
+                    preview=preview, timing=timing_ef, scale_ratio=scale_ratio,
+                )
+                if not fx_chain:
+                    continue
+
+                chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
+                p_steps: list[str] = []
+                if cw < width or ch < height:
+                    p_steps.append(f"crop={cw}:{ch}:{px0}:{py0}")
+                p_steps.append(fx_chain)
+                if cw != pw or ch != ph:
+                    p_steps.append(f"crop={pw}:{ph}:{dx}:{dy}")
+                p_steps.append("format=gbrap")
+                chain.append(f"[esrc{number}]" + ",".join(p_steps) + f"[ep{number}]")
             cur_p = f"[ep{number}]"
 
             has_ef_mask = bool(effects.has_mask(clip) and shape_ef)
@@ -2421,6 +2437,15 @@ def build_segment(
             f"{layer}{label}overlay=eof_action=pass:shortest=0:format=gbrp{place}{nxt}"
         )
         layer = nxt
+
+    # Входы масок — после входов клипов и после сбора корректирующих слоёв.
+    # Картинка маски повторяется весь отрезок: клип сам решает, сколько её взять.
+    for number, (image, skip) in enumerate(masks):
+        if image.endswith(".mkv"):
+            inputs += ["-ss", f"{skip:.4f}", "-t", f"{span:.3f}", "-i", image]
+        else:
+            inputs += ["-loop", "1", "-t", f"{span:.3f}", "-i", image]
+        chain = [part.replace(f"@MASK{number}@", f"[{index + number}:v]") for part in chain]
 
     if audio_labels:
         mixed = (
