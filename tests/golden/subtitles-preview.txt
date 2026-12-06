@@ -22,7 +22,7 @@ error
 -i
 <DATA>\texts\<HASH>.png
 -filter_complex
-color=c=black:s=640x360:r=30:d=4.000,format=gbrp[bg];[0:v]scale=640:360:force_original_aspect_ratio=decrease:flags=lanczos,format=yuva420p,pad=640:360:-1:-1:color=black@0,setsar=1,fps=30,trim=end_frame=120,setpts=PTS-STARTPTS+round(0.000000/TB)[v0];[0:a]aresample=48000[a0];[1:v]format=gbrap,fps=30,trim=start=0.0000,setpts=PTS-STARTPTS,setsar=1,trim=end_frame=60,setpts=PTS-STARTPTS+round(0.000000/TB)[v1];[2:v]format=gbrap,setsar=1,fps=30,trim=end_frame=60,setpts=PTS-STARTPTS+round(2.000000/TB)[v2];[bg][v0]overlay=eof_action=pass:shortest=0:format=gbrp[s0];[s0][v1]overlay=eof_action=pass:shortest=0:format=gbrp[s1];[s1][v2]overlay=eof_action=pass:shortest=0:format=gbrp[s2];[a0]amix=inputs=1:normalize=0:duration=longest[aout];[s2]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]
+color=c=black:s=640x360:r=30:d=4.000,format=gbrp[bg];[0:v]scale=640:360:force_original_aspect_ratio=decrease:flags=lanczos,format=yuva420p,pad=640:360:-1:-1:color=black@0,setsar=1,fps=30,trim=end_frame=120,setpts=PTS-STARTPTS+round(0.000000/TB)[v0];[0:a]aresample=48000,asetpts=N/SR/TB[a0];[1:v]format=gbrap,fps=30,trim=start=0.0000,setpts=PTS-STARTPTS,setsar=1,trim=end_frame=60,setpts=PTS-STARTPTS+round(0.000000/TB)[v1];[2:v]format=gbrap,setsar=1,fps=30,trim=end_frame=60,setpts=PTS-STARTPTS+round(2.000000/TB)[v2];[bg][v0]overlay=eof_action=pass:shortest=0:format=gbrp[s0];[s0][v1]overlay=eof_action=pass:shortest=0:format=gbrp[s1];[s1][v2]overlay=eof_action=pass:shortest=0:format=gbrp[s2];[a0]amix=inputs=1:normalize=0:duration=longest,asetpts=N/SR/TB[aout];[s2]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]
 -map
 [vout]
 -colorspace

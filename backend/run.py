@@ -153,38 +153,50 @@ def show_running_instance(host: str, port: int) -> bool:
 def bring_to_front(window) -> bool:
     """Разворачивает окно и кладёт его поверх остальных.
 
-    Окно уже закрыто, а процесс почему-то жив — значит, эта копия застряла на
-    выходе и только держит порт: новый запуск видит «уже запущено» и ничего
-    не открывает. Такая копия завершается сама, а вторая получает «нет» и
-    открывает программу как обычно.
+    Окно уже закрыто или не отвечает/исчезло, а процесс почему-то жив — значит,
+    эта копия застряла и только держит порт: новый запуск видит «уже запущено»
+    и ничего не открывает. Такая копия завершается сама, а вторая получает
+    «нет» и открывает программу как обычно.
     """
     log = logging.getLogger("anvil")
-    form = getattr(window, "native", None)
-    if sys.platform == "win32" and form is not None and bool(getattr(form, "IsDisposed", False)):
-        log.warning("окно уже закрыто, а программа не завершилась — завершаю её")
-        threading.Timer(0.5, lambda: os._exit(0)).start()
+
+    def kill_stuck(reason: str) -> bool:
+        log.warning("%s — завершаю зависшую копию", reason)
+        threading.Timer(0.2, lambda: os._exit(0)).start()
         return False
+
+    form = getattr(window, "native", None)
+    if sys.platform == "win32":
+        if form is None or bool(getattr(form, "IsDisposed", False)):
+            return kill_stuck("окно уже закрыто, а программа не завершилась")
+        try:
+            # .NET отдаёт дескриптор как IntPtr — числом он становится только
+            # через ToInt64(), обычный int() на нём спотыкается.
+            handle = int(form.Handle.ToInt64())
+        except Exception:
+            handle = 0
+        user32 = ctypes.windll.user32
+        if not handle or not user32.IsWindow(handle):
+            return kill_stuck("окна больше нет, хотя процесс ещё жив")
+        with contextlib.suppress(Exception):
+            window.restore()
+        with contextlib.suppress(Exception):
+            window.show()
+        try:
+            user32.ShowWindow(handle, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(handle)
+        except Exception:
+            log.warning("не удалось поднять окно", exc_info=True)
+            return kill_stuck("не удалось поднять окно")
+        if not user32.IsWindow(handle) or not user32.IsWindowVisible(handle):
+            return kill_stuck("окно не отображается, хотя процесс ещё жив")
+        log.info("окно поднято по просьбе второй копии")
+        return True
+
     with contextlib.suppress(Exception):
         window.restore()
     with contextlib.suppress(Exception):
         window.show()
-
-    if sys.platform != "win32":
-        return
-    try:
-        form = getattr(window, "native", None)
-        # .NET отдаёт дескриптор как IntPtr — числом он становится только
-        # через ToInt64(), обычный int() на нём спотыкается.
-        handle = int(form.Handle.ToInt64()) if form is not None else 0
-        if not handle:
-            log.warning("окно есть, а его дескриптора нет — поднять не получится")
-            return
-        user32 = ctypes.windll.user32
-        user32.ShowWindow(handle, 9)  # SW_RESTORE
-        user32.SetForegroundWindow(handle)
-        log.info("окно поднято по просьбе второй копии")
-    except Exception:
-        log.warning("не удалось поднять окно", exc_info=True)
     return True
 
 

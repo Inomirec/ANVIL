@@ -252,6 +252,8 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     const saved = Number(localStorage.getItem('sgh.composeVolume'))
     return Number.isFinite(saved) && saved > 0 ? Math.min(1, saved) : 0.8
   })
+  const volumeRef = useRef(volume)
+  volumeRef.current = volume
 
   const [quality, setQuality] = useState<PreviewQuality>(() => {
     const saved = localStorage.getItem(QUALITY_KEY)
@@ -318,6 +320,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       left.fftSize = 1024
       right.fftSize = 1024
       const gain = ctx.createGain()
+      gain.gain.value = volumeRef.current
       splitter.connect(left, 0)
       splitter.connect(right, 1)
       gain.connect(ctx.destination)
@@ -384,9 +387,10 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       const edit = usePreviewReady.getState().edit
       try {
         const asked = qualityRef.current
+        const proj = snapshot(at, Math.min(length, (loopRange(from)?.end ?? Infinity) - at))
         const data = await api.composeDraft(
           {
-          project: snapshot(at, Math.min(length, (loopRange(from)?.end ?? Infinity) - at)),
+          project: proj,
           at,
           // Кусок, на котором кончается круг повтора, — ровно до его конца.
           span: Math.min(length, (loopRange(from)?.end ?? Infinity) - at),
@@ -415,7 +419,11 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         // заново, уже мельче, а просмотр всё это время стоял на чёрном.
         const spent = (performance.now() - started) / 1000
         // Во сколько раз сборка быстрее показа — по ней растут куски разгона.
-        speed.current = data.span / Math.max(spent, 0.05)
+        // Пустой кусок без клипов собирается мгновенно и не должен ложно
+        // разгонять длину следующего куска, где уже лежит видео.
+        if (proj.tracks.some((track) => track.clips.length > 0)) {
+          speed.current = data.span / Math.max(spent, 0.05)
+        }
         if (asked === 'auto' && spent > data.span * SLOW_SHARE && height.current > MIN_HEIGHT) {
           height.current = Math.max(MIN_HEIGHT, Math.round(height.current / 1.5))
           // Следующие куски будут мельче; этот — играет как есть.

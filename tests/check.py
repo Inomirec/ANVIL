@@ -25,11 +25,13 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -356,6 +359,32 @@ def server_checks(media: dict[str, Path]) -> None:
         status, data = server.call("POST", "/api/compose/draft", {"project": project, "at": 0, "span": 2, "total": 6, "height": 360})
         check("кусок просмотра", status == 200 and isinstance(data, dict) and abs(data.get("span", 0) - 2) < 0.01,
               f"код {status}: {str(data)[:200]}")
+
+        gap_proj = {
+            "width": 640, "height": 360, "fps": 30, "quality": 360, "shape": "16:9", "turned": False, "custom": False,
+            "tracks": [{"id": "gv", "kind": "video", "level": 1, "name": "Видео", "clips": [
+                {"id": "gc1", "source": str(media["video"]), "kind": "video",
+                 "start": 1.5, "duration": 2.5, "sourceIn": 1.0, "sourceDuration": 4.0, "hasAudio": True},
+            ]}],
+        }
+        sg, dg = server.call("POST", "/api/compose/draft", {
+            "project": gap_proj, "at": 0, "span": 4.0, "total": 4.0, "height": 360,
+        })
+        wav_ok = False
+        wav_msg = f"код {sg}"
+        if sg == 200 and isinstance(dg, dict) and dg.get("audio"):
+            sa, raw_wav = server.call("GET", dg["audio"])
+            if sa == 200 and isinstance(raw_wav, (bytes, bytearray)):
+                with wave.open(io.BytesIO(raw_wav)) as w:
+                    sr, ch = w.getframerate(), w.getnchannels()
+                    pcm = struct.unpack(f"<{w.getnframes() * ch}h", w.readframes(w.getnframes()))
+                head_peak = max((abs(x) for x in pcm[:int(1.2 * sr * ch)]), default=0)
+                body_peak = max((abs(x) for x in pcm[int(2.0 * sr * ch):int(3.5 * sr * ch)]), default=0)
+                wav_ok = head_peak < 500 and body_peak > 500
+                wav_msg = f"до клипа={head_peak}, в клипе={body_peak}"
+            else:
+                wav_msg = f"wav код {sa}"
+        check("звук после пустого места и обрезки не пропадает", wav_ok, wav_msg)
         status, data = server.call("POST", "/api/compose/build", {
             "project": project, "output_dir": str(MEDIA / "монтаж"), "output_name": "Проверка",
             "render": {"video_codec": "h264", "speed_preset": "ultrafast", "crf": 30, "audio_codec": "aac"},

@@ -1934,12 +1934,13 @@ def audio_filter(clip: ComposeClip, at: float, offset: float, take: float) -> st
     предпросмотре середины клипа форма кривой может немного отличаться — на
     то, каким получится файл, это не влияет.
     """
-    parts = ["aresample=48000"]
+    parts = ["aresample=48000", "asetpts=N/SR/TB"]
     # Эффекты звука и «задом наперёд» — первыми: громкость и затухания
     # относятся уже к тому, что получилось.
     extra = effects.audio_chain(clip)
     if extra:
         parts.append(extra.rstrip(","))
+        parts.extend(("aresample=48000", "asetpts=N/SR/TB"))
     if abs(clip.volume - 1.0) > 1e-6:
         parts.append(f"volume={clip.volume:.3g}")
     pan = pan_filter(clip.pan)
@@ -1965,7 +1966,8 @@ def audio_filter(clip: ComposeClip, at: float, offset: float, take: float) -> st
 
     shift = round(offset * 1000)
     if shift:
-        parts.append(f"adelay={shift}|{shift}")
+        parts.append(f"adelay={shift}:all=1")
+        parts.append("asetpts=N/SR/TB")
     return ",".join(parts)
 
 
@@ -2436,10 +2438,12 @@ def build_segment(
             mixed += ",loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"
         if audio_only:
             # Тишина в конце отрезка тоже часть файла: без добивки звук
-            # кончился бы вместе с последним клипом. Время после сведения
-            # пересчитываем по числу отсчётов: у тишины от задержки его нет,
-            # и звуковой файл без картинки выходил длиной в секунду.
-            mixed += ",apad,asetpts=N/SR/TB"
+            # кончился бы вместе с последним клипом.
+            mixed += ",apad"
+        # Время после сведения пересчитываем по числу отсчётов: у тишины от
+        # adelay оно бывает пустым или уходит назад (особенно после -ss), из-за
+        # чего aac отбрасывал всю дорожку куска и звук пропадал.
+        mixed += ",asetpts=N/SR/TB"
         chain.append(mixed + "[aout]")
 
     args = [binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
