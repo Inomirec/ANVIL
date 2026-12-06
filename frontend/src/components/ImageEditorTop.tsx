@@ -26,6 +26,7 @@ import {
   drawBoxToCanvas,
   drawTextToCanvas,
   estimateTextRect,
+  getPatchImage,
   globalZ,
   hasVisiblePixels,
   layerIndexMap,
@@ -114,6 +115,11 @@ interface EditorTransformState {
   origin: Rect
   z: number
   beforeEdit: ImageEdit
+  flipped?: boolean
+  order?: number
+  hadMarquee?: boolean
+  beforeSelection?: Selection
+  beforeTextSel?: number | null
 }
 
 function expandRect(rect: Rect, margin: number): Rect {
@@ -132,6 +138,78 @@ function clampRectToCanvas(rect: Rect, width: number, height: number): Rect | nu
   const y2 = Math.min(height, Math.ceil(rect.y + rect.height))
   if (x2 <= x1 || y2 <= y1) return null
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+}
+
+/** Обрезает холст по минимальному прямоугольнику непрозрачных пикселей. */
+function cropCanvasToOpaque(canvas: HTMLCanvasElement): { png: string; rect: Rect } | null {
+  const ctx = canvas.getContext('2d')
+  if (!ctx || !canvas.width || !canvas.height) return null
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  let minX = canvas.width
+  let minY = canvas.height
+  let maxX = -1
+  let maxY = -1
+  for (let y = 0; y < canvas.height; y += 1) {
+    const row = y * canvas.width * 4
+    for (let x = 0; x < canvas.width; x += 1) {
+      if (data[row + x * 4 + 3] > 0) {
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null
+  const rect = { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+  const out = document.createElement('canvas')
+  out.width = rect.width
+  out.height = rect.height
+  const octx = out.getContext('2d')
+  if (!octx) return null
+  octx.drawImage(canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height)
+  return { png: out.toDataURL('image/png'), rect }
+}
+
+/** Поворачивает или отражает растровый фрагмент (PNG) и возвращает новый data URL. */
+function transformPatchPng(
+  png: string,
+  op: 'cw' | 'ccw' | 'flipH' | 'flipV',
+  onDone: (nextPng: string) => void,
+): void {
+  const render = (img: HTMLImageElement) => {
+    const w = img.naturalWidth
+    const h = img.naturalHeight
+    if (!w || !h) return
+    const out = document.createElement('canvas')
+    out.width = op === 'cw' || op === 'ccw' ? h : w
+    out.height = op === 'cw' || op === 'ccw' ? w : h
+    const ctx = out.getContext('2d')
+    if (!ctx) return
+    if (op === 'cw') {
+      ctx.translate(out.width, 0)
+      ctx.rotate(Math.PI / 2)
+    } else if (op === 'ccw') {
+      ctx.translate(0, out.height)
+      ctx.rotate(-Math.PI / 2)
+    } else if (op === 'flipH') {
+      ctx.translate(out.width, 0)
+      ctx.scale(-1, 1)
+    } else {
+      ctx.translate(0, out.height)
+      ctx.scale(1, -1)
+    }
+    ctx.drawImage(img, 0, 0)
+    onDone(out.toDataURL('image/png'))
+  }
+  const cached = getPatchImage(png)
+  if (cached) {
+    render(cached)
+    return
+  }
+  const img = new Image()
+  img.onload = () => render(img)
+  img.src = png
 }
 
 function nextLayerName(layers: ImageLayer[]): string {
@@ -725,30 +803,166 @@ export function ImageEditor({
   )
 
   const startTransform = useCallback(() => {
-    if (!marquee || transformSession) return
-    const cutout = extractMarqueeCutout(edit, currentLayerId, marquee)
-    if (!cutout) return
-    const beforeEdit = edit
-    const erased = bakeVectorOverlapAndErase(edit, currentLayerId, cutout.rect)
-    const idx = layerIndexMap(erased).get(currentLayerId) ?? currentLayerIndex
-    const z = globalZ(idx, 9997)
-    onEditChange(erased)
-    setSelection(null)
-    setTextSel(null)
-    setTransformSession({
-      layerId: currentLayerId,
-      png: cutout.png,
-      rect: { ...cutout.rect },
-      origin: { ...cutout.rect },
-      z,
-      beforeEdit,
+    if (transformSession || !natural.width || !natural.height) return
+
+    const useMarquee = () => {
+      if (!marquee) return
+      const cutout = extractMarqueeCutout(edit, currentLayerId, marquee)
+      if (!cutout) return
+      const beforeEdit = edit
+      const erased = bakeVectorOverlapAndErase(edit, currentLayerId, cutout.rect)
+      const idx = layerIndexMap(erased).get(currentLayerId) ?? currentLayerIndex
+      const z = globalZ(idx, 9997)
+      onEditChange(erased)
+      setSelection(null)
+      setTextSel(null)
+      setTransformSession({
+        layerId: currentLayerId,
+        png: cutout.png,
+        rect: { ...cutout.rect },
+        origin: { ...cutout.rect },
+        z,
+        beforeEdit,
+        hadMarquee: true,
+        beforeSelection: selection,
+        beforeTextSel: textSel,
+      })
+    }
+
+    const useBox = (boxIndex: number) => {
+      const box = edit.boxes[boxIndex]
+      if (!box) return
+      const canvas = document.createElement('canvas')
+      canvas.width = natural.width
+      canvas.height = natural.height
+      const cctx = canvas.getContext('2d')
+      if (!cctx) return
+      drawBoxToCanvas(cctx, box)
+      const cutout = cropCanvasToOpaque(canvas)
+      if (!cutout) return
+      const beforeEdit = edit
+      const order = box.z ?? boxIndex + 1
+      const idx = layerIndexMap(edit).get(currentLayerId) ?? currentLayerIndex
+      const z = globalZ(idx, order)
+      const nextBoxes = edit.boxes.filter((_, i) => i !== boxIndex)
+      onEditChange({ ...edit, boxes: nextBoxes })
+      setSelection(null)
+      setTextSel(null)
+      setTransformSession({
+        layerId: currentLayerId,
+        png: cutout.png,
+        rect: { ...cutout.rect },
+        origin: { ...cutout.rect },
+        z,
+        order,
+        beforeEdit,
+        hadMarquee: false,
+        beforeSelection: selection,
+        beforeTextSel: textSel,
+      })
+    }
+
+    const useText = (textIndex: number) => {
+      const mark = texts[textIndex]
+      if (!mark?.text.trim()) return
+      const canvas = document.createElement('canvas')
+      canvas.width = natural.width
+      canvas.height = natural.height
+      const cctx = canvas.getContext('2d')
+      if (!cctx) return
+      drawTextToCanvas(cctx, mark)
+      const cutout = cropCanvasToOpaque(canvas)
+      if (!cutout) return
+      const beforeEdit = edit
+      const order = mark.z ?? textIndex + 1
+      const idx = layerIndexMap(edit).get(currentLayerId) ?? currentLayerIndex
+      const z = globalZ(idx, order)
+      const nextTexts = texts.filter((_, i) => i !== textIndex)
+      onEditChange({ ...edit, texts: nextTexts })
+      setSelection(null)
+      setTextSel(null)
+      setTransformSession({
+        layerId: currentLayerId,
+        png: cutout.png,
+        rect: { ...cutout.rect },
+        origin: { ...cutout.rect },
+        z,
+        order,
+        beforeEdit,
+        hadMarquee: false,
+        beforeSelection: selection,
+        beforeTextSel: textSel,
+      })
+    }
+
+    if (tool === 'select' && marquee) useMarquee()
+    else if (focusBox !== null) useBox(focusBox)
+    else if (focusText !== null) useText(focusText)
+    else if (marquee) useMarquee()
+  }, [
+    tool,
+    marquee,
+    focusBox,
+    focusText,
+    selection,
+    textSel,
+    texts,
+    transformSession,
+    natural.width,
+    natural.height,
+    edit,
+    currentLayerId,
+    currentLayerIndex,
+    extractMarqueeCutout,
+    bakeVectorOverlapAndErase,
+    onEditChange,
+  ])
+
+  const rotateTransform90 = useCallback(() => {
+    if (!transformSession) return
+    const expectedPng = transformSession.png
+    const op = edit.flipH ? 'ccw' : 'cw'
+    transformPatchPng(expectedPng, op, (nextPng) => {
+      setTransformSession((cur) => {
+        if (!cur || cur.png !== expectedPng) return cur
+        const cx = cur.rect.x + cur.rect.width / 2
+        const cy = cur.rect.y + cur.rect.height / 2
+        const nextW = cur.rect.height
+        const nextH = cur.rect.width
+        return {
+          ...cur,
+          png: nextPng,
+          rect: {
+            x: Math.round(cx - nextW / 2),
+            y: Math.round(cy - nextH / 2),
+            width: nextW,
+            height: nextH,
+          },
+          origin: {
+            ...cur.origin,
+            width: cur.origin.height,
+            height: cur.origin.width,
+          },
+        }
+      })
     })
-  }, [marquee, transformSession, edit, currentLayerId, currentLayerIndex, extractMarqueeCutout, bakeVectorOverlapAndErase, onEditChange])
+  }, [transformSession, edit.flipH])
+
+  const flipTransformH = useCallback(() => {
+    if (!transformSession) return
+    const expectedPng = transformSession.png
+    const op = orient.rotate === 90 || orient.rotate === 270 ? 'flipV' : 'flipH'
+    transformPatchPng(expectedPng, op, (nextPng) => {
+      setTransformSession((cur) =>
+        cur && cur.png === expectedPng ? { ...cur, png: nextPng, flipped: !cur.flipped } : cur,
+      )
+    })
+  }, [transformSession, orient.rotate])
 
   const commitTransform = useCallback(() => {
     if (!transformSession) return
     const ts = transformSession
-    const order = nextOrderInLayer(edit, ts.layerId)
+    const order = ts.order ?? nextOrderInLayer(edit, ts.layerId)
     const nextLayers = layersOf(edit).map((layer) =>
       layer.id === ts.layerId
         ? {
@@ -772,12 +986,14 @@ export function ImageEditor({
     setFuture([])
     onEditChange({ ...edit, layers: nextLayers })
     setTransformSession(null)
-    setMarquee(clampRectToCanvas(ts.rect, natural.width, natural.height))
+    setMarquee(ts.hadMarquee ? clampRectToCanvas(ts.rect, natural.width, natural.height) : null)
   }, [transformSession, edit, natural.width, natural.height, onEditChange])
 
   const cancelTransform = useCallback(() => {
     if (!transformSession) return
     onEditChange(transformSession.beforeEdit)
+    if (transformSession.beforeSelection !== undefined) setSelection(transformSession.beforeSelection)
+    if (transformSession.beforeTextSel !== undefined) setTextSel(transformSession.beforeTextSel)
     setTransformSession(null)
   }, [transformSession, onEditChange])
 
@@ -864,7 +1080,7 @@ export function ImageEditor({
 
       if (ctrl && isT) {
         event.preventDefault()
-        if (marquee && !transformSession) startTransform()
+        if (!transformSession && (marquee || focusBox !== null || focusText !== null)) startTransform()
       } else if (ctrl && isD) {
         event.preventDefault()
         setMarquee(null)
@@ -938,7 +1154,9 @@ export function ImageEditor({
     currentLayerId,
     currentLayerIndex,
     selection,
+    focusBox,
     focusText,
+    tool,
     marquee,
     transformSession,
     natural.width,
@@ -1378,8 +1596,16 @@ export function ImageEditor({
 
         <ToolGroup>
           <ToolButton
-            title="Повернуть на 90° по часовой стрелке"
+            title={
+              transformSession
+                ? 'Повернуть выделенную область на 90° по часовой стрелке'
+                : 'Повернуть на 90° по часовой стрелке'
+            }
             onClick={() => {
+              if (transformSession) {
+                rotateTransform90()
+                return
+              }
               commit()
               onEditChange({ ...edit, rotate: (((edit.rotate ?? 0) + 90) % 360) as Orient['rotate'] })
             }}
@@ -1387,9 +1613,17 @@ export function ImageEditor({
             <RotateCwSquare size={14} />
           </ToolButton>
           <ToolButton
-            active={Boolean(edit.flipH)}
-            title="Отразить по горизонтали"
+            active={transformSession ? Boolean(transformSession.flipped) : Boolean(edit.flipH)}
+            title={
+              transformSession
+                ? 'Отразить выделенную область по горизонтали'
+                : 'Отразить по горизонтали'
+            }
             onClick={() => {
+              if (transformSession) {
+                flipTransformH()
+                return
+              }
               commit()
               onEditChange({ ...edit, flipH: !edit.flipH })
             }}
