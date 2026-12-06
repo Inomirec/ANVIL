@@ -213,60 +213,70 @@ export function ImageTextPanel({
         />
       </div>
 
-      {/* Цвет, начертание и выравнивание — тремя группами: на узком окне
-          колонка уже строки, и группа целиком уходит на следующую строку. */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      {/* Цвет, начертание и выравнивание — одной строкой значков без переноса. */}
+      <div className="flex items-center gap-1">
         <ColorSquare value={v.color} title="Цвет букв" onChange={(color) => put({ color })} />
-        <span className="flex items-center gap-1.5">
-          <IconToggle
-            active={v.bold}
-            disabled={Boolean(family && !family.bold)}
-            title={family && !family.bold ? 'У этого шрифта нет жирного начертания' : 'Жирный'}
-            onClick={() => put({ bold: !v.bold })}
-          >
-            <Bold size={14} />
-          </IconToggle>
-          <IconToggle
-            active={v.italic}
-            disabled={Boolean(family && !family.italic)}
-            title={family && !family.italic ? 'У этого шрифта нет курсива' : 'Курсив'}
-            onClick={() => put({ italic: !v.italic })}
-          >
-            <Italic size={14} />
-          </IconToggle>
-        </span>
-        <span className="flex items-center gap-1.5">
-          <IconToggle active={v.align === 'left'} title="По левому краю" onClick={() => put({ align: 'left' })}>
-            <AlignLeft size={14} />
-          </IconToggle>
-          <IconToggle active={v.align === 'center'} title="По центру" onClick={() => put({ align: 'center' })}>
-            <AlignCenter size={14} />
-          </IconToggle>
-          <IconToggle active={v.align === 'right'} title="По правому краю" onClick={() => put({ align: 'right' })}>
-            <AlignRight size={14} />
-          </IconToggle>
-        </span>
+        <span className="mx-0.5 h-5 w-px shrink-0 bg-line-soft" />
+        <IconToggle
+          active={v.bold}
+          disabled={Boolean(family && !family.bold)}
+          title={family && !family.bold ? 'У этого шрифта нет жирного начертания' : 'Жирный'}
+          onClick={() => put({ bold: !v.bold })}
+          className="min-w-0 max-w-8 flex-1"
+        >
+          <Bold size={14} />
+        </IconToggle>
+        <IconToggle
+          active={v.italic}
+          disabled={Boolean(family && !family.italic)}
+          title={family && !family.italic ? 'У этого шрифта нет курсива' : 'Курсив'}
+          onClick={() => put({ italic: !v.italic })}
+          className="min-w-0 max-w-8 flex-1"
+        >
+          <Italic size={14} />
+        </IconToggle>
+        <span className="mx-0.5 h-5 w-px shrink-0 bg-line-soft" />
+        <IconToggle
+          active={v.align === 'left'}
+          title="По левому краю"
+          onClick={() => put({ align: 'left' })}
+          className="min-w-0 max-w-8 flex-1"
+        >
+          <AlignLeft size={14} />
+        </IconToggle>
+        <IconToggle
+          active={v.align === 'center'}
+          title="По центру"
+          onClick={() => put({ align: 'center' })}
+          className="min-w-0 max-w-8 flex-1"
+        >
+          <AlignCenter size={14} />
+        </IconToggle>
+        <IconToggle
+          active={v.align === 'right'}
+          title="По правому краю"
+          onClick={() => put({ align: 'right' })}
+          className="min-w-0 max-w-8 flex-1"
+        >
+          <AlignRight size={14} />
+        </IconToggle>
       </div>
 
       <EffectSection
         label="Обводка"
         on={v.strokeOn}
         onToggle={(value) => put(value && !(mark.stroke ?? 0) ? { strokeOn: true, stroke: stock } : { strokeOn: value })}
+        aside={<ColorSquare compact value={v.strokeColor} title="Цвет обводки" onChange={(strokeColor) => put({ strokeColor })} />}
       >
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <SliderNumber
-              label="Толщина"
-              value={v.stroke}
-              min={1}
-              max={Math.max(20, stock * 4)}
-              unit="px"
-              reset={stock}
-              onChange={(stroke) => put({ stroke: Math.max(0, stroke) })}
-            />
-          </div>
-          <ColorSquare value={v.strokeColor} title="Цвет обводки" onChange={(strokeColor) => put({ strokeColor })} />
-        </div>
+        <SliderNumber
+          label="Толщина"
+          value={v.stroke}
+          min={1}
+          max={Math.max(20, stock * 4)}
+          unit="px"
+          reset={stock}
+          onChange={(stroke) => put({ stroke: Math.max(0, stroke) })}
+        />
       </EffectSection>
 
       <EffectSection
@@ -279,83 +289,83 @@ export function ImageTextPanel({
               : { shadowOn: value },
           )
         }
+        aside={<ColorSquare compact value={v.shadowColor} title="Цвет тени" onChange={(shadowColor) => put({ shadowColor })} />}
       >
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Вправо"
-              value={v.shadowX}
-              min={-Math.max(30, stock * 6)}
-              max={Math.max(30, stock * 6)}
-              unit="px"
-              reset={stock}
-              onChange={(shadowX) => put({ shadowX })}
-            />
-            <SliderNumber
-              label="Вниз"
-              value={v.shadowY}
-              min={-Math.max(30, stock * 6)}
-              max={Math.max(30, stock * 6)}
-              unit="px"
-              reset={stock}
-              onChange={(shadowY) => put({ shadowY })}
-            />
-            <SliderNumber
-              label="Видимость"
-              value={Math.round(v.shadowAlpha * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={75}
-              onChange={(value) => put({ shadowAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Размытие"
-              value={v.shadowBlur}
-              min={0}
-              max={Math.max(30, stock * 6)}
-              step={0.5}
-              unit="px"
-              reset={0}
-              onChange={(shadowBlur) => put({ shadowBlur: Math.max(0, shadowBlur) })}
-            />
-          </div>
-          <ColorSquare value={v.shadowColor} title="Цвет тени" onChange={(shadowColor) => put({ shadowColor })} />
+        <div className="space-y-2">
+          <SliderNumber
+            label="Вправо"
+            value={v.shadowX}
+            min={-Math.max(30, stock * 6)}
+            max={Math.max(30, stock * 6)}
+            unit="px"
+            reset={stock}
+            onChange={(shadowX) => put({ shadowX })}
+          />
+          <SliderNumber
+            label="Вниз"
+            value={v.shadowY}
+            min={-Math.max(30, stock * 6)}
+            max={Math.max(30, stock * 6)}
+            unit="px"
+            reset={stock}
+            onChange={(shadowY) => put({ shadowY })}
+          />
+          <SliderNumber
+            label="Видимость"
+            value={Math.round(v.shadowAlpha * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={75}
+            onChange={(value) => put({ shadowAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Размытие"
+            value={v.shadowBlur}
+            min={0}
+            max={Math.max(30, stock * 6)}
+            step={0.5}
+            unit="px"
+            reset={0}
+            onChange={(shadowBlur) => put({ shadowBlur: Math.max(0, shadowBlur) })}
+          />
         </div>
       </EffectSection>
 
-      <EffectSection label="Подложка" on={v.box} onToggle={(box) => put({ box })}>
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Видимость"
-              value={Math.round(v.boxAlpha * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={50}
-              onChange={(value) => put({ boxAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Отступ"
-              value={v.boxPad}
-              min={0}
-              max={Math.max(40, stock * 8)}
-              unit="px"
-              reset={10}
-              onChange={(boxPad) => put({ boxPad: Math.max(0, boxPad) })}
-            />
-            <SliderNumber
-              label="Скругление"
-              value={v.boxRadius}
-              min={0}
-              max={Math.max(60, stock * 10)}
-              unit="px"
-              reset={0}
-              onChange={(boxRadius) => put({ boxRadius: Math.max(0, boxRadius) })}
-            />
-          </div>
-          <ColorSquare value={v.boxColor} title="Цвет подложки" onChange={(boxColor) => put({ boxColor })} />
+      <EffectSection
+        label="Подложка"
+        on={v.box}
+        onToggle={(box) => put({ box })}
+        aside={<ColorSquare compact value={v.boxColor} title="Цвет подложки" onChange={(boxColor) => put({ boxColor })} />}
+      >
+        <div className="space-y-2">
+          <SliderNumber
+            label="Видимость"
+            value={Math.round(v.boxAlpha * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={50}
+            onChange={(value) => put({ boxAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Отступ"
+            value={v.boxPad}
+            min={0}
+            max={Math.max(40, stock * 8)}
+            unit="px"
+            reset={10}
+            onChange={(boxPad) => put({ boxPad: Math.max(0, boxPad) })}
+          />
+          <SliderNumber
+            label="Скругление"
+            value={v.boxRadius}
+            min={0}
+            max={Math.max(60, stock * 10)}
+            unit="px"
+            reset={0}
+            onChange={(boxRadius) => put({ boxRadius: Math.max(0, boxRadius) })}
+          />
         </div>
       </EffectSection>
     </div>
@@ -467,25 +477,24 @@ export function ImageFillPanel({
             ...(value && !box.strokeColor ? { strokeColor: '#ffffff' } : {}),
           })
         }
-      >
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <SliderNumber
-              label="Толщина"
-              value={box.stroke ?? stock}
-              min={1}
-              max={Math.max(40, stock * 8)}
-              unit="px"
-              reset={stock}
-              onChange={(stroke) => put({ stroke: Math.max(0, stroke) })}
-            />
-          </div>
+        aside={
           <ColorSquare
+            compact
             value={box.strokeColor ?? '#ffffff'}
             title="Цвет рамки"
             onChange={(strokeColor) => put({ strokeColor })}
           />
-        </div>
+        }
+      >
+        <SliderNumber
+          label="Толщина"
+          value={box.stroke ?? stock}
+          min={1}
+          max={Math.max(40, stock * 8)}
+          unit="px"
+          reset={stock}
+          onChange={(stroke) => put({ stroke: Math.max(0, stroke) })}
+        />
       </EffectSection>
 
       <EffectSection
@@ -498,51 +507,52 @@ export function ImageFillPanel({
               : { shadowOn: value },
           )
         }
-      >
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Вправо"
-              value={box.shadowX ?? 0}
-              min={-Math.max(40, stock * 10)}
-              max={Math.max(40, stock * 10)}
-              unit="px"
-              reset={stock * 2}
-              onChange={(shadowX) => put({ shadowX })}
-            />
-            <SliderNumber
-              label="Вниз"
-              value={box.shadowY ?? 0}
-              min={-Math.max(40, stock * 10)}
-              max={Math.max(40, stock * 10)}
-              unit="px"
-              reset={stock * 2}
-              onChange={(shadowY) => put({ shadowY })}
-            />
-            <SliderNumber
-              label="Видимость"
-              value={Math.round((box.shadowAlpha ?? 0.75) * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={75}
-              onChange={(value) => put({ shadowAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Размытие"
-              value={box.shadowBlur ?? 0}
-              min={0}
-              max={Math.max(40, stock * 10)}
-              step={0.5}
-              unit="px"
-              reset={0}
-              onChange={(shadowBlur) => put({ shadowBlur: Math.max(0, shadowBlur) })}
-            />
-          </div>
+        aside={
           <ColorSquare
+            compact
             value={box.shadowColor ?? '#000000'}
             title="Цвет тени"
             onChange={(shadowColor) => put({ shadowColor })}
+          />
+        }
+      >
+        <div className="space-y-2">
+          <SliderNumber
+            label="Вправо"
+            value={box.shadowX ?? 0}
+            min={-Math.max(40, stock * 10)}
+            max={Math.max(40, stock * 10)}
+            unit="px"
+            reset={stock * 2}
+            onChange={(shadowX) => put({ shadowX })}
+          />
+          <SliderNumber
+            label="Вниз"
+            value={box.shadowY ?? 0}
+            min={-Math.max(40, stock * 10)}
+            max={Math.max(40, stock * 10)}
+            unit="px"
+            reset={stock * 2}
+            onChange={(shadowY) => put({ shadowY })}
+          />
+          <SliderNumber
+            label="Видимость"
+            value={Math.round((box.shadowAlpha ?? 0.75) * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={75}
+            onChange={(value) => put({ shadowAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Размытие"
+            value={box.shadowBlur ?? 0}
+            min={0}
+            max={Math.max(40, stock * 10)}
+            step={0.5}
+            unit="px"
+            reset={0}
+            onChange={(shadowBlur) => put({ shadowBlur: Math.max(0, shadowBlur) })}
           />
         </div>
       </EffectSection>

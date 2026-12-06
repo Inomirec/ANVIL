@@ -21,12 +21,13 @@ const DEFAULT_IMAGE: ImageOptions = {
   crop: null,
 }
 
-type Format = 'avif' | 'jpg' | 'webp' | 'ico'
+type Format = 'avif' | 'jpg' | 'webp' | 'png' | 'ico'
 
 const FORMATS: { value: Format; label: string; title: string }[] = [
   { value: 'avif', label: 'AVIF', title: 'Жмёт лучше всех, держит прозрачность' },
   { value: 'jpg', label: 'JPEG', title: 'Открывается везде, прозрачность не держит' },
   { value: 'webp', label: 'WebP', title: 'Середина: жмёт хорошо, поддержки больше' },
+  { value: 'png', label: 'PNG', title: 'Без потерь, держит прозрачность' },
   {
     value: 'ico',
     label: 'ICO',
@@ -598,7 +599,7 @@ export function ImagePanel({
           {!single
             ? `Сжать ${batch.length} ${plural(batch.length, ['картинку', 'картинки', 'картинок'])}`
             : hasEdits
-              ? 'Применить правки и сжать'
+              ? 'Обработать'
               : 'Сжать изображение'}
         </Button>
         {others.length > 0 && !openChecked && (

@@ -86,25 +86,24 @@ export function ComposeFillPanel({ clip }: { clip: ComposeClip }) {
             ...(value && !clip.strokeColor ? { strokeColor: '#ffffff' } : {}),
           })
         }
-      >
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <SliderNumber
-              label="Толщина"
-              value={px(clip.stroke ?? stock.stroke)}
-              min={1}
-              max={40}
-              unit="px"
-              reset={EFFECT_PIXELS.stroke}
-              onChange={(value) => put({ stroke: fraction(value) })}
-            />
-          </div>
+        aside={
           <ColorSquare
+            compact
             value={clip.strokeColor ?? '#ffffff'}
             title="Цвет рамки"
             onChange={(value) => put({ strokeColor: value })}
           />
-        </div>
+        }
+      >
+        <SliderNumber
+          label="Толщина"
+          value={px(clip.stroke ?? stock.stroke)}
+          min={1}
+          max={40}
+          unit="px"
+          reset={EFFECT_PIXELS.stroke}
+          onChange={(value) => put({ stroke: fraction(value) })}
+        />
       </EffectSection>
 
       <EffectSection
@@ -117,53 +116,54 @@ export function ComposeFillPanel({ clip }: { clip: ComposeClip }) {
               : { shadowOn: value },
           )
         }
-      >
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Вправо"
-              value={px(clip.shadowX ?? stock.shadowX)}
-              min={-20}
-              max={20}
-              step={0.5}
-              unit="px"
-              reset={EFFECT_PIXELS.shadowX}
-              onChange={(value) => put({ shadowX: fraction(value) })}
-            />
-            <SliderNumber
-              label="Вниз"
-              value={px(clip.shadowY ?? stock.shadowY)}
-              min={-20}
-              max={20}
-              step={0.5}
-              unit="px"
-              reset={EFFECT_PIXELS.shadowY}
-              onChange={(value) => put({ shadowY: fraction(value) })}
-            />
-            <SliderNumber
-              label="Видимость"
-              value={Math.round((clip.shadowAlpha ?? stock.shadowAlpha) * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={75}
-              onChange={(value) => put({ shadowAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Размытие"
-              value={px(clip.shadowBlur ?? 0)}
-              min={0}
-              max={30}
-              step={0.5}
-              unit="px"
-              reset={0}
-              onChange={(value) => put({ shadowBlur: fraction(value) })}
-            />
-          </div>
+        aside={
           <ColorSquare
+            compact
             value={clip.shadowColor ?? '#000000'}
             title="Цвет тени"
             onChange={(value) => put({ shadowColor: value })}
+          />
+        }
+      >
+        <div className="space-y-2">
+          <SliderNumber
+            label="Вправо"
+            value={px(clip.shadowX ?? stock.shadowX)}
+            min={-20}
+            max={20}
+            step={0.5}
+            unit="px"
+            reset={EFFECT_PIXELS.shadowX}
+            onChange={(value) => put({ shadowX: fraction(value) })}
+          />
+          <SliderNumber
+            label="Вниз"
+            value={px(clip.shadowY ?? stock.shadowY)}
+            min={-20}
+            max={20}
+            step={0.5}
+            unit="px"
+            reset={EFFECT_PIXELS.shadowY}
+            onChange={(value) => put({ shadowY: fraction(value) })}
+          />
+          <SliderNumber
+            label="Видимость"
+            value={Math.round((clip.shadowAlpha ?? stock.shadowAlpha) * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={75}
+            onChange={(value) => put({ shadowAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Размытие"
+            value={px(clip.shadowBlur ?? 0)}
+            min={0}
+            max={30}
+            step={0.5}
+            unit="px"
+            reset={0}
+            onChange={(value) => put({ shadowBlur: fraction(value) })}
           />
         </div>
       </EffectSection>

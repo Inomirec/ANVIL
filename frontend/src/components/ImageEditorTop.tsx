@@ -8,7 +8,7 @@ import {
   Maximize2,
   MousePointer2,
   PaintBucket,
-  Pipette,
+  Redo2,
   RotateCwSquare,
   SquareDashedMousePointer,
   Trash2,
@@ -50,7 +50,6 @@ const TOOLS: ToolInfo[] = [
   { value: 'eraser', label: 'Ластик', hint: 'стереть лишнее, что закрасили кистью', icon: Eraser },
   { value: 'crop', label: 'Обрезать', hint: 'отрезать пустые поля и чёрные края', icon: Crop },
   { value: 'select', label: 'Выделить', hint: 'обвести область и убрать всё лишнее разом', icon: SquareDashedMousePointer },
-  { value: 'pick', label: 'Пипетка', hint: 'взять цвет прямо с картинки', icon: Pipette },
 ]
 
 /** Объекты со своими настройками в колонке справа — как в монтаже. */
@@ -137,6 +136,7 @@ export function ImageEditor({
   const [tool, setTool] = useState<Tool>('box')
   const [selection, setSelection] = useState<Selection>(null)
   const [history, setHistory] = useState<ImageEdit[]>([])
+  const [future, setFuture] = useState<ImageEdit[]>([])
   const [brushSize, setBrushSize] = useState(40)
   const [paintColor, setPaintColor] = useState(
     () => localStorage.getItem(COLOR_KEY) || '#000000',
@@ -186,6 +186,7 @@ export function ImageEditor({
     setTool('box')
     setSelection(null)
     setHistory([])
+    setFuture([])
     resetView()
     setShowAfter(false)
     setMenu(null)
@@ -261,27 +262,6 @@ export function ImageEditor({
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [natural.width, natural.height, orient.rotate, orient.flipH],
-  )
-
-  /** Пипетка: берёт цвет ровно того пикселя, по которому щёлкнули. */
-  const pickColor = useCallback(
-    (point: { x: number; y: number }) => {
-      const image = imageRef.current
-      if (!image || !image.naturalWidth) return
-      const canvas = document.createElement('canvas')
-      canvas.width = image.naturalWidth
-      canvas.height = image.naturalHeight
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      if (!ctx) return
-      ctx.drawImage(image, 0, 0)
-      const x = Math.max(0, Math.min(Math.round(point.x), canvas.width - 1))
-      const y = Math.max(0, Math.min(Math.round(point.y), canvas.height - 1))
-      const [r, g, b] = ctx.getImageData(x, y, 1, 1).data
-      const hex = '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')
-      applyColor(hex)
-      setTool('box')
-    },
-    [applyColor],
   )
 
   useEffect(() => {
@@ -392,17 +372,31 @@ export function ImageEditor({
   /** Запоминает текущее состояние, чтобы Ctrl+Z вернул именно его. */
   const commit = useCallback(() => {
     setHistory((current) => [...current.slice(-40), edit])
+    setFuture([])
   }, [edit])
   if (commitRef) commitRef.current = commit
 
   const undo = useCallback(() => {
-    setHistory((current) => {
-      if (!current.length) return current
-      onEditChange(current[current.length - 1])
-      setSelection(null)
-      return current.slice(0, -1)
-    })
-  }, [onEditChange])
+    if (!history.length) return
+    const previous = history[history.length - 1]
+    setHistory(history.slice(0, -1))
+    setFuture((current) => [...current.slice(-40), edit])
+    onEditChange(previous)
+    setSelection(null)
+    setTextSel(null)
+    setMarked({ boxes: [], strokes: [] })
+  }, [history, edit, onEditChange])
+
+  const redo = useCallback(() => {
+    if (!future.length) return
+    const next = future[future.length - 1]
+    setFuture(future.slice(0, -1))
+    setHistory((current) => [...current.slice(-40), edit])
+    onEditChange(next)
+    setSelection(null)
+    setTextSel(null)
+    setMarked({ boxes: [], strokes: [] })
+  }, [future, edit, onEditChange])
 
   /** Убирает выбранное: надпись, маску или рамку обрезки. */
   const removeSelected = useCallback(() => {
@@ -512,6 +506,7 @@ export function ImageEditor({
       // code не зависит от раскладки (на русской это «я»), но синтетические
       // события иногда его не проставляют — поэтому проверяем и key.
       const isZ = event.code === 'KeyZ' || event.key?.toLowerCase() === 'z'
+      const isY = event.code === 'KeyY' || event.key?.toLowerCase() === 'y'
       const isA = event.code === 'KeyA' || event.key?.toLowerCase() === 'a'
       if ((event.ctrlKey || event.metaKey) && isA) {
         // Выделить всю картинку, а не всю страницу программы: всё
@@ -521,6 +516,9 @@ export function ImageEditor({
         setTool('select')
         setSelection(null)
         markArea({ x: 0, y: 0, width: natural.width, height: natural.height })
+      } else if ((event.ctrlKey || event.metaKey) && ((isZ && event.shiftKey) || isY)) {
+        event.preventDefault()
+        redo()
       } else if ((event.ctrlKey || event.metaKey) && isZ) {
         event.preventDefault()
         undo()
@@ -540,7 +538,7 @@ export function ImageEditor({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undo, removeSelected, removeMarked, selection, hasMarked, focusText, markArea, natural.width, natural.height])
+  }, [undo, redo, removeSelected, removeMarked, selection, hasMarked, focusText, markArea, natural.width, natural.height])
 
   const hasEdits =
     Boolean(edit.crop) || edit.boxes.length > 0 || edit.strokes.length > 0 || texts.length > 0 ||
@@ -639,7 +637,6 @@ export function ImageEditor({
                 onCropChange={(crop) => onEditChange({ ...edit, crop })}
                 onStrokesChange={(strokes) => onEditChange({ ...edit, strokes })}
                 onCommit={commit}
-                onPick={pickColor}
                 onBoxMenu={(index, x, y) => setMenu({ index, x, y })}
                 marked={marked}
                 onMarquee={markArea}
@@ -688,7 +685,6 @@ export function ImageEditor({
         {/* Сведения о картинке — мелко в правом верхнем углу, над ней: во
             время правки они не нужны и не должны закрывать картинку. */}
         <div className="pointer-events-none absolute right-3 top-2.5 z-10 flex items-center gap-2.5 text-[11px] text-ink-faint">
-          {edit.boxes.length > 0 && <span className="text-accent-soft">заливок: {edit.boxes.length}</span>}
           {edit.crop && (
             <span className="text-accent-soft">
               обрезка {edit.crop.width}×{edit.crop.height}
@@ -751,47 +747,66 @@ export function ImageEditor({
       <div className="absolute inset-x-0 bottom-4 z-20 mx-auto flex h-11 w-fit max-w-[calc(100%-32px)] items-center gap-x-2 rounded-xl bg-surface px-2 text-[11px] text-ink-faint shadow-[0_12px_30px_rgba(0,0,0,0.45)] ring-1 ring-line-soft">
         <ToolGroup>
           {TOOLS.map((item) => (
-            <ToolButton
-              key={item.value}
-              active={tool === item.value}
-              title={`${item.label} — ${item.hint}`}
-              onClick={() => pickTool(item.value)}
-            >
-              <item.icon size={14} />
-            </ToolButton>
+            <span key={item.value} className="flex items-center">
+              <ToolButton
+                active={tool === item.value}
+                title={`${item.label} — ${item.hint}`}
+                onClick={() => pickTool(item.value)}
+              >
+                <item.icon size={14} />
+              </ToolButton>
+              {(tool === 'brush' || tool === 'eraser') && item.value === tool && (
+                <span className="flex h-7 shrink-0 items-center gap-1 pl-1 pr-0.5">
+                  <span className="h-4 w-px bg-line-soft" />
+                  <label className="flex items-center gap-1.5 pl-0.5" title="Толщина кисти, в пикселях картинки">
+                    <input
+                      type="range"
+                      min={4}
+                      max={200}
+                      step={2}
+                      value={brushSize}
+                      onChange={(event) => setBrushSize(Number(event.target.value))}
+                      className="w-16"
+                    />
+                    <span className="min-w-[20px] text-right font-mono tabular-nums text-ink">{brushSize}</span>
+                  </label>
+                  {tool === 'brush' && (
+                    <ColorButton
+                      value={paintColor}
+                      title="Цвет кисти"
+                      onOpen={() => {
+                        colorSession.current = false
+                      }}
+                      onChange={(color) => {
+                        applyColor(color)
+                        recolorChosen(color)
+                      }}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-surface-3"
+                    />
+                  )}
+                  <span className="h-4 w-px bg-line-soft" />
+                </span>
+              )}
+              {tool === 'select' && hasMarked && item.value === 'select' && (
+                <span className="flex h-7 shrink-0 items-center gap-0.5 pl-0.5">
+                  <span className="mx-0.5 h-4 w-px bg-line-soft" />
+                  <ColorButton
+                    value={paintColor}
+                    title="Цвет — обведённое перекрасится в него"
+                    onOpen={() => {
+                      colorSession.current = false
+                    }}
+                    onChange={(color) => {
+                      applyColor(color)
+                      recolorChosen(color)
+                    }}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-surface-3"
+                  />
+                </span>
+              )}
+            </span>
           ))}
         </ToolGroup>
-
-        {(tool === 'brush' || tool === 'eraser') && (
-          <label className="flex h-8 shrink-0 items-center gap-2 px-1" title="Толщина кисти, в пикселях картинки">
-            <input
-              type="range"
-              min={4}
-              max={200}
-              step={2}
-              value={brushSize}
-              onChange={(event) => setBrushSize(Number(event.target.value))}
-              className="w-20"
-            />
-            <span className="w-7 font-mono tabular-nums text-ink">{brushSize}</span>
-          </label>
-        )}
-
-        {/* Цвет кисти. С инструментом «Выделить» он перекрашивает обведённое. */}
-        {(tool === 'brush' || (tool === 'select' && hasMarked)) && (
-          <ColorButton
-            value={paintColor}
-            title={hasMarked ? 'Цвет — обведённое перекрасится в него' : 'Цвет кисти'}
-            onOpen={() => {
-              colorSession.current = false
-            }}
-            onChange={(color) => {
-              applyColor(color)
-              recolorChosen(color)
-            }}
-            className="flex h-8 shrink-0 items-center rounded-lg px-1.5 transition-colors hover:bg-surface-3"
-          />
-        )}
 
         <ToolGroup>
           {OBJECT_TOOLS.map((item) => (
@@ -829,6 +844,9 @@ export function ImageEditor({
           <span className="mx-0.5 h-4 w-px bg-line-soft" />
           <ToolButton title="Отменить последнее действие (Ctrl+Z)" disabled={!history.length} onClick={undo}>
             <Undo2 size={14} />
+          </ToolButton>
+          <ToolButton title="Вернуть отменённое действие (Ctrl+Y)" disabled={!future.length} onClick={redo}>
+            <Redo2 size={14} />
           </ToolButton>
           <ToolButton
             danger

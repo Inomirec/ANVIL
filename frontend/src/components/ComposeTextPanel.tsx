@@ -243,12 +243,14 @@ export function IconToggle({
   title,
   disabled,
   onClick,
+  className = '',
   children,
 }: {
   active: boolean
   title: string
   disabled?: boolean
   onClick: () => void
+  className?: string
   children: React.ReactNode
 }) {
   return (
@@ -257,7 +259,9 @@ export function IconToggle({
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:opacity-30 ${
+      className={`flex h-8 items-center justify-center rounded-lg border transition-colors disabled:opacity-30 ${
+        className || 'w-8 shrink-0'
+      } ${
         active ? 'border-accent bg-accent/20 text-accent-soft' : 'border-line-soft text-ink-dim hover:text-ink'
       }`}
     >
@@ -274,19 +278,26 @@ export function ColorSquare({
   value,
   title,
   onChange,
+  compact = false,
 }: {
   value: string
   title: string
   onChange: (value: string) => void
+  compact?: boolean
 }) {
   return (
     <ColorButton
       value={value}
       title={title}
       onChange={onChange}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line-soft hover:border-line"
+      className={`flex shrink-0 items-center justify-center border border-line-soft hover:border-line ${
+        compact ? 'h-6 w-6 rounded-md' : 'h-8 w-8 rounded-lg'
+      }`}
     >
-      <span className="h-5 w-5 rounded-[4px] ring-1 ring-black/40" style={{ background: value }} />
+      <span
+        className={`${compact ? 'h-4 w-4 rounded-[3px]' : 'h-5 w-5 rounded-[4px]'} ring-1 ring-black/40`}
+        style={{ background: value }}
+      />
     </ColorButton>
   )
 }
@@ -435,7 +446,7 @@ export function SliderNumber({
   const entry = (
     <label
       className={`flex shrink-0 items-center rounded-md border border-line-soft bg-surface-2 px-1.5 ${
-        stacked ? '' : 'w-[60px]'
+        stacked ? '' : 'w-[56px]'
       }`}
     >
       <input
@@ -452,7 +463,7 @@ export function SliderNumber({
   )
   const row = (
     <div className={`flex gap-2 ${marks?.length ? 'items-start' : 'items-center'}`}>
-      {!stacked && <span className="w-[70px] shrink-0 text-[11.5px] text-ink-dim">{label}</span>}
+      {!stacked && <span className="w-[66px] shrink-0 text-[11.5px] text-ink-dim">{label}</span>}
       {scale}
       {!stacked && entry}
     </div>
@@ -475,24 +486,29 @@ export function EffectSection({
   label,
   on,
   onToggle,
+  aside,
   children,
 }: {
   label: string
   on: boolean
   onToggle: (value: boolean) => void
+  aside?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
     <div className="space-y-2.5 border-t border-line-soft pt-3">
-      <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium">
-        <input
-          type="checkbox"
-          checked={on}
-          onChange={(event) => onToggle(event.target.checked)}
-          className="h-3.5 w-3.5 accent-[var(--color-accent)]"
-        />
-        {label}
-      </label>
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium">
+          <input
+            type="checkbox"
+            checked={on}
+            onChange={(event) => onToggle(event.target.checked)}
+            className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+          />
+          {label}
+        </label>
+        {on && aside}
+      </div>
       {on && <div className="space-y-2.5 pl-1">{children}</div>}
     </div>
   )
@@ -1053,24 +1069,20 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
           // обычную, чтобы эффект было видно сразу.
           put(value && !(v.stroke > 0) ? { strokeOn: true, stroke: stock.stroke } : { strokeOn: value })
         }
+        aside={<ColorSquare compact value={v.strokeColor} title="Цвет обводки" onChange={(value) => put({ strokeColor: value })} />}
       >
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <SliderNumber
-              label="Толщина"
-              value={px(v.stroke)}
-              min={0.5}
-              max={8}
-              step={0.5}
-              unit="px"
-              // Набрать можно и толще шкалы — для крупных букв.
-              entryLimits={[0.5, 40]}
-              reset={EFFECT_PIXELS.stroke}
-              onChange={(value) => put({ stroke: fraction(value) })}
-            />
-          </div>
-          <ColorSquare value={v.strokeColor} title="Цвет обводки" onChange={(value) => put({ strokeColor: value })} />
-        </div>
+        <SliderNumber
+          label="Толщина"
+          value={px(v.stroke)}
+          min={0.5}
+          max={8}
+          step={0.5}
+          unit="px"
+          // Набрать можно и толще шкалы — для крупных букв.
+          entryLimits={[0.5, 40]}
+          reset={EFFECT_PIXELS.stroke}
+          onChange={(value) => put({ stroke: fraction(value) })}
+        />
       </EffectSection>
 
       <EffectSection
@@ -1084,85 +1096,85 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
               : { shadowOn: value },
           )
         }
+        aside={<ColorSquare compact value={v.shadowColor} title="Цвет тени" onChange={(value) => put({ shadowColor: value })} />}
       >
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Вправо"
-              value={px(v.shadowX)}
-              min={-10}
-              max={10}
-              step={0.5}
-              unit="px"
-              reset={EFFECT_PIXELS.shadowX}
-              onChange={(value) => put({ shadowX: fraction(value) })}
-            />
-            <SliderNumber
-              label="Вниз"
-              value={px(v.shadowY)}
-              min={-10}
-              max={10}
-              step={0.5}
-              unit="px"
-              reset={EFFECT_PIXELS.shadowY}
-              onChange={(value) => put({ shadowY: fraction(value) })}
-            />
-            <SliderNumber
-              label="Видимость"
-              value={Math.round(v.shadowAlpha * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={75}
-              onChange={(value) => put({ shadowAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Размытие"
-              value={px(v.shadowBlur)}
-              min={0}
-              max={30}
-              step={0.5}
-              unit="px"
-              reset={0}
-              onChange={(value) => put({ shadowBlur: fraction(value) })}
-            />
-          </div>
-          <ColorSquare value={v.shadowColor} title="Цвет тени" onChange={(value) => put({ shadowColor: value })} />
+        <div className="space-y-2">
+          <SliderNumber
+            label="Вправо"
+            value={px(v.shadowX)}
+            min={-10}
+            max={10}
+            step={0.5}
+            unit="px"
+            reset={EFFECT_PIXELS.shadowX}
+            onChange={(value) => put({ shadowX: fraction(value) })}
+          />
+          <SliderNumber
+            label="Вниз"
+            value={px(v.shadowY)}
+            min={-10}
+            max={10}
+            step={0.5}
+            unit="px"
+            reset={EFFECT_PIXELS.shadowY}
+            onChange={(value) => put({ shadowY: fraction(value) })}
+          />
+          <SliderNumber
+            label="Видимость"
+            value={Math.round(v.shadowAlpha * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={75}
+            onChange={(value) => put({ shadowAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Размытие"
+            value={px(v.shadowBlur)}
+            min={0}
+            max={30}
+            step={0.5}
+            unit="px"
+            reset={0}
+            onChange={(value) => put({ shadowBlur: fraction(value) })}
+          />
         </div>
       </EffectSection>
 
-      <EffectSection label="Подложка" on={v.box} onToggle={(value) => put({ box: value })}>
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <SliderNumber
-              label="Видимость"
-              value={Math.round(v.boxAlpha * 100)}
-              min={0}
-              max={100}
-              unit="%"
-              reset={50}
-              onChange={(value) => put({ boxAlpha: value / 100 })}
-            />
-            <SliderNumber
-              label="Отступ"
-              value={px(v.boxPad)}
-              min={0}
-              max={20}
-              unit="px"
-              reset={EFFECT_PIXELS.boxPad}
-              onChange={(value) => put({ boxPad: fraction(value) })}
-            />
-            <SliderNumber
-              label="Скругление"
-              value={px(v.boxRadius)}
-              min={0}
-              max={60}
-              unit="px"
-              reset={0}
-              onChange={(value) => put({ boxRadius: fraction(value) })}
-            />
-          </div>
-          <ColorSquare value={v.boxColor} title="Цвет подложки" onChange={(value) => put({ boxColor: value })} />
+      <EffectSection
+        label="Подложка"
+        on={v.box}
+        onToggle={(value) => put({ box: value })}
+        aside={<ColorSquare compact value={v.boxColor} title="Цвет подложки" onChange={(value) => put({ boxColor: value })} />}
+      >
+        <div className="space-y-2">
+          <SliderNumber
+            label="Видимость"
+            value={Math.round(v.boxAlpha * 100)}
+            min={0}
+            max={100}
+            unit="%"
+            reset={50}
+            onChange={(value) => put({ boxAlpha: value / 100 })}
+          />
+          <SliderNumber
+            label="Отступ"
+            value={px(v.boxPad)}
+            min={0}
+            max={20}
+            unit="px"
+            reset={EFFECT_PIXELS.boxPad}
+            onChange={(value) => put({ boxPad: fraction(value) })}
+          />
+          <SliderNumber
+            label="Скругление"
+            value={px(v.boxRadius)}
+            min={0}
+            max={60}
+            unit="px"
+            reset={0}
+            onChange={(value) => put({ boxRadius: fraction(value) })}
+          />
         </div>
       </EffectSection>
 
