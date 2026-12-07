@@ -167,6 +167,18 @@ async def _started() -> None:
                 logger.info("Deno не найден — запускаю автоматическую установку")
                 pipeline.submit_deno_install()
 
+        mismatch = await asyncio.to_thread(binaries.ejs_mismatch)
+        if mismatch:
+            from .core import pipeline
+
+            installed, required, _ = mismatch
+            logger.info(
+                "yt-dlp-ejs (%s) не совместим с yt-dlp (нужен %s) — запускаю обновление",
+                installed or "нет",
+                required,
+            )
+            pipeline.submit_ejs_repair()
+
     # После очереди: доустановка ставит задачу в неё.
     await manager.start()
     asyncio.create_task(check_tools())

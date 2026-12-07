@@ -78,6 +78,12 @@ async def check(refresh: bool = False) -> dict[str, dict[str, Any]]:
         else:
             state = "outdated"
 
+        if tool == "yt-dlp" and state == "current":
+            mismatch = binaries.ejs_mismatch()
+            if mismatch:
+                state = "outdated"
+                latest = f"{latest or current} + ejs {mismatch[1]}"
+
         result[tool] = {
             "current": current,
             "latest": latest,

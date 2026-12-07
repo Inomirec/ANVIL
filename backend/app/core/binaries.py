@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import importlib.metadata
 import os
 import re
 import shutil
@@ -220,6 +222,7 @@ def invalidate() -> None:
     global _cache, _hardware
     _cache = None
     _hardware = None
+    importlib.invalidate_caches()
 
 
 def require(name: str) -> str:
@@ -325,6 +328,111 @@ def supports(feature: str) -> bool:
     return bool(info and info.features.get(feature))
 
 
+_EJS_REQ_RE = re.compile(r"^yt-dlp-ejs\s*(==|>=|~=)\s*([0-9][0-9A-Za-z._-]*)")
+_DEFAULT_EXTRA_RE = re.compile(r"""extra\s*==\s*['"]default['"]""")
+
+
+def upgrade_package(tool: str) -> str:
+    """Имя пакета для pip при обновлении загрузчика.
+
+    Для yt-dlp нужен ``yt-dlp[default]``: без ``[default]`` pip не
+    обновляет необязательную зависимость ``yt-dlp-ejs``, и решатель
+    JS-задач YouTube перестаёт подходить по версии.
+    """
+    return "yt-dlp[default]" if tool == "yt-dlp" else tool
+
+
+def _required_ejs(requires: list[str] | None) -> tuple[str, str] | None:
+    """Достаёт требование к ``yt-dlp-ejs`` из метаданных ``yt-dlp``."""
+    if not requires:
+        return None
+    fallback: tuple[str, str] | None = None
+    for line in requires:
+        req_part, *rest = line.split(";", 1)
+        match = _EJS_REQ_RE.match(req_part.strip())
+        if not match:
+            continue
+        pair = (match.group(1), match.group(2))
+        marker = rest[0].lower() if rest else ""
+        if not marker or "extra" not in marker or _DEFAULT_EXTRA_RE.search(marker):
+            return pair
+        if fallback is None:
+            fallback = pair
+    return fallback
+
+
+def _version_tuple(raw: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", raw))
+
+
+def _ejs_version_ok(installed: str | None, op: str, required: str) -> bool:
+    """Подходит ли установленная версия ``yt-dlp-ejs`` под условие."""
+    if installed is None:
+        return False
+    inst = _version_tuple(installed)
+    req = _version_tuple(required)
+    if not inst or not req:
+        return installed == required
+    width = max(len(inst), len(req))
+    inst_p = inst + (0,) * (width - len(inst))
+    req_p = req + (0,) * (width - len(req))
+    if op == "==":
+        return inst_p == req_p
+    if op == ">=":
+        return inst_p >= req_p
+    if op == "~=":
+        if len(req) >= 2 and inst_p[: len(req) - 1] != req_p[: len(req) - 1]:
+            return False
+        return inst_p >= req_p
+    return False
+
+
+def ejs_mismatch() -> tuple[str | None, str, str] | None:
+    """Возвращает ``(установлено, требуется, спецификация)``, если ``yt-dlp-ejs``
+    не совместим с текущим ``yt-dlp``, иначе ``None``.
+    """
+    if is_frozen() or getattr(config.load().binaries, "yt_dlp", None):
+        return None
+    try:
+        requires = importlib.metadata.requires("yt-dlp")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    req = _required_ejs(requires)
+    if not req:
+        return None
+    op, required = req
+    try:
+        installed: str | None = importlib.metadata.version("yt-dlp-ejs")
+    except importlib.metadata.PackageNotFoundError:
+        installed = None
+    if _ejs_version_ok(installed, op, required):
+        return None
+    return installed, required, f"yt-dlp-ejs{op}{required}"
+
+
+async def repair_ytdlp_ejs() -> tuple[bool, str]:
+    """Доустанавливает совместимый ``yt-dlp-ejs`` для текущего ``yt-dlp``."""
+    mismatch = ejs_mismatch()
+    if mismatch is None:
+        return True, "yt-dlp-ejs уже совместим с yt-dlp"
+    _, _, spec = mismatch
+    args = [
+        sys.executable, "-m", "pip", "install", "--upgrade",
+        "--no-warn-script-location", spec,
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        creationflags=CREATE_NO_WINDOW,
+        env=subprocess_env(),
+    )
+    raw, _ = await proc.communicate()
+    invalidate()
+    text = raw.decode("utf-8", "replace")
+    return proc.returncode == 0 and ejs_mismatch() is None, text[-4000:]
+
+
 async def upgrade_downloader(tool: str) -> tuple[bool, str]:
     """Обновляет yt-dlp/gallery-dl через pip того же интерпретатора."""
     if tool not in {"yt-dlp", "gallery-dl"}:
@@ -336,13 +444,18 @@ async def upgrade_downloader(tool: str) -> tuple[bool, str]:
             return False, f"{tool} не найден"
         args = [path, "-U"]
     else:
-        args = [sys.executable, "-m", "pip", "install", "--upgrade", tool]
+        package = upgrade_package(tool)
+        args = [
+            sys.executable, "-m", "pip", "install", "--upgrade",
+            "--no-warn-script-location", package,
+        ]
 
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         creationflags=CREATE_NO_WINDOW,
+        env=subprocess_env(),
     )
     raw, _ = await proc.communicate()
     invalidate()

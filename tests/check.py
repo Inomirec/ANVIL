@@ -794,7 +794,7 @@ def golden_checks(media: dict[str, Path], update: bool) -> None:
 def failure_checks() -> None:
     """Ошибки загрузчиков: код ответа сайта узнаётся на любом сайте, а
     объяснение идёт отдельно от вывода загрузчика."""
-    from app.core import download
+    from app.core import binaries, download
 
     print("\n== Объяснения ошибок загрузки")
     reddit = ("[cookies][info] Extracted 392 cookies from Firefox\n"
@@ -812,6 +812,48 @@ def failure_checks() -> None:
     check("объяснение 403 — отдельно от вывода",
           getattr(error, "hint", "").startswith("Сайт отказал в доступе") and str(error) == reddit,
           str(getattr(error, "hint", None))[:80])
+
+    check("обновление yt-dlp идёт с extra [default]",
+          binaries.upgrade_package("yt-dlp") == "yt-dlp[default]"
+          and binaries.upgrade_package("gallery-dl") == "gallery-dl")
+
+    req_lines = [
+        "yt-dlp-ejs==0.8.0; extra == 'pin'",
+        "yt-dlp-ejs==0.9.0; extra == 'default'",
+    ]
+    check("требование yt-dlp-ejs берётся с приоритетом default",
+          binaries._required_ejs(req_lines) == ("==", "0.9.0")
+          and binaries._required_ejs(["yt-dlp-ejs>=0.9.0"]) == (">=", "0.9.0"),
+          str(binaries._required_ejs(req_lines)))
+
+    check("проверка совместимости версий yt-dlp-ejs",
+          binaries._ejs_version_ok("0.9.0", "==", "0.9.0")
+          and not binaries._ejs_version_ok("0.8.0", "==", "0.9.0")
+          and not binaries._ejs_version_ok(None, "==", "0.9.0")
+          and binaries._ejs_version_ok("0.10.0", ">=", "0.9.0")
+          and not binaries._ejs_version_ok("0.8.0", ">=", "0.9.0"))
+
+    check("в текущем окружении yt-dlp и yt-dlp-ejs совместимы",
+          binaries.ejs_mismatch() is None,
+          str(binaries.ejs_mismatch()))
+
+    fmt_err = "ERROR: [youtube] 4Wzp88raXGE: Requested format is not available. Use --list-formats for a list of available formats"
+    orig_mismatch = binaries.ejs_mismatch
+    try:
+        binaries.ejs_mismatch = lambda: ("0.8.0", "0.9.0", "yt-dlp-ejs==0.9.0")
+        explained = download.failure(fmt_err)
+        check("при рассинхроне yt-dlp-ejs форматная ошибка объясняется",
+              isinstance(explained, download.ExplainedFailure)
+              and "yt-dlp-ejs" in getattr(explained, "hint", ""),
+              str(getattr(explained, "hint", None))[:80])
+
+        binaries.ejs_mismatch = lambda: None
+        plain = download.failure(fmt_err)
+        check("без рассинхрона yt-dlp-ejs форматная ошибка не подменяется",
+              not isinstance(plain, download.ExplainedFailure) and str(plain) == fmt_err,
+              str(type(plain)))
+    finally:
+        binaries.ejs_mismatch = orig_mismatch
 
 
 def ocr_checks() -> None:

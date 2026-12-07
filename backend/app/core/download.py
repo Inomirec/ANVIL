@@ -949,6 +949,21 @@ def explain_failure(text: str) -> str:
             + text
         )
 
+    if "requested format is not available" in low:
+        mismatch = binaries.ejs_mismatch()
+        if mismatch:
+            installed, required, _ = mismatch
+            return (
+                f"Компонент YouTube (yt-dlp-ejs: {installed or 'нет'}) не подходит "
+                f"к текущей версии yt-dlp (нужен {required}), поэтому сайт не отдал "
+                "ни одной дорожки видео.\n\n"
+                "Что делать:\n"
+                "  1. Обновите yt-dlp: «Настройки» → вкладка «Скачивание» → "
+                "раздел «Инструменты» → «Обновить».\n"
+                "  2. Либо перезапустите программу — она доустановит этот компонент сама.\n\n"
+                + text
+            )
+
     status = http_status(text)
     if status:
         return _explain_status(status, low) + text

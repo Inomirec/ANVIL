@@ -787,6 +787,21 @@ def bootstrap_tools() -> int:
             print(f"\n  Не удалось скачать Deno: {exc}")
             print("  Скачивание с YouTube может не работать, остальное — будет.")
 
+    mismatch = binaries.ejs_mismatch()
+    if mismatch:
+        installed, required, _ = mismatch
+        print(
+            f"  yt-dlp-ejs ({installed or 'нет'}) не подходит к yt-dlp "
+            f"(нужен {required}) — обновляю..."
+        )
+        ok, output = asyncio.run(binaries.repair_ytdlp_ejs())
+        if ok:
+            print(f"  yt-dlp-ejs обновлён до {required}")
+        else:
+            tail = output.strip().splitlines()[-1] if output.strip() else "неизвестная ошибка"
+            print(f"  Не удалось обновить yt-dlp-ejs: {tail}")
+            print("  Скачивание с YouTube может не работать; попробуйте обновить yt-dlp в настройках.")
+
     return 1 if failures else 0
 
 

@@ -1146,6 +1146,27 @@ def submit_deno_install() -> Job:
     )
 
 
+def submit_ejs_repair() -> Job:
+    """Доустанавливает совместимый компонент YouTube (yt-dlp-ejs)."""
+
+    async def runner(ctx: JobContext) -> None:
+        ok, output = await binaries.repair_ytdlp_ejs()
+        if output.strip():
+            ctx.log(output.strip())
+        if not ok:
+            raise RuntimeError("Не удалось обновить компонент YouTube (yt-dlp-ejs)")
+        ctx.progress(1.0, "Готово")
+        bus.publish("tools.changed", {})
+
+    return manager.submit(
+        kind="download",
+        title="Обновление компонента YouTube (yt-dlp-ejs)",
+        runner=runner,
+        pool="download",
+        meta={"tool": "yt-dlp-ejs"},
+    )
+
+
 def submit_ocr_install(languages: list[str] | None = None) -> Job:
     """Ставит RapidOCR и загружает модели распознавания текста в очередь задач."""
 
