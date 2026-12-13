@@ -273,27 +273,42 @@ export function ComposeTimeline({
   }, [addMenuOpen])
   const canvas = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  // Видимая часть полотна — рисуем только клипы около неё. Игла двигается
-  // каждые 40 мс, и таймлайн каждый раз перерисовывался со всеми клипами:
-  // с полутысячей субтитров на дорожке он тормозил и при прокрутке, и при
-  // просмотре, а куски просмотра не успевали загрузиться.
-  const [view, setView] = useState({ left: 0, width: 4000 })
+  // Видимая часть полотна в секундах (а не в пикселях, иначе при быстром зуме
+  // отложенный scroll со старым scrollLeft сбивает окно на тысячи пикселей).
+  // Рисуем только клипы около неё: с полутысячей субтитров на дорожке
+  // перерисовка всех клипов тормозила и при прокрутке, и при просмотре.
+  const [view, setView] = useState({ from: 0, to: 200, width: 4000 })
+  const prevScaleRef = useRef(scale)
+  /** Куда поставить прокрутку, когда масштаб сменится: готовый отступ слева. */
+  const pendingScroll = useRef<{ left: number } | null>(null)
   const syncView = useCallback(() => {
     const element = scroller.current
-    if (!element) return
+    if (!element || pendingScroll.current) return
     const left = element.scrollLeft
     const width = element.clientWidth || 4000
+    const s = Math.max(useCompose.getState().scale, 0.05)
+    const from = left / s
+    const to = (left + width) / s
+    const spanSec = Math.max(to - from, 1e-3)
     setView((was) =>
-      Math.abs(was.left - left) < width / 4 && was.width === width ? was : { left, width },
+      Math.abs(was.from - from) < spanSec / 4 &&
+      Math.abs(was.to - to) < spanSec / 4 &&
+      was.width === width
+        ? was
+        : { from, to, width },
     )
   }, [])
   useEffect(() => {
     syncView()
     window.addEventListener('resize', syncView)
-    return () => window.removeEventListener('resize', syncView)
+    const element = scroller.current
+    const observer = element ? new ResizeObserver(syncView) : null
+    if (element && observer) observer.observe(element)
+    return () => {
+      window.removeEventListener('resize', syncView)
+      observer?.disconnect()
+    }
   }, [syncView])
-  /** Куда поставить прокрутку, когда масштаб сменится: готовый отступ слева. */
-  const pendingScroll = useRef<{ left: number } | null>(null)
   const vscroll = useRef<HTMLDivElement>(null)
   // Полоса прокрутки вбок — своя, у самого низа таймлайна. У полотна она
   // стояла сразу под последней дорожкой, и с каждой новой дорожкой уезжала
@@ -333,6 +348,12 @@ export function ComposeTimeline({
     20,
   )
   const width = span * scale
+  const safeScale = Math.max(scale, 0.05)
+  const screenSec = view.width / safeScale
+  const activeFrom = pendingScroll.current ? pendingScroll.current.left / safeScale : view.from
+  const activeTo = pendingScroll.current ? (pendingScroll.current.left + view.width) / safeScale : view.to
+  const visFrom = Math.min(view.from, activeFrom) - screenSec
+  const visTo = Math.max(view.to, activeTo) + screenSec
   // Длина отрезка между флажками; второй край без флажка — начало или конец
   // монтажа, как и на линейке.
   const marked = renderIn !== null || renderOut !== null
@@ -1148,19 +1169,21 @@ export function ComposeTimeline({
         el.scrollLeft = Math.max(0, x - margin)
         if (rulerBox.current) rulerBox.current.scrollLeft = el.scrollLeft
         if (hbar.current) hbar.current.scrollLeft = el.scrollLeft
+        syncView()
       }
     }
     if (player.playing) follow(useCompose.getState().playhead)
     return useCompose.subscribe((state, before) => {
       if (state.playhead !== before.playhead) follow(state.playhead, before.playhead)
     })
-  }, [player.playing])
+  }, [player.playing, syncView])
 
   const keepPlayhead = (next: number) => {
     const el = scroller.current
     if (!el) return
     const state = useCompose.getState()
-    if (next === state.scale) return
+    const clamped = Math.min(MAX_SCALE, Math.max(0.05, next))
+    if (Math.abs(clamped - state.scale) < 1e-6) return
     const anchor = player.playing && state.cue !== null ? state.cue : state.playhead
     const viewWidth = el.clientWidth || 4000
     const currentLeft = pendingScroll.current ? pendingScroll.current.left : el.scrollLeft
@@ -1169,45 +1192,74 @@ export function ComposeTimeline({
     const keep = wasAt < 0 || wasAt > viewWidth ? center : wasAt + (center - wasAt) * 0.35
     const liveDuration = state.duration()
     const liveFar = state.playhead > liveDuration ? Math.ceil(state.playhead / 5) * 5 : 0
+    const liveMarker = (state.markers ?? []).reduce(
+      (farthest, item) => Math.max(farthest, item.end ?? item.at),
+      0,
+    )
     const liveSpan = Math.max(
       liveDuration + TAIL_SECONDS,
       liveFar > 0 ? liveFar + TAIL_SECONDS : 0,
+      liveMarker > liveDuration ? liveMarker + TAIL_SECONDS : 0,
       state.cue !== null && state.cue > liveDuration ? state.cue + TAIL_SECONDS : 0,
       20,
     )
-    const nextWidth = Math.max(liveSpan * next, viewWidth)
+    const nextWidth = Math.max(liveSpan * clamped, viewWidth)
     const maxScroll = Math.max(0, nextWidth - viewWidth)
-    const targetLeft = Math.min(maxScroll, Math.max(0, anchor * next - keep))
+    const targetLeft = Math.min(maxScroll, Math.max(0, anchor * clamped - keep))
     pendingScroll.current = { left: targetLeft }
-    setView({ left: targetLeft, width: viewWidth })
-    setScale(next)
+    setView({
+      from: targetLeft / clamped,
+      to: (targetLeft + viewWidth) / clamped,
+      width: viewWidth,
+    })
+    setScale(clamped)
   }
 
-  // Прокрутку под новый масштаб правим до того, как окно нарисует кадр.
-  // Прежде её правили таймером уже после отрисовки, и каждый щелчок колеса
-  // давал два кадра подряд — дорожка в новом масштабе на старом месте, потом
-  // на новом, — что читалось как двоение всего, что лежит на таймлайне. Кадры
-  // отрисовки тут не нужны, поэтому и в свёрнутом окне это работает.
+  // Прокрутку под новый масштаб, линейку и нижнюю полосу ставим до того, как
+  // окно нарисует кадр, чтобы не было двоения и расхождения с полем видимости.
   useLayoutEffect(() => {
-    const target = pendingScroll.current
     const el = scroller.current
-    if (!target || !el) return
-    pendingScroll.current = null
-    el.scrollLeft = target.left
-    if (rulerBox.current) rulerBox.current.scrollLeft = el.scrollLeft
-    if (hbar.current) hbar.current.scrollLeft = el.scrollLeft
-  }, [scale])
-
-  // Линейка и нижняя полоса прокрутки идут за дорожками по событию
-  // прокрутки, а когда прокрутку ставит сама программа (смена масштаба,
-  // перемотка), события порой нет — линейка оставалась на прежнем месте:
-  // время на ней врало, а головка иглы уезжала за край. Сверяем их после
-  // каждой отрисовки — это одно сравнение чисел.
-  useLayoutEffect(() => {
-    const left = scroller.current?.scrollLeft
-    if (left === undefined) return
-    if (rulerBox.current && rulerBox.current.scrollLeft !== left) rulerBox.current.scrollLeft = left
-    if (hbar.current && hbar.current.scrollLeft !== left) hbar.current.scrollLeft = left
+    if (!el) return
+    const target = pendingScroll.current
+    if (target) {
+      pendingScroll.current = null
+      el.scrollLeft = target.left
+      if (rulerBox.current) rulerBox.current.scrollLeft = el.scrollLeft
+      if (hbar.current) hbar.current.scrollLeft = el.scrollLeft
+      prevScaleRef.current = scale
+      const actualLeft = el.scrollLeft
+      const actualWidth = el.clientWidth || 4000
+      const liveScale = Math.max(scale, 0.05)
+      const actualFrom = actualLeft / liveScale
+      const actualTo = (actualLeft + actualWidth) / liveScale
+      const spanSec = Math.max(actualTo - actualFrom, 1e-3)
+      setView((was) =>
+        Math.abs(was.from - actualFrom) < spanSec * 0.05 &&
+        Math.abs(was.to - actualTo) < spanSec * 0.05 &&
+        was.width === actualWidth
+          ? was
+          : { from: actualFrom, to: actualTo, width: actualWidth },
+      )
+      return
+    }
+    if (prevScaleRef.current !== scale) {
+      prevScaleRef.current = scale
+      const liveScale = Math.max(scale, 0.05)
+      const actualLeft = el.scrollLeft
+      const actualWidth = el.clientWidth || 4000
+      setView({
+        from: actualLeft / liveScale,
+        to: (actualLeft + actualWidth) / liveScale,
+        width: actualWidth,
+      })
+    }
+    const left = el.scrollLeft
+    if (rulerBox.current && Math.abs(rulerBox.current.scrollLeft - left) > 0.5) {
+      rulerBox.current.scrollLeft = left
+    }
+    if (hbar.current && Math.abs(hbar.current.scrollLeft - left) > 0.5) {
+      hbar.current.scrollLeft = left
+    }
   })
 
   const onWheel = (event: WheelEvent) => {
@@ -1553,15 +1605,16 @@ export function ComposeTimeline({
               // его край.
               const fit = fitScale()
               const viewWidth = scroller.current?.clientWidth || 4000
+              const fitView = { from: 0, to: viewWidth / Math.max(fit, 0.05), width: viewWidth }
               if (Math.abs(fit - useCompose.getState().scale) < 1e-4) {
                 if (scroller.current) scroller.current.scrollLeft = 0
                 if (rulerBox.current) rulerBox.current.scrollLeft = 0
                 if (hbar.current) hbar.current.scrollLeft = 0
-                setView({ left: 0, width: viewWidth })
+                setView(fitView)
                 return
               }
               pendingScroll.current = { left: 0 }
-              setView({ left: 0, width: viewWidth })
+              setView(fitView)
               setScale(fit)
             }}
           >
@@ -1724,9 +1777,10 @@ export function ComposeTimeline({
         className="flex min-h-full min-w-0 flex-1 flex-col overflow-x-auto"
         style={{ scrollbarWidth: 'none' }}
         onScroll={(event) => {
+          if (pendingScroll.current) return
           const left = event.currentTarget.scrollLeft
-          if (hbar.current && hbar.current.scrollLeft !== left) hbar.current.scrollLeft = left
-          if (rulerBox.current) rulerBox.current.scrollLeft = left
+          if (hbar.current && Math.abs(hbar.current.scrollLeft - left) > 0.5) hbar.current.scrollLeft = left
+          if (rulerBox.current && Math.abs(rulerBox.current.scrollLeft - left) > 0.5) rulerBox.current.scrollLeft = left
           syncView()
         }}
       >
@@ -1822,8 +1876,7 @@ export function ComposeTimeline({
                 .filter(
                   (clip) =>
                     selected.includes(clip.id) ||
-                    ((clip.start + clip.duration) * scale >= view.left - view.width &&
-                      clip.start * scale <= view.left + 2 * view.width),
+                    (clip.start + clip.duration >= visFrom && clip.start <= visTo),
                 )
                 .sort((a, b) => a.start - b.start)
                 .map((clip) => (
@@ -1995,8 +2048,9 @@ export function ComposeTimeline({
           ref={hbar}
           className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
           onScroll={(event) => {
+            if (pendingScroll.current) return
             const left = event.currentTarget.scrollLeft
-            if (scroller.current && scroller.current.scrollLeft !== left) scroller.current.scrollLeft = left
+            if (scroller.current && Math.abs(scroller.current.scrollLeft - left) > 0.5) scroller.current.scrollLeft = left
           }}
         >
           <div style={{ width, minWidth: '100%', height: 1 }} />
