@@ -64,6 +64,8 @@ export function useEvents() {
               'error',
               'job-error',
             )
+          } else if (job.status === 'done' && job.meta?.subtitlesMissing) {
+            store.toast(String(job.meta.subtitlesMissing), 'info', 'subtitles-missing')
           }
           scheduleLibraryRefresh()
           break

@@ -498,6 +498,15 @@ const JobRow = memo(function JobRow({
           </span>
         )}
 
+        {job.meta?.subtitlesMissing && (
+          <span
+            className="chip shrink-0 bg-warn/15 text-warn"
+            title={`${job.meta.subtitlesMissing} — ролик скачан без субтитров`}
+          >
+            {job.meta.subtitlesMissing}
+          </span>
+        )}
+
         {running && (
           <span className="w-24 shrink-0">
             <span className="block h-1 overflow-hidden rounded-full bg-surface-3">

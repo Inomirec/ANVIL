@@ -856,6 +856,107 @@ def failure_checks() -> None:
         binaries.ejs_mismatch = orig_mismatch
 
 
+def subtitle_download_checks() -> None:
+    """Офлайн-проверки загрузки субтитров: без автоперевода tlang= и с честным сообщением."""
+    import asyncio
+    from app.core import download
+    from app.core.jobs import Job, JobContext, manager
+
+    print("\n== Субтитры при скачивании")
+    out_dir = WORK / "subs-test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    info_dir = WORK / "subs-info"
+    info_dir.mkdir(parents=True, exist_ok=True)
+    print_file = WORK / "subs-print.txt"
+
+    for m in ("subtitles", "video"):
+        args = download.build_ytdlp_args(
+            "https://youtu.be/i1L6jrFmuGw", out_dir,
+            mode=m, max_height=1080, audio_format="opus",
+            print_file=print_file, subtitles="ru",
+            subtitles_file=(m == "subtitles"), subtitles_embed=(m != "subtitles"),
+            info_dir=info_dir,
+        )
+        readable = download._readable_args(args)
+        check(f"режим {m}: без --write-auto-subs и со скрытым infojson",
+              "--write-subs" in args
+              and "--write-auto-subs" not in args
+              and "--write-info-json" in args
+              and f"infojson:{info_dir}" in args
+              and "--write-info-json" not in readable
+              and "infojson:" not in readable,
+              readable)
+
+    check("tlang= в ссылке распознаётся как автоперевод",
+          download._is_translated_caption([
+              {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=ru&fmt=vtt"}
+          ])
+          and not download._is_translated_caption([
+              {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=ru&fmt=vtt"}
+          ]))
+
+    en_video_info = {
+        "subtitles": {},
+        "automatic_captions": {
+            "en-orig": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en"}],
+            "en": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en"}],
+            "ru": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=ru"}],
+            "de": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=de"}],
+        },
+    }
+    ru_video_info = {
+        "subtitles": {},
+        "automatic_captions": {
+            "ru-orig": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=ru"}],
+            "ru": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=ru"}],
+            "en": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=ru&tlang=en"}],
+        },
+    }
+    ru_manual_info = {
+        "subtitles": {"ru": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=ru"}]},
+        "automatic_captions": ru_video_info["automatic_captions"],
+    }
+    other_site_info = {
+        "subtitles": {},
+        "automatic_captions": {
+            "ru": [{"ext": "vtt", "url": "https://example.com/subs/ru.vtt"}],
+        },
+    }
+
+    check("англоязычное видео + запрос ru -> автоперевод и английские не берутся",
+          download._native_auto_sub_langs(en_video_info, "ru") == [],
+          str(download._native_auto_sub_langs(en_video_info, "ru")))
+    check("русскоязычное видео без ручных сабов + запрос ru -> берётся родной ru-orig",
+          download._native_auto_sub_langs(ru_video_info, "ru") == ["ru-orig"],
+          str(download._native_auto_sub_langs(ru_video_info, "ru")))
+    check("видео с ручными ru-сабами -> второй проход по автосабам не нужен",
+          download._native_auto_sub_langs(ru_manual_info, "ru") == [],
+          str(download._native_auto_sub_langs(ru_manual_info, "ru")))
+    check("запрос all берёт только родные субтитры, отбрасывая переводы",
+          download._native_auto_sub_langs(en_video_info, "all") == ["en-orig"],
+          str(download._native_auto_sub_langs(en_video_info, "all")))
+    check("сторонний сайт с родными auto ru без -orig -> берётся ru",
+          download._native_auto_sub_langs(other_site_info, "ru") == ["ru"],
+          str(download._native_auto_sub_langs(other_site_info, "ru")))
+
+    check("сообщение об отсутствии субтитров читаемое",
+          download.missing_subtitles_message("ru") == "У видео не было русских субтитров"
+          and download.missing_subtitles_message("en") == "У видео не было английских субтитров"
+          and download.missing_subtitles_message("all") == "У видео не было субтитров")
+
+    video_path = out_dir / "sample.mp4"
+    video_path.write_bytes(b"fake")
+    en_sub = out_dir / "sample.en.srt"
+    en_sub.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    job = Job(id="sub-test", kind="download", title="sample")
+    ctx = JobContext(job, manager)
+    asyncio.run(download._finish_subtitles(ctx, [video_path], "ru", None, False, True))
+    check("_finish_subtitles не трогает чужой язык и отмечает отсутствие русских сабов",
+          en_sub.exists()
+          and job.meta.get("subtitlesMissing") == "У видео не было русских субтитров",
+          str(job.meta))
+
+
 def ocr_checks() -> None:
     """Офлайн-проверки логики OCR: трекинг, отсев вотермарок и сборка черновика."""
     from app.core import ocr
@@ -1042,6 +1143,7 @@ def main() -> int:
             server_checks(media)
         golden_checks(media, args.update)
         failure_checks()
+        subtitle_download_checks()
         ocr_checks()
     finally:
         if not args.keep:

@@ -21,7 +21,7 @@ import urllib.request
 from uuid import uuid4
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .. import config
 from . import binaries
@@ -321,31 +321,108 @@ def _name_template(template: str, mode: str, video_codec: str) -> str:
 
 #: Под каким кодом сайты кладут субтитры языка, кроме него самого: у
 #: английского бывают американские и британские, у португальского —
-#: бразильские. Переводы YouTube («ru-en» — русские из английских) сюда не
-#: попадают.
+#: бразильские, у русского — ru-RU. Переводы YouTube («ru-en» — русские из
+#: английских) сюда не попадают.
 _SUB_VARIANTS = {
+    "ru": ["ru", "ru-RU"],
     "en": ["en", "en-US", "en-GB"],
     "pt": ["pt", "pt-BR", "pt-PT"],
     "es": ["es", "es-419", "es-ES"],
     "zh": ["zh", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW"],
 }
 
+_SUB_LANG_GENITIVE = {
+    "ru": "русских",
+    "en": "английских",
+    "ja": "японских",
+    "uk": "украинских",
+    "de": "немецких",
+    "fr": "французских",
+    "es": "испанских",
+    "it": "итальянских",
+    "pt": "португальских",
+    "ko": "корейских",
+    "zh": "китайских",
+}
+
+
+def missing_subtitles_message(language: str) -> str:
+    """Понятное сообщение, когда нужных субтитров у ролика не оказалось."""
+    if not language or language == "all":
+        return "У видео не было субтитров"
+    adj = _SUB_LANG_GENITIVE.get(language.lower())
+    if adj:
+        return f"У видео не было {adj} субтитров"
+    return f"У видео не было субтитров «{language}»"
+
+
+def _is_translated_caption(formats: Any) -> bool:
+    """Переведённые на лету субтитры (YouTube tlang=...) — их не качаем."""
+    if not isinstance(formats, list) or not formats:
+        return True
+    for fmt in formats:
+        if not isinstance(fmt, dict):
+            continue
+        url = fmt.get("url")
+        if isinstance(url, str) and url:
+            if "tlang" not in parse_qs(urlparse(url).query):
+                return False
+    return True
+
+
+def _native_auto_sub_langs(info: dict[str, Any], subtitles: str) -> list[str]:
+    """Коды родных (без tlang=) автосубтитров из info.json, если ручных нет."""
+    manual = info.get("subtitles") or {}
+    auto = info.get("automatic_captions") or {}
+    if not isinstance(auto, dict) or not auto:
+        return []
+    manual_keys = {k.lower() for k in manual.keys()} if isinstance(manual, dict) else set()
+    auto_lower = {k.lower(): k for k in auto.keys()}
+
+    def is_native(key: str) -> bool:
+        return key in auto and not _is_translated_caption(auto.get(key))
+
+    if subtitles == "all":
+        native = [k for k in auto if is_native(k)]
+        picked: list[str] = []
+        seen_bases: set[str] = set()
+        for key in sorted(native, key=lambda k: (0 if k.lower().endswith("-orig") else 1, k)):
+            base = key[:-5].lower() if key.lower().endswith("-orig") else key.lower()
+            if base in manual_keys or base in seen_bases:
+                continue
+            seen_bases.add(base)
+            picked.append(key)
+        return picked
+
+    wanted = _SUB_VARIANTS.get(subtitles, [subtitles])
+    if any(code.lower() in manual_keys for code in wanted):
+        return []
+    for code in wanted:
+        orig_key = auto_lower.get(f"{code.lower()}-orig")
+        if orig_key and is_native(orig_key):
+            return [orig_key]
+    for code in wanted:
+        exact_key = auto_lower.get(code.lower())
+        if exact_key and is_native(exact_key):
+            return [exact_key]
+    return []
+
 
 def _with_tracks(
     args: list[str], audio_language: str, subtitles: str, as_file: bool, embed: bool,
 ) -> list[str]:
-    """Язык звуковой дорожки и субтитры к ролику.
+    """Язык звуковой дорожки и готовые (ручные) субтитры к ролику.
 
     Язык — предпочтение, а не требование: выбор дорожек дописывается вперёд
     с ``[language^=xx]``, а прежний остаётся запасным — нет у ролика такой
     озвучки, скачается как обычно. Проверено на ролике с двадцатью
     озвучками: «ru» — русская, «ja» — японская, без языка — оригинал.
 
-    Субтитры — ровно выбранного языка (с областью: «en-US», «pt-BR»).
-    Автоматические у YouTube есть и переведённые («ru-en», «ru-ja»: русские
-    из английских, из японских…) — по шаблону «ru.*» их приходило
-    семнадцать файлов разом. Обычные есть — берутся они, нет — свои
-    автоматические того же языка.
+    Субтитры — только готовые выбранного языка (с областью: «en-US»,
+    «pt-BR»). Автоматические субтитры в основной запуск не включаем,
+    чтобы yt-dlp не дёргал автоперевод YouTube (``tlang=...``, ошибка 429):
+    родные автосубтитры без перевода докачиваются вторым шагом по
+    ``info.json``, если ручных не нашлось.
     """
     args = list(args)
     if audio_language and "-f" in args:
@@ -362,7 +439,7 @@ def _with_tracks(
     if subtitles and (as_file or embed):
         sub_langs = "all" if subtitles == "all" else ",".join(_SUB_VARIANTS.get(subtitles, [subtitles]))
         args += [
-            "--write-subs", "--write-auto-subs",
+            "--write-subs",
             # Коды — списком, а не шаблоном: yt-dlp сравнивает без учёта
             # регистра, и «ru-[A-Z]…» ловил и переводы «ru-ar».
             "--sub-langs", sub_langs,
@@ -374,6 +451,15 @@ def _with_tracks(
         # субтитры под скачанный отрезок — в куске с 1:00 шли реплики с
         # начала ролика, — а вшитый файл и рядом оставлял.
     return args
+
+
+def _output_template(
+    template: str, mode: str, video_codec: str,
+    section: tuple[float | None, float | None] | None,
+) -> str:
+    """Шаблон имени выходного файла для основного и дополнительного запусков yt-dlp."""
+    base = _name_template(template, mode, video_codec)
+    return section_template(base, *section) if section else base
 
 
 def build_ytdlp_args(
@@ -393,6 +479,7 @@ def build_ytdlp_args(
     subtitles: str = "",
     subtitles_file: bool = True,
     subtitles_embed: bool = False,
+    info_dir: Path | None = None,
 ) -> list[str]:
     """Аргументы yt-dlp для одной ссылки.
 
@@ -401,6 +488,7 @@ def build_ytdlp_args(
     settings = config.load().download
     if container is None:
         container = "mp4" if settings.force_mp4 else "auto"
+    template = _output_template(settings.filename_template, mode, video_codec, section)
     args = [
         binaries.require("yt-dlp"),
         "--newline",
@@ -429,15 +517,13 @@ def build_ytdlp_args(
         "--http-chunk-size", "10M",
         "--concurrent-fragments", "4",
         "-P", str(output_dir),
-        "-o", (
-            section_template(_name_template(settings.filename_template, mode, video_codec), *section)
-            if section
-            else _name_template(settings.filename_template, mode, video_codec)
-        ),
+        "-o", template,
         # Итоговые пути пишем в отдельный файл, чтобы не мешать их с прогрессом.
         "--print-to-file", "after_move:filepath", str(print_file),
         "--no-simulate",
     ]
+    if info_dir is not None:
+        args += ["-P", f"infojson:{info_dir}", "--write-info-json"]
     args += _common_args(url)
 
     if section:
@@ -531,7 +617,7 @@ def _readable_args(args: list[str]) -> str:
     # Ключ -> сколько значений за ним съесть.
     hidden = {
         "--progress-template": 1, "-P": 1, "-o": 1, "--trim-filenames": 1,
-        "--print-to-file": 2,
+        "--print-to-file": 2, "--write-info-json": 0,
     }
     parts: list[str] = []
     skip = 0
@@ -567,6 +653,113 @@ def _note_writing(ctx: JobContext, line: str) -> None:
         ctx.partial(path.with_name(f"{path.stem}.temp{path.suffix}"))
 
 
+def _matches_sub_language(video_stem: str, sub: Path, language: str) -> bool:
+    """Подходит ли найденный рядом .srt под выбранный язык субтитров."""
+    if language == "all":
+        return True
+    prefix = f"{video_stem}."
+    if not sub.name.startswith(prefix) or sub.suffix.lower() != ".srt":
+        return False
+    lang_part = sub.name[len(prefix) : -4].lower()
+    variants = [c.lower() for c in _SUB_VARIANTS.get(language, [language])]
+    allowed = set(variants) | {f"{c}-orig" for c in variants}
+    return lang_part in allowed
+
+
+async def _download_native_auto_subs(
+    ctx: JobContext,
+    info_dir: Path,
+    output_dir: Path,
+    *,
+    template: str,
+    subtitles: str,
+    url: str,
+) -> tuple[list[Path], list[str]]:
+    """Докачивает родные (без автоперевода tlang=) автосубтитры по сохранённому info.json."""
+    added: list[Path] = []
+    errors: list[str] = []
+    common = _common_args(url)
+    for info_file in sorted(info_dir.glob("*.info.json")):
+        try:
+            info = json.loads(info_file.read_text("utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(info, dict):
+            continue
+        if info.get("_type") == "playlist" or "entries" in info:
+            continue
+        native_langs = _native_auto_sub_langs(info, subtitles)
+        if not native_langs:
+            continue
+
+        before = await asyncio.to_thread(_subs_mtimes, output_dir)
+        args = [
+            binaries.require("yt-dlp"),
+            "--newline",
+            "--no-color",
+            "--no-warnings",
+            "--ignore-config",
+            "--windows-filenames",
+            "--no-mtime",
+            "--trim-filenames", "180",
+            "--socket-timeout", "8",
+            "--retries", "10",
+            "--fragment-retries", "15",
+            "-P", str(output_dir),
+            "-o", template,
+            "--no-simulate",
+            *common,
+            "--load-info-json", str(info_file),
+            "--skip-download",
+            "--write-auto-subs",
+            "--sub-langs", ",".join(native_langs),
+            "--convert-subs", "srt",
+        ]
+        ctx.log("$ yt-dlp " + _readable_args(args))
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        ctx.track(process)
+
+        async def read_out() -> None:
+            assert process.stdout is not None
+            async for raw in process.stdout:
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line and not line.startswith(_MARK):
+                    _note_writing(ctx, line)
+                    ctx.log(line)
+
+        async def read_err() -> None:
+            assert process.stderr is not None
+            async for raw in process.stderr:
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line:
+                    errors.append(line)
+                    ctx.log(line)
+
+        try:
+            await asyncio.gather(read_out(), read_err())
+            await process.wait()
+        finally:
+            ctx.untrack(process)
+
+        after = await asyncio.to_thread(_subs_mtimes, output_dir)
+        for sub in sorted(p for p, m in after.items() if before.get(p) != m):
+            if sub.name.lower().endswith("-orig.srt"):
+                renamed = sub.with_name(sub.name[:-9] + ".srt")
+                try:
+                    sub.replace(renamed)
+                    sub = renamed
+                except OSError:
+                    pass
+            added.append(sub)
+    return added, errors
+
+
 async def run_ytdlp(
     ctx: JobContext,
     url: str,
@@ -592,100 +785,125 @@ async def run_ytdlp(
     # «Скачанное» ради него незачем.
     pictures = mode == "thumbnail"
     only_subs = mode == "subtitles"
+    want_subs = bool(subtitles and (subtitles_file or subtitles_embed) and not pictures)
     before = (
         await asyncio.to_thread(_pictures_in, output_dir)
         if pictures
-        else await asyncio.to_thread(_subs_in, output_dir)
-        if only_subs
         else set()
+    )
+    before_subs = (
+        await asyncio.to_thread(_subs_mtimes, output_dir)
+        if only_subs
+        else {}
     )
     handle, tmp_name = tempfile.mkstemp(suffix=".txt", prefix="sgh-dl-")
     os.close(handle)
     print_file = Path(tmp_name)
-
-    args = build_ytdlp_args(
-        url, output_dir,
-        mode=mode, max_height=max_height,
-        audio_format=audio_format, print_file=print_file,
-        section=section, container=container, video_codec=video_codec,
-        audio_codec=audio_codec, audio_quality=audio_quality,
-        audio_language=audio_language, subtitles=subtitles,
-        subtitles_file=subtitles_file, subtitles_embed=subtitles_embed,
-    )
-    # Пишем команду целиком, а не только ссылку: когда что-то не качается,
-    # первый вопрос — с какими флагами запустился загрузчик. Без этой строки
-    # по журналу нельзя отличить старую версию программы от новой.
-    ctx.log("$ yt-dlp " + _readable_args(args))
-
-    process = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=binaries.CREATE_NO_WINDOW,
-        env=binaries.subprocess_env(),
-    )
-    ctx.track(process)
-
-    async def read_stdout() -> None:
-        assert process.stdout is not None
-        async for raw in process.stdout:
-            line = raw.decode("utf-8", "replace").rstrip()
-            if not line:
-                continue
-            if line.startswith(_MARK):
-                _handle_progress(ctx, line[len(_MARK):])
-            else:
-                _note_writing(ctx, line)
-                ctx.log(line)
-
-    errors: list[str] = []
-
-    async def read_stderr() -> None:
-        assert process.stderr is not None
-        async for raw in process.stderr:
-            line = raw.decode("utf-8", "replace").rstrip()
-            if line:
-                errors.append(line)
-                ctx.log(line)
+    info_dir = Path(tempfile.mkdtemp(prefix="sgh-info-")) if want_subs else None
+    settings = config.load().download
+    template = _output_template(settings.filename_template, mode, video_codec, section)
 
     try:
-        await asyncio.gather(read_stdout(), read_stderr())
-        code = await process.wait()
-    finally:
-        ctx.untrack(process)
+        args = build_ytdlp_args(
+            url, output_dir,
+            mode=mode, max_height=max_height,
+            audio_format=audio_format, print_file=print_file,
+            section=section, container=container, video_codec=video_codec,
+            audio_codec=audio_codec, audio_quality=audio_quality,
+            audio_language=audio_language, subtitles=subtitles,
+            subtitles_file=subtitles_file, subtitles_embed=subtitles_embed,
+            info_dir=info_dir,
+        )
+        # Пишем команду целиком, а не только ссылку: когда что-то не качается,
+        # первый вопрос — с какими флагами запустился загрузчик. Без этой строки
+        # по журналу нельзя отличить старую версию программы от новой.
+        ctx.log("$ yt-dlp " + _readable_args(args))
 
-    files: list[Path] = []
-    try:
-        for line in print_file.read_text("utf-8", errors="replace").splitlines():
-            candidate = Path(line.strip())
-            if line.strip() and candidate.exists():
-                files.append(candidate)
-    except OSError:
-        pass
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        ctx.track(process)
+
+        async def read_stdout() -> None:
+            assert process.stdout is not None
+            async for raw in process.stdout:
+                line = raw.decode("utf-8", "replace").rstrip()
+                if not line:
+                    continue
+                if line.startswith(_MARK):
+                    _handle_progress(ctx, line[len(_MARK):])
+                else:
+                    _note_writing(ctx, line)
+                    ctx.log(line)
+
+        errors: list[str] = []
+
+        async def read_stderr() -> None:
+            assert process.stderr is not None
+            async for raw in process.stderr:
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line:
+                    errors.append(line)
+                    ctx.log(line)
+
+        try:
+            await asyncio.gather(read_stdout(), read_stderr())
+            code = await process.wait()
+        finally:
+            ctx.untrack(process)
+
+        files: list[Path] = []
+        try:
+            for line in print_file.read_text("utf-8", errors="replace").splitlines():
+                candidate = Path(line.strip())
+                if line.strip() and candidate.exists():
+                    files.append(candidate)
+        except OSError:
+            pass
+        finally:
+            print_file.unlink(missing_ok=True)
+        if pictures:
+            fresh = await asyncio.to_thread(_pictures_in, output_dir)
+            files += sorted(fresh - before - set(files))
+
+        if code != 0 and not files:
+            tail = "\n".join(errors[-4:]) or f"yt-dlp завершился с кодом {code}"
+            raise failure(tail)
+
+        auto_subs: list[Path] = []
+        auto_errors: list[str] = []
+        if want_subs and info_dir is not None:
+            auto_subs, auto_errors = await _download_native_auto_subs(
+                ctx, info_dir, output_dir,
+                template=template, subtitles=subtitles, url=url,
+            )
+
+        if only_subs:
+            fresh_subs = await asyncio.to_thread(_subs_mtimes, output_dir)
+            changed = {p for p, m in fresh_subs.items() if before_subs.get(p) != m}
+            new_subs = sorted((changed - set(files)) | {p for p in auto_subs if p.exists()})
+            if section:
+                start, end = section
+                for sub in new_subs:
+                    text = sub.read_text("utf-8", errors="replace")
+                    sub.write_text(_shift_srt(text, start or 0.0, end), "utf-8")
+            files += new_subs
+            if not files:
+                if auto_errors:
+                    raise failure("\n".join(auto_errors[-4:]))
+                raise failure(missing_subtitles_message(subtitles))
+
+        if want_subs and files and not only_subs:
+            await _finish_subtitles(ctx, files, subtitles, section, subtitles_file, subtitles_embed)
+        return files
     finally:
         print_file.unlink(missing_ok=True)
-    if pictures:
-        fresh = await asyncio.to_thread(_pictures_in, output_dir)
-        files += sorted(fresh - before - set(files))
-    elif only_subs:
-        fresh = await asyncio.to_thread(_subs_in, output_dir)
-        new_subs = sorted(fresh - before - set(files))
-        if section:
-            start, end = section
-            for sub in new_subs:
-                text = sub.read_text("utf-8", errors="replace")
-                sub.write_text(_shift_srt(text, start or 0.0, end), "utf-8")
-        files += new_subs
-
-    if code != 0 and not files:
-        tail = "\n".join(errors[-4:]) or f"yt-dlp завершился с кодом {code}"
-        raise failure(tail)
-    if only_subs and not files:
-        label = "Субтитров у ролика нет" if subtitles == "all" else f"Субтитров «{subtitles}» у ролика нет"
-        raise failure(label)
-    if subtitles and (subtitles_file or subtitles_embed) and files and not only_subs:
-        await _finish_subtitles(ctx, files, subtitles, section, subtitles_file, subtitles_embed)
-    return files
+        if info_dir is not None:
+            shutil.rmtree(info_dir, ignore_errors=True)
 
 
 _SRT_TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{3})")
@@ -742,10 +960,15 @@ async def _finish_subtitles(
     from .encode import _language
 
     for video in [path for path in files if path.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}]:
-        subs = sorted(video.parent.glob(f"{glob.escape(video.stem)}.*.srt"))
+        subs = [
+            sub
+            for sub in sorted(video.parent.glob(f"{glob.escape(video.stem)}.*.srt"))
+            if _matches_sub_language(video.stem, sub, language)
+        ]
         if not subs:
-            msg = "Субтитров у ролика нет — скачан без них" if language == "all" else f"Субтитров «{language}» у ролика нет — скачан без них"
-            ctx.log(msg)
+            msg = missing_subtitles_message(language)
+            ctx.log(f"{msg} — ролик скачан без субтитров")
+            ctx.meta(subtitlesMissing=msg)
             continue
         if section:
             start, end = section
@@ -1342,6 +1565,15 @@ def _subs_in(folder: Path) -> set[Path]:
         return {p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".srt"}
     except OSError:
         return set()
+
+
+def _subs_mtimes(folder: Path) -> dict[Path, int]:
+    """Время изменения файлов .srt прямо в папке. Зовётся только из потока."""
+    result: dict[Path, int] = {}
+    for p in _subs_in(folder):
+        with contextlib.suppress(OSError):
+            result[p] = p.stat().st_mtime_ns
+    return result
 
 
 def _files_in(folder: Path) -> set[Path]:
