@@ -181,6 +181,18 @@ def ready() -> bool:
     return engine() is not None and model() is not None
 
 
+def _path_size(path: Path) -> int:
+    """Размер файла или суммарный размер файлов в папке (в байтах)."""
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        if path.is_dir():
+            return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+    except OSError:
+        return 0
+    return 0
+
+
 def status() -> dict[str, Any]:
     settings = config.load().speech
     chosen = model()
@@ -194,12 +206,14 @@ def status() -> dict[str, Any]:
         "nvidia": nvidia(),
         "engines": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
-             "installed": _program(item.id).is_file()}
+             "installed": _program(item.id).is_file(),
+             "diskSize": _path_size(root() / item.id) if _program(item.id).is_file() else 0}
             for item in ENGINES
         ],
         "models": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
-             "installed": _model_path(item).is_file()}
+             "installed": _model_path(item).is_file(),
+             "diskSize": _path_size(_model_path(item)) if _model_path(item).is_file() else 0}
             for item in MODELS
         ],
         "model": chosen.id if chosen else None,

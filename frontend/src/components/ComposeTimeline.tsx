@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { VolumeControl } from './VolumeControl'
 import { PEAKS_PER_SECOND, type VoiceRecording } from '../hooks/useVoiceRecorder'
-import { setMagnet, useMagnet } from '../lib/magnet'
+import { magnetOn, setMagnet, useMagnet } from '../lib/magnet'
 import { plural, timecode } from '../lib/format'
 import { frameCode } from '../lib/scenes'
 import { groupOf } from '../composeAnim'
@@ -240,6 +240,7 @@ export function ComposeTimeline({
     at: number
   } | null>(null)
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const [snapGuide, setSnapGuide] = useState<{ at: number; fromRow: number; toRow: number } | null>(null)
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
   const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null)
   const [markerMenu, setMarkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
@@ -604,17 +605,36 @@ export function ComposeTimeline({
         const clips = family
           .map((id) => state.findClip(id)?.clip)
           .filter((clip): clip is ComposeClip => Boolean(clip))
-        const points = magnets(state.tracks, family, state.playhead)
+        const clipRow = new Map<string, number>()
+        state.tracks.forEach((track, index) => {
+          for (const item of track.clips) clipRow.set(item.id, index)
+        })
+        const targets: { at: number; row: number }[] = [
+          { at: 0, row: -1 },
+          { at: state.playhead, row: -1 },
+        ]
+        state.tracks.forEach((track, index) => {
+          for (const item of track.clips) {
+            if (family.includes(item.id)) continue
+            targets.push({ at: item.start, row: index })
+            targets.push({ at: item.start + item.duration, row: index })
+          }
+        })
         let shift = at - current.grab - anchor.start
         let best = SNAP_PIXELS / state.scale
         let pull: number | null = null
-        for (const clip of clips) {
-          for (const edge of [clip.start, clip.start + clip.duration]) {
-            for (const point of points) {
-              const gap = point - (edge + shift)
-              if (Math.abs(gap) < best) {
-                best = Math.abs(gap)
-                pull = gap
+        let matched: { at: number; targetRow: number; clipRow: number } | null = null
+        if (magnetOn()) {
+          for (const clip of clips) {
+            const rowOfClip = clipRow.get(clip.id) ?? current.row
+            for (const edge of [clip.start, clip.start + clip.duration]) {
+              for (const target of targets) {
+                const gap = target.at - (edge + shift)
+                if (Math.abs(gap) < best) {
+                  best = Math.abs(gap)
+                  pull = gap
+                  matched = { at: target.at, targetRow: target.row, clipRow: rowOfClip }
+                }
               }
             }
           }
@@ -624,6 +644,17 @@ export function ComposeTimeline({
           const rate = state.fps || 30
           shift = Math.round((anchor.start + shift) * rate) / rate - anchor.start
         }
+        if (matched && matched.targetRow >= 0) {
+          const fromRow = Math.min(matched.clipRow, matched.targetRow)
+          const toRow = Math.max(matched.clipRow, matched.targetRow)
+          setSnapGuide((was) =>
+            was && was.at === matched!.at && was.fromRow === fromRow && was.toRow === toRow
+              ? was
+              : { at: matched!.at, fromRow, toRow },
+          )
+        } else {
+          setSnapGuide((was) => (was ? null : was))
+        }
         if (Math.abs(shift) > 1e-6) state.moveClips(current.ids, shift)
         return
       }
@@ -631,11 +662,49 @@ export function ComposeTimeline({
       const origin = current.clip
       const found = state.findClip(current.id)
       if (!found) return
-      const points = magnets(state.tracks, withGroups(state.tracks, [current.id]), state.playhead)
+      const edgeRow = state.tracks.findIndex((track) => track.id === found.track.id)
+      const skipIds = withGroups(state.tracks, [current.id])
+      const points = magnets(state.tracks, skipIds, state.playhead)
+      const targets: { at: number; row: number }[] = [
+        { at: 0, row: -1 },
+        { at: state.playhead, row: -1 },
+      ]
+      state.tracks.forEach((track, index) => {
+        for (const item of track.clips) {
+          if (skipIds.includes(item.id)) continue
+          targets.push({ at: item.start, row: index })
+          targets.push({ at: item.start + item.duration, row: index })
+        }
+      })
       const nearby = SNAP_PIXELS / state.scale
+      let edgeMatch: { at: number; row: number } | null = null
       // Края тоже встают на кадр, если не прилипли ни к чему.
-      const place = (value: number, list: number[], within: number) =>
-        snapFrame(value, list, within, state.fps)
+      const place = (value: number, list: number[], within: number) => {
+        if (magnetOn()) {
+          let best = within
+          for (const target of targets) {
+            const gap = Math.abs(value - target.at)
+            if (gap < best) {
+              best = gap
+              edgeMatch = target
+            }
+          }
+        }
+        return snapFrame(value, list, within, state.fps)
+      }
+      const updateEdgeGuide = (finalEdge: number) => {
+        if (edgeMatch && edgeMatch.row >= 0 && edgeRow >= 0 && Math.abs(finalEdge - edgeMatch.at) < 1e-3) {
+          const fromRow = Math.min(edgeRow, edgeMatch.row)
+          const toRow = Math.max(edgeRow, edgeMatch.row)
+          setSnapGuide((was) =>
+            was && was.at === edgeMatch!.at && was.fromRow === fromRow && was.toRow === toRow
+              ? was
+              : { at: edgeMatch!.at, fromRow, toRow },
+          )
+        } else {
+          setSnapGuide((was) => (was ? null : was))
+        }
+      }
 
       // Секунда таймлайна у ускоренного клипа — это несколько секунд файла:
       // всё, что про файл, умножаем на скорость, всё, что про таймлайн, — делим.
@@ -658,13 +727,15 @@ export function ComposeTimeline({
         )
         const chosen = Math.round((nice ?? next) * 1000) / 1000
         const length = span / chosen
+        const startPos = current.side === 'right' ? origin.start : Math.max(0, end0 - length)
         state.resizeClip(
           current.id,
-          current.side === 'right' ? origin.start : Math.max(0, end0 - length),
+          startPos,
           length,
           origin.sourceIn,
           chosen,
         )
+        updateEdgeGuide(current.side === 'right' ? startPos + length : startPos)
         return
       }
 
@@ -685,11 +756,13 @@ export function ComposeTimeline({
             length,
             origin.sourceIn + (origin.duration - length) * speed,
           )
+          updateEdgeGuide(end)
         } else {
           let begin = place(at, points, nearby)
           begin = Math.min(begin, origin.start + origin.duration - MIN_CLIP_SECONDS)
           begin = Math.max(begin, origin.start - tail, 0)
           state.resizeClip(current.id, begin, origin.duration - (begin - origin.start), origin.sourceIn)
+          updateEdgeGuide(begin)
         }
         return
       }
@@ -701,6 +774,7 @@ export function ComposeTimeline({
           end = Math.min(end, origin.start + (origin.sourceDuration - origin.sourceIn) / speed)
         }
         state.resizeClip(current.id, origin.start, end - origin.start, origin.sourceIn)
+        updateEdgeGuide(end)
       } else {
         let begin = place(at, points, nearby)
         begin = Math.min(begin, origin.start + origin.duration - MIN_CLIP_SECONDS)
@@ -716,12 +790,14 @@ export function ComposeTimeline({
           origin.kind === 'effect'
         const sourceIn = sourceless ? 0 : Math.max(0, origin.sourceIn + shift * speed)
         const limited = sourceless ? begin : origin.start + (sourceIn - origin.sourceIn) / speed
+        const clampedStart = Math.max(0, limited)
         state.resizeClip(
           current.id,
-          Math.max(0, limited),
+          clampedStart,
           origin.duration - (limited - origin.start),
           sourceIn,
         )
+        updateEdgeGuide(clampedStart)
       }
     }
 
@@ -782,6 +858,7 @@ export function ComposeTimeline({
         }
       }
       setMarquee(null)
+      setSnapGuide(null)
       drag.current = null
     }
 
@@ -1329,12 +1406,12 @@ export function ComposeTimeline({
 
           <span className={DIVIDER} />
 
-          {/* Меню добавления: заливка, надпись или слой эффектов */}
+          {/* Меню добавления: заливка, надпись или корректирующий клип */}
           <div ref={addMenuRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setAddMenuOpen((open) => !open)}
-              title="Добавить под иглу: заливку, надпись или слой эффектов"
+              title="Добавить под иглу: заливку, надпись или корректирующий клип"
               className={`inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 transition-colors ${
                 addMenuOpen
                   ? 'bg-surface-3 text-ink'
@@ -1352,7 +1429,7 @@ export function ComposeTimeline({
                 <button
                   type="button"
                   onClick={() => {
-                    addColor('#101018')
+                    addColor('#000000')
                     setAddMenuOpen(false)
                   }}
                   title="Положить заливку под иглу: сплошной цвет под картинки с полями, под заставку или полосой поверх кадра"
@@ -1383,7 +1460,7 @@ export function ComposeTimeline({
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-surface-3"
                 >
                   <Wand2 size={13} className="text-ink-dim" />
-                  Слой эффектов
+                  Корректирующий клип
                 </button>
               </div>
             )}
@@ -1898,7 +1975,7 @@ export function ComposeTimeline({
               {crossfades(track).map((zone) => (
                 <div
                   key={`${zone.from}-${zone.to}`}
-                  className="pointer-events-none absolute top-0 overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/40"
+                  className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/40"
                   style={{
                     left: zone.from * scale,
                     width: Math.max((zone.to - zone.from) * scale, 2),
@@ -2019,12 +2096,53 @@ export function ComposeTimeline({
             )
           })}
 
+          {/* Белая направляющая при совпадении краёв клипов на дорожках (как в Vegas) */}
+          {snapGuide && (() => {
+            let guideTop = 0
+            let guideHeight = 0
+            tracks.forEach((track, index) => {
+              const h = heightFor(track)
+              if (index < snapGuide.fromRow) guideTop += h
+              if (index >= snapGuide.fromRow && index <= snapGuide.toRow) guideHeight += h
+            })
+            return guideHeight > 0 ? (
+              <div
+                className="pointer-events-none absolute z-[18] w-px bg-white/90 shadow-[0_0_4px_rgba(255,255,255,0.45)]"
+                style={{ left: snapGuide.at * scale, top: guideTop, height: guideHeight }}
+              />
+            ) : null
+          })()}
+
           {/* Игла поверх всего: на дорожках за неё можно взяться прямо по красной линии */}
           <PlayheadLine
             scale={scale}
             onGrab={() => {
-              select([])
               drag.current = { kind: 'playhead' }
+            }}
+            onContextMenu={(event) => {
+              const state = useCompose.getState()
+              const at = secondsAt(event.clientX)
+              const row = rowAt(event.clientY)
+              const track = state.tracks[row]
+              if (!track) {
+                setTrackMenu({ x: event.clientX, y: event.clientY, id: '', where: 'empty', at: 0 })
+                return
+              }
+              const hits = track.clips.filter((clip) => at >= clip.start && at <= clip.start + clip.duration)
+              const hit =
+                hits.find((clip) => state.selected.includes(clip.id)) ??
+                [...hits].sort((a, b) => b.start - a.start)[0]
+              if (hit) {
+                clipActions.current.menu(event, hit, track.id)
+                return
+              }
+              setTrackMenu({
+                x: event.clientX,
+                y: event.clientY,
+                id: track.id,
+                where: 'lane',
+                at: Math.max(0, at),
+              })
             }}
           />
           {/* Белая игла — откуда начали смотреть; во время просмотра
@@ -2076,7 +2194,7 @@ export function ComposeTimeline({
           onClose={() => setTrackMenu(null)}
           onRemove={() => removeTrack(trackMenu.id)}
           onAdd={addTrack}
-          onFill={() => addColor('#101018', trackMenu.id, trackMenu.at)}
+          onFill={() => addColor('#000000', trackMenu.id, trackMenu.at)}
           onText={() => addText(trackMenu.id, trackMenu.at)}
           onEffect={() => addEffectLayer(trackMenu.id, trackMenu.at)}
           onPaste={
@@ -2188,10 +2306,12 @@ function PlayheadLine({
   scale,
   head = false,
   onGrab,
+  onContextMenu,
 }: {
   scale: number
   head?: boolean
   onGrab?: (event: React.MouseEvent) => void
+  onContextMenu?: (event: React.MouseEvent) => void
 }) {
   const playhead = useCompose((state) => state.playhead)
   return (
@@ -2207,6 +2327,12 @@ function PlayheadLine({
             event.preventDefault()
             event.stopPropagation()
             onGrab(event)
+          }}
+          onContextMenu={(event) => {
+            if (!onContextMenu) return
+            event.preventDefault()
+            event.stopPropagation()
+            onContextMenu(event)
           }}
           title="Перетащить иглу"
           className="pointer-events-auto absolute inset-y-0 -left-[5px] w-[11px] cursor-ew-resize"

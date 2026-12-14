@@ -1075,7 +1075,7 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
           label="Толщина"
           value={px(v.stroke)}
           min={0.5}
-          max={8}
+          max={16}
           step={0.5}
           unit="px"
           // Набрать можно и толще шкалы — для крупных букв.
@@ -1161,8 +1161,9 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
             label="Отступ"
             value={px(v.boxPad)}
             min={0}
-            max={20}
+            max={40}
             unit="px"
+            entryLimits={[0, 200]}
             reset={EFFECT_PIXELS.boxPad}
             onChange={(value) => put({ boxPad: fraction(value) })}
           />

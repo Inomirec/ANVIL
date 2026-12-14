@@ -34,8 +34,25 @@ const LIST_PADDING = 16
 const ROW_GAP = 4
 /** Высота пустой очереди — под одну строку «здесь пусто». */
 const EMPTY_HEIGHT = 56
-//: Куда упирается раскрытая панель, когда строк много.
+// Полоса очереди: своя высота (пользователь может тянуть за верхний край) или автовысота.
 const FULL_HEIGHT = 290
+const QUEUE_HEIGHT_KEY = 'sgh.queueHeight'
+const MIN_QUEUE_HEIGHT = HEAD_HEIGHT + 72
+
+function maxQueueHeight(): number {
+  return Math.max(Math.floor(window.innerHeight * 0.6), 360)
+}
+
+function loadQueueHeight(): number | null {
+  try {
+    const raw = localStorage.getItem(QUEUE_HEIGHT_KEY)
+    if (!raw) return null
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= MIN_QUEUE_HEIGHT ? value : null
+  } catch {
+    return null
+  }
+}
 
 export function JobQueue() {
   const everything = useStore((state) => state.jobs)
@@ -63,6 +80,9 @@ export function JobQueue() {
   const setExpanded = useStore((state) => state.setLogJob)
   const [compare, setCompare] = useState<Job | null>(null)
   const [errorsOpen, setErrorsOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [customHeight, setCustomHeight] = useState<number | null>(loadQueueHeight)
+  const [dragging, setDragging] = useState(false)
 
   // Незаконченное с прошлого запуска (программа вылетела или её закрыли
   // посреди пачки). Спрашиваем, а не продолжаем сами: человек мог закрыть
@@ -165,17 +185,67 @@ export function JobQueue() {
   // Пустая очередь раскрывается ровно под надпись «пусто», а не на весь
   // предел: смотреть там не на что. Пока строки не измерены (первая
   // отрисовка) — предел, чтобы они не мелькнули обрезанными.
+  const autoHeight = Math.min(FULL_HEIGHT, listHeight ? listHeight + HEAD_HEIGHT + LIST_PADDING : FULL_HEIGHT)
   const height = !open
     ? HEAD_HEIGHT
     : !shown.length
       ? HEAD_HEIGHT + EMPTY_HEIGHT
-      : Math.min(FULL_HEIGHT, listHeight ? listHeight + HEAD_HEIGHT + LIST_PADDING : FULL_HEIGHT)
+      : customHeight !== null
+        ? Math.min(maxQueueHeight(), Math.max(MIN_QUEUE_HEIGHT, customHeight))
+        : autoHeight
+
+  function startResize(event: React.MouseEvent) {
+    if (event.button !== 0 || !open) return
+    event.preventDefault()
+    const startY = event.clientY
+    const startH = boxRef.current?.offsetHeight ?? height
+    let latest = startH
+    setDragging(true)
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const next = Math.min(maxQueueHeight(), Math.max(MIN_QUEUE_HEIGHT, startH + (startY - moveEvent.clientY)))
+      latest = Math.round(next)
+      setCustomHeight(latest)
+    }
+    const onUp = () => {
+      setDragging(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      try {
+        localStorage.setItem(QUEUE_HEIGHT_KEY, String(latest))
+      } catch {
+        // Запомнится до перезапуска.
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  function resetResize() {
+    setCustomHeight(null)
+    try {
+      localStorage.removeItem(QUEUE_HEIGHT_KEY)
+    } catch {
+      // Игнорируем ошибку хранилища.
+    }
+  }
 
   return (
     <div
-      className="flex shrink-0 flex-col border-t border-line-soft bg-surface transition-[height] duration-200"
+      ref={boxRef}
+      className={`relative flex shrink-0 flex-col border-t border-line-soft bg-surface ${
+        dragging ? '' : 'transition-[height] duration-200'
+      }`}
       style={{ height }}
     >
+      {open && (
+        <div
+          onMouseDown={startResize}
+          onDoubleClick={resetResize}
+          title="Потяните вверх или вниз, чтобы изменить высоту очереди. Двойной клик — автовысота"
+          className="absolute inset-x-0 -top-1 z-10 h-2 cursor-ns-resize transition-colors hover:bg-accent/45"
+        />
+      )}
       <div className="flex h-[42px] shrink-0 items-center gap-3 px-4">
         {/* Разворот и очистка — разные действия, поэтому строка не может быть
             одной большой кнопкой: кнопку внутрь кнопки не положить. */}

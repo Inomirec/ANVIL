@@ -213,13 +213,18 @@ export function ClipBox({
     window.addEventListener('mouseup', up)
   }
 
+  const grip = Math.min(GRIP_PIXELS, Math.floor(box / 4))
   const fadeInWidth = (clip.fadeIn / clip.duration) * box
   const fadeOutWidth = (clip.fadeOut / clip.duration) * box
   const corner = short ? 0 : FADE_CORNER
+  const fadeInHit = clip.fadeIn > 0 ? corner : Math.min(12, corner)
+  const fadeOutHit = clip.fadeOut > 0 ? corner : Math.min(12, corner)
   // Уголок затухания стоит там, где затухание кончается, и едет за ним, как
   // в монтажных программах. У края клипа — пока затухания нет.
-  const inAt = Math.min(Math.max(fadeInWidth - corner / 2, 0), Math.max(box - corner, 0))
-  const outAt = Math.min(Math.max(fadeOutWidth - corner / 2, 0), Math.max(box - corner, 0))
+  const inAt = Math.min(Math.max(fadeInWidth - fadeInHit / 2, 0), Math.max(box - fadeInHit, 0))
+  const outAt = Math.min(Math.max(fadeOutWidth - fadeOutHit / 2, 0), Math.max(box - fadeOutHit, 0))
+  const leftTrimTop = fadeInHit > 0 && inAt < grip ? fadeInHit : 0
+  const rightTrimTop = fadeOutHit > 0 && outAt < grip ? fadeOutHit : 0
 
   return (
     <div
@@ -228,8 +233,10 @@ export function ClipBox({
       // один клип и начинается соседний.
       // Клип — во всю высоту дорожки, без полей сверху и снизу: поля съедали
       // место, а на сжатых дорожках клипы от них сплющивались вдвое.
+      // Выделенный клип поднимаем выше соседей (z-[4] против z-[1]), чтобы
+      // при переходе внахлёст правый клип не перекрывал правую границу левого.
       className={`group absolute top-0 overflow-hidden border ${
-        active ? 'border-accent ring-1 ring-inset ring-accent/50' : 'border-line-soft'
+        active ? 'z-[4] border-accent ring-1 ring-inset ring-accent/50' : 'z-[1] border-line-soft'
       }`}
       style={{ left: clip.start * scale, width: box, height: height - 1 }}
       onContextMenu={onMenu}
@@ -239,17 +246,17 @@ export function ClipBox({
         const fromLeft = event.clientX - area.left
         const fromRight = area.right - event.clientX
         const fromTop = event.clientY - area.top
-        // Верхние углы отданы затуханию, бока ниже них — длине клипа.
-        if (corner > 0 && fromTop <= corner && fromLeft >= inAt && fromLeft <= inAt + corner) {
+        // Сначала полосы краёв по всей рабочей высоте (ниже уголка, если он у самого края).
+        if (fromLeft <= grip && fromTop >= leftTrimTop) return onGrab(event, 'left')
+        if (fromRight <= grip && fromTop >= rightTrimTop) return onGrab(event, 'right')
+        // Верхние углы отданы затуханию.
+        if (fadeInHit > 0 && fromTop <= fadeInHit && fromLeft >= inAt && fromLeft <= inAt + fadeInHit) {
           return onGrab(event, 'fadeIn')
         }
-        if (corner > 0 && fromTop <= corner && fromRight >= outAt && fromRight <= outAt + corner) {
+        if (fadeOutHit > 0 && fromTop <= fadeOutHit && fromRight >= outAt && fromRight <= outAt + fadeOutHit) {
           return onGrab(event, 'fadeOut')
         }
-        onGrab(
-          event,
-          fromLeft <= GRIP_PIXELS ? 'left' : fromRight <= GRIP_PIXELS ? 'right' : 'move',
-        )
+        onGrab(event, 'move')
       }}
     >
       {solid ? (
@@ -415,8 +422,8 @@ export function ClipBox({
         )
       ) : (
       <div
-        className="group/level absolute inset-x-0 z-10 cursor-ns-resize"
-        style={{ top: `${(1 - level) * 100}%`, height: 9, marginTop: -4 }}
+        className="group/level absolute z-10 cursor-ns-resize"
+        style={{ left: grip, right: grip, top: `${(1 - level) * 100}%`, height: 9, marginTop: -4 }}
         title={
           sound
             ? `Громкость ${volumeLabel(clip.volume)} — тяните вверх или вниз`
@@ -514,14 +521,12 @@ export function ClipBox({
         )}
       </div>
 
-      {/* Уголки затухания — вверху, уголки длины — по бокам. На сжатой
-          дорожке уголков нет вовсе: клип в полтора десятка пикселей они
-          закрывали целиком, и взяться за него было нечем. */}
+      {/* Невидимые зоны затухания и краёв: функционал прежний, без визуального шума. */}
       {!short && (
         <>
           <div
-            className="absolute top-0 z-[3] cursor-ew-resize"
-            style={{ left: inAt, width: corner, height: corner }}
+            className="absolute top-0 z-[12] cursor-ew-resize"
+            style={{ left: inAt, width: fadeInHit, height: fadeInHit }}
             title="Потяните вправо — плавное появление. Правая кнопка — его форма"
             onMouseDown={(event) => {
               if (event.button !== 0) return
@@ -529,16 +534,10 @@ export function ClipBox({
               onGrab(event, 'fadeIn')
             }}
             onContextMenu={(event) => onFadeMenu(event, 'in')}
-          >
-            <div
-              className={`mx-auto mt-1 h-2 w-2 rounded-sm bg-accent/80 transition-opacity ${
-                clip.fadeIn > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-              }`}
-            />
-          </div>
+          />
           <div
-            className="absolute top-0 z-[3] cursor-ew-resize"
-            style={{ right: outAt, width: corner, height: corner }}
+            className="absolute top-0 z-[12] cursor-ew-resize"
+            style={{ right: outAt, width: fadeOutHit, height: fadeOutHit }}
             title="Потяните влево — плавный уход. Правая кнопка — его форма"
             onMouseDown={(event) => {
               if (event.button !== 0) return
@@ -546,24 +545,31 @@ export function ClipBox({
               onGrab(event, 'fadeOut')
             }}
             onContextMenu={(event) => onFadeMenu(event, 'out')}
-          >
-            <div
-              className={`mx-auto mt-1 h-2 w-2 rounded-sm bg-accent/80 transition-opacity ${
-                clip.fadeOut > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-              }`}
-            />
-          </div>
+          />
         </>
       )}
-      {/* Края длины начинаются ниже уголков, иначе они спорят за одни пиксели. */}
-      <div
-        className="absolute bottom-0 left-0 w-[7px] cursor-ew-resize bg-accent/0 group-hover:bg-accent/25"
-        style={{ top: corner }}
-      />
-      <div
-        className="absolute bottom-0 right-0 w-[7px] cursor-ew-resize bg-accent/0 group-hover:bg-accent/25"
-        style={{ top: corner }}
-      />
+      {grip > 0 && (
+        <>
+          <div
+            className="absolute bottom-0 left-0 z-[12] cursor-ew-resize"
+            style={{ top: leftTrimTop, width: grip }}
+            onMouseDown={(event) => {
+              if (event.button !== 0) return
+              event.stopPropagation()
+              onGrab(event, 'left')
+            }}
+          />
+          <div
+            className="absolute bottom-0 right-0 z-[12] cursor-ew-resize"
+            style={{ top: rightTrimTop, width: grip }}
+            onMouseDown={(event) => {
+              if (event.button !== 0) return
+              event.stopPropagation()
+              onGrab(event, 'right')
+            }}
+          />
+        </>
+      )}
     </div>
   )
 }

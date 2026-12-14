@@ -1,42 +1,52 @@
 import { useState } from 'react'
-import { Minus, Plus } from 'lucide-react'
+import { ArrowLeftRight, Minus, Plus } from 'lucide-react'
 import { Toggle } from './ui'
 
 /**
- * Каким делать субтитр: предел в словах (или «Авто») и длинные фразы в
- * две строки. Общий у монтажа и «Обработки» и запоминается.
+ * Каким делать субтитр: предел в словах или знаках (или «Авто») и длинные
+ * фразы в две строки. Общий у монтажа и «Обработки» и запоминается.
  * Делит сервер (`speech.phrases`): длинная фраза — поровну, без одинокого
  * хвоста, две строки — нижняя не короче верхней.
  */
 export interface PhraseShape {
-  unit: 'words'
-  /** 0 — сам: по предложениям, паузам и двум строкам текста. 1 — по одному слову. */
+  unit: 'words' | 'chars'
+  /** 0 — сам: по предложениям, паузам и двум строкам текста. 1 слово — по одному слову. */
   limit: number
   twoLines: boolean
-  /** Запомненное число слов (от 1 до 40), когда человек выходит из «Авто». */
+  /** Запомненное число слов и знаков, когда человек выходит из «Авто». */
   customWords: number
+  customChars: number
 }
 
 const KEY = 'sgh.speechShape'
-const RANGE = [1, 40] as const
+const RANGE = { words: [1, 40], chars: [1, 200] } as const
 
 function load(): PhraseShape {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     if (saved) {
-      const limit = typeof saved.limit === 'number' ? saved.limit : 0
-      const customWords = Number(saved.customWords ?? saved.custom?.words) || 3
+      const unit: 'words' | 'chars' = saved.unit === 'chars' ? 'chars' : 'words'
+      const customWords = Math.max(
+        RANGE.words[0],
+        Math.min(RANGE.words[1], Number(saved.customWords ?? saved.custom?.words) || 3),
+      )
+      const customChars = Math.max(
+        RANGE.chars[0],
+        Math.min(RANGE.chars[1], Number(saved.customChars ?? saved.custom?.chars) || 30),
+      )
+      const rawLimit = typeof saved.limit === 'number' ? saved.limit : 0
       return {
-        unit: 'words',
-        limit: Math.max(0, Math.min(RANGE[1], limit)),
+        unit,
+        limit: Math.max(0, Math.min(RANGE[unit][1], rawLimit)),
         twoLines: Boolean(saved.twoLines),
-        customWords: Math.max(RANGE[0], Math.min(RANGE[1], customWords)),
+        customWords,
+        customChars,
       }
     }
   } catch {
     // Без памяти — как по умолчанию.
   }
-  return { unit: 'words', limit: 0, twoLines: false, customWords: 3 }
+  return { unit: 'words', limit: 0, twoLines: false, customWords: 3, customChars: 30 }
 }
 
 export function usePhraseShape(): [PhraseShape, (next: PhraseShape) => void] {
@@ -54,12 +64,12 @@ export function usePhraseShape(): [PhraseShape, (next: PhraseShape) => void] {
 
 /** Поля запроса к серверу. */
 export function shapeFields(shape: PhraseShape) {
-  return { unit: 'words' as const, limit: shape.limit, two_lines: shape.twoLines }
+  return { unit: shape.unit, limit: shape.limit, two_lines: shape.twoLines }
 }
 
 /**
  * Настройка размера фразы субтитров:
- * «Слов в субтитрах» с кнопкой «Авто» и счётчиком [ − N + ] (минимум 1).
+ * «Слова ⇄ Знаки» с кнопкой «Авто» и счётчиком [ − N + ].
  */
 export function PhraseShapeFields({
   shape,
@@ -68,18 +78,25 @@ export function PhraseShapeFields({
   shape: PhraseShape
   onChange: (next: PhraseShape) => void
 }) {
+  const words = shape.unit === 'words'
+  const [minLimit, maxLimit] = RANGE[shape.unit]
+  const savedCustom = words ? shape.customWords : shape.customChars
   const isAuto = shape.limit === 0
-  const currentCount = shape.limit > 0 ? shape.limit : shape.customWords
+  const currentCount = shape.limit > 0 ? shape.limit : savedCustom
   const [draft, setDraft] = useState<string | null>(null)
 
   const setLimit = (val: number) => {
-    const clamped = Math.max(RANGE[0], Math.min(RANGE[1], val))
-    onChange({ ...shape, limit: clamped, customWords: clamped })
+    const clamped = Math.max(minLimit, Math.min(maxLimit, val))
+    onChange({
+      ...shape,
+      limit: clamped,
+      ...(words ? { customWords: clamped } : { customChars: clamped }),
+    })
   }
 
   const step = (delta: number) => {
     if (isAuto) {
-      setLimit(shape.customWords)
+      setLimit(savedCustom)
     } else {
       setLimit(shape.limit + delta)
     }
@@ -92,10 +109,31 @@ export function PhraseShapeFields({
     setLimit(num)
   }
 
+  const toggleUnit = () => {
+    const nextUnit: 'words' | 'chars' = words ? 'chars' : 'words'
+    const nextLimit = isAuto ? 0 : nextUnit === 'words' ? shape.customWords : shape.customChars
+    setDraft(null)
+    onChange({ ...shape, unit: nextUnit, limit: nextLimit })
+  }
+
+  const oneWord = words && shape.limit === 1
+
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] text-ink-dim">Слов в субтитрах</span>
+        <button
+          type="button"
+          onClick={toggleUnit}
+          title={
+            words
+              ? 'Предел — в словах. Нажмите — задавать в символах (удобнее для коротких слов и точной ширины)'
+              : 'Предел — в символах. Нажмите — задавать в словах'
+          }
+          className="inline-flex items-center gap-1 rounded-md border border-line-soft px-1.5 py-0.5 text-[11.5px] text-ink-dim transition-colors hover:border-line hover:text-ink"
+        >
+          {words ? 'Слов' : 'Символов'}
+          <ArrowLeftRight size={11} className="text-ink-faint" />
+        </button>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -118,9 +156,9 @@ export function PhraseShapeFields({
           >
             <button
               type="button"
-              disabled={!isAuto && shape.limit <= RANGE[0]}
+              disabled={!isAuto && shape.limit <= minLimit}
               onClick={() => step(-1)}
-              title="Меньше слов (минимум 1)"
+              title={words ? 'Меньше слов (минимум 1)' : 'Меньше символов (минимум 1)'}
               className="flex h-5 w-5 items-center justify-center rounded text-ink-dim hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
             >
               <Minus size={11} />
@@ -131,9 +169,9 @@ export function PhraseShapeFields({
               value={draft ?? String(currentCount)}
               onFocus={(e) => {
                 e.currentTarget.select()
-                if (isAuto) setLimit(shape.customWords)
+                if (isAuto) setLimit(savedCustom)
               }}
-              onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))}
+              onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 3))}
               onBlur={(e) => commit(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') e.currentTarget.blur()
@@ -142,16 +180,20 @@ export function PhraseShapeFields({
                   e.currentTarget.blur()
                 }
               }}
-              title="Сколько слов в одном субтитре (от 1 до 40). Нажмите, чтобы ввести число"
-              className={`w-[2.5ch] bg-transparent text-center font-mono text-[12px] font-medium outline-none ${
+              title={
+                words
+                  ? `Сколько слов в одном субтитре (от ${minLimit} до ${maxLimit}). Нажмите, чтобы ввести число`
+                  : `Сколько символов в одном субтитре (от ${minLimit} до ${maxLimit}). Нажмите, чтобы ввести число`
+              }
+              className={`w-[3ch] bg-transparent text-center font-mono text-[12px] font-medium outline-none ${
                 !isAuto ? 'text-ink' : 'text-ink-faint'
               }`}
             />
             <button
               type="button"
-              disabled={!isAuto && shape.limit >= RANGE[1]}
+              disabled={!isAuto && shape.limit >= maxLimit}
               onClick={() => step(1)}
-              title="Больше слов (до 40)"
+              title={words ? `Больше слов (до ${maxLimit})` : `Больше символов (до ${maxLimit})`}
               className="flex h-5 w-5 items-center justify-center rounded text-ink-dim hover:bg-surface-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
             >
               <Plus size={11} />
@@ -159,7 +201,7 @@ export function PhraseShapeFields({
           </div>
         </div>
       </div>
-      {shape.limit !== 1 && (
+      {!oneWord && (
         <Toggle
           checked={shape.twoLines}
           onChange={(twoLines) => onChange({ ...shape, twoLines })}

@@ -47,7 +47,7 @@ export function ComposeFillPanel({ clip }: { clip: ComposeClip }) {
   const fraction = (pixels: number) => pixels / height
   const stock = effectDefaults(height)
 
-  const colour = clip.color ?? '#101018'
+  const colour = clip.color ?? '#000000'
   const strokeOn = clip.strokeOn ?? false
   const shadowOn = clip.shadowOn ?? false
 

@@ -244,7 +244,7 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
             { value: 'all', label: 'Все', badge: counts.all ?? 0 },
             { value: 'video', label: 'Видео', badge: counts.video ?? 0 },
             { value: 'audio', label: 'Аудио', badge: counts.audio ?? 0 },
-            { value: 'image', label: 'Кадры', badge: counts.image ?? 0 },
+            { value: 'image', label: 'Пикчи', badge: counts.image ?? 0 },
           ]}
         />
         <div className="relative">
@@ -273,7 +273,7 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
           title={
             canSelectAll || checked.length
               ? `Всего в списке ${humanSize(totalSize)}`
-              : 'Сначала выберите, что отмечать: «Видео», «Аудио» или «Кадры». Пресет всё равно применяется к чему-то одному.'
+              : 'Сначала выберите, что отмечать: «Видео», «Аудио» или «Пикчи». Пресет всё равно применяется к чему-то одному.'
           }
           onClick={() => {
             if (allChecked || !canSelectAll) {

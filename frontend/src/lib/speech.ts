@@ -19,6 +19,7 @@ export interface SpeechPart {
   hint: string
   size: number
   installed: boolean
+  diskSize?: number
 }
 
 export interface SpeechStatus {

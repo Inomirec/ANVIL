@@ -6,10 +6,10 @@ import { cutTimes, scenesOf } from '../lib/scenes'
 import { clipEdges, type ComposeTrack, speedOf } from '../composeStore'
 
 /** Радиус прилипания и ширина уголка для растягивания, в пикселях. */
-export const SNAP_PIXELS = 8
+export const SNAP_PIXELS = 10
 
 /** Полоса у края клипа, за которую тянут длину. Шире — мешала двигать сам клип. */
-export const GRIP_PIXELS = 7
+export const GRIP_PIXELS = 9
 
 /**
  * Что копировали последним — ключи или клипы: от этого зависит, что вставит

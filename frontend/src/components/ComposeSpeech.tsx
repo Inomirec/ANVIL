@@ -91,7 +91,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   }
 
   const handleCreate = () => {
-    const isOneWord = shape.limit === 1
+    const isOneWord = shape.unit === 'words' && shape.limit === 1
     if (target === 'timeline') {
       void captionsFromSpeech({
         words: isOneWord,
@@ -144,7 +144,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
 
           <PhraseShapeFields shape={shape} onChange={setShape} />
 
-          {shape.limit !== 1 && (
+          {!(shape.unit === 'words' && shape.limit === 1) && (
             <Toggle
               checked={timed}
               onChange={(value) => {

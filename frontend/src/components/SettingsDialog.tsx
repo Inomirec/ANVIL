@@ -1107,7 +1107,9 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
           options={status.models.map((item) => ({
             value: item.id,
             label: item.label,
-            hint: item.installed ? 'скачана' : humanSize(item.size),
+            hint: item.installed
+              ? `установлено · ${humanSize(item.diskSize || item.size)}`
+              : humanSize(item.size),
             title: item.hint,
           }))}
           onChange={(value) => {
@@ -1131,7 +1133,7 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
           <div className="flex items-center gap-2">
             <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
               <CheckCircle2 size={13} />
-              Скачана и готова
+              Установлено · {humanSize(chosen.diskSize || chosen.size)}
             </span>
             <Button onClick={() => void remove()} className="!h-7 !px-2 text-[11.5px]">
               {doomed ? 'Точно удалить?' : 'Удалить'}
@@ -1149,10 +1151,14 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
           </p>
         )}
       </div>
-      {status.engine && (
+      {status.engine && (() => {
+        const activeEngine = status.engines.find((item) => item.id === status.engine)
+        const engineSize = activeEngine?.diskSize
+        return (
         <div className="space-y-1.5">
           <p className="text-[11.5px] text-ink-dim">
-            Распознаёт на {status.engine === 'cuda' ? 'видеокарте NVIDIA' : 'процессоре'}.
+            Распознаёт на {status.engine === 'cuda' ? 'видеокарте NVIDIA' : 'процессоре'}
+            {engineSize ? ` · ${humanSize(engineSize)}` : ''}.
           </p>
           {status.nvidia && status.engine === 'cpu' &&
             (gpuJob ? (
@@ -1166,7 +1172,8 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
               </Button>
             ))}
         </div>
-      )}
+        )
+      })()}
     </div>
   )
 }

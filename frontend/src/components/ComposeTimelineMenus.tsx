@@ -284,7 +284,6 @@ export function TrackMenu({
           {item('Добавить надпись сюда', onText)}
           {item('Добавить заливку сюда', onFill)}
           {item('Добавить корректирующий клип сюда', onEffect)}
-          {item('Добавить корректирующий клип сюда', onEffect)}
         </>
       ) : (
         <>

@@ -360,13 +360,16 @@ export function ClipAddBar({ clip }: { clip: ComposeClip }) {
 }
 
 /** Свёрнута ли карточка — помним между запусками, по виду карточки. */
-function useFolded(id: string): [boolean, (value: boolean) => void] {
+function useFolded(id: string, defaultFolded = false): [boolean, (value: boolean) => void] {
   const key = `sgh.card.${id}`
   const [folded, setFolded] = useState(() => {
     try {
-      return localStorage.getItem(key) === '1'
+      const saved = localStorage.getItem(key)
+      if (saved === '1') return true
+      if (saved === '0') return false
+      return defaultFolded
     } catch {
-      return false
+      return defaultFolded
     }
   })
   return [
@@ -393,6 +396,7 @@ function Card({
   focusGroup,
   actions,
   tone = 'line',
+  defaultFolded = false,
   children,
 }: {
   id: string
@@ -401,9 +405,10 @@ function Card({
   focusGroup?: string
   actions?: React.ReactNode
   tone?: 'line' | 'warn' | 'accent'
+  defaultFolded?: boolean
   children: React.ReactNode
 }) {
-  const [folded, setFolded] = useFolded(id)
+  const [folded, setFolded] = useFolded(id, defaultFolded)
   const focus = useCompose((state) => state.animFocus)
   // Подсвечена карточка, чьи часики сейчас включены.
   const chosen = focusGroup !== undefined && focus === focusGroup
@@ -535,6 +540,7 @@ function CropCard({ clip }: { clip: ComposeClip }) {
       icon={<Crop size={13} />}
       focusGroup="crop"
       tone="accent"
+      defaultFolded
       actions={
         used && (
         <>
@@ -601,7 +607,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
     // Маски ещё нет — карточка с одной кнопкой: так её место в колонке
     // постоянное, и добавлять её не нужно искать.
     return (
-      <Card id="mask" title="Маска" icon={<SquareDashed size={13} />} tone="warn">
+      <Card id="mask" title="Маска" icon={<SquareDashed size={13} />} tone="warn" defaultFolded>
         <Button
           tone="subtle"
           className="w-full"
@@ -658,6 +664,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
       icon={<SquareDashed size={13} />}
       focusGroup="mask"
       tone="warn"
+      defaultFolded
       actions={
         <>
           <input
@@ -1125,11 +1132,6 @@ export function EffectPicker({
                     >
                       <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                         <span className="truncate">{effect.name}</span>
-                        {count > 0 && !blocked && (
-                          <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft">
-                            ×{count + 1}
-                          </span>
-                        )}
                       </span>
                       <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
                         {blocked ? 'Уже добавлен' : effect.hint}
