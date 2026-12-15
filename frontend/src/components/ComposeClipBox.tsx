@@ -525,7 +525,7 @@ export function ClipBox({
       {!short && (
         <>
           <div
-            className="absolute top-0 z-[12] cursor-ew-resize"
+            className="absolute top-0 z-[12] cursor-nwse-resize"
             style={{ left: inAt, width: fadeInHit, height: fadeInHit }}
             title="Потяните вправо — плавное появление. Правая кнопка — его форма"
             onMouseDown={(event) => {
@@ -536,7 +536,7 @@ export function ClipBox({
             onContextMenu={(event) => onFadeMenu(event, 'in')}
           />
           <div
-            className="absolute top-0 z-[12] cursor-ew-resize"
+            className="absolute top-0 z-[12] cursor-nesw-resize"
             style={{ right: outAt, width: fadeOutHit, height: fadeOutHit }}
             title="Потяните влево — плавный уход. Правая кнопка — его форма"
             onMouseDown={(event) => {

@@ -1713,7 +1713,7 @@ async def prepare_fills(
     # Клипы готовятся разом: у куска с несколькими субтитрами они ждали
     # друг друга по очереди.
     await asyncio.gather(*(
-        _prepare_clip(project, clip, frame_w, frame_h)
+        _prepare_clip(project, clip, frame_w, frame_h, track.effects)
         for track in project.tracks
         for clip in track.clips
         if span is None or not (clip.end <= at or clip.start >= at + span)
@@ -1752,7 +1752,13 @@ async def _prepare_luts(project: ComposeProject, at: float, span: float | None) 
             await asyncio.to_thread(luts.prepared, look, file, strength)
 
 
-async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int, frame_h: int) -> None:
+async def _prepare_clip(
+    project: ComposeProject,
+    clip: ComposeClip,
+    frame_w: int,
+    frame_h: int,
+    track_effects: list[ClipEffect] = (),  # type: ignore[assignment]
+) -> None:
     """Картинки одного клипа для `prepare_fills`."""
     if is_decorated_fill(clip):
         clip.fill_image = str(await _render_fill(clip, frame_w, frame_h))
@@ -1772,7 +1778,11 @@ async def _prepare_clip(project: ComposeProject, clip: ComposeClip, frame_w: int
     # Маски — тоже картинки, рисуются здесь же и по той же причине.
     # У заливки нет файла — её «картинка» та, что ляжет в кадр: по
     # её размеру маска и считается.
-    if clip.kind in {"color", "effect"} and (effects.has_mask(clip) or effects.has_polygon_delogo(clip)):
+    has_track_poly = any(
+        e.on and e.type == "delogo" and effects.parse_delogo_points(e) is not None
+        for e in track_effects
+    )
+    if clip.kind in {"color", "effect"} and (effects.has_mask(clip) or effects.has_polygon_delogo(clip) or has_track_poly):
         if clip.kind == "color" and clip.fill_image:
             clip.source_width, clip.source_height = _image_size(clip.fill_image)
         else:
@@ -2444,7 +2454,7 @@ def build_segment(
         if image.endswith(".mkv"):
             inputs += ["-ss", f"{skip:.4f}", "-t", f"{span:.3f}", "-i", image]
         else:
-            inputs += ["-loop", "1", "-t", f"{span:.3f}", "-i", image]
+            inputs += ["-loop", "1", "-framerate", rate(fps), "-t", f"{max(span, 1.0 / max(fps, 1)):.3f}", "-i", image]
         chain = [part.replace(f"@MASK{number}@", f"[{index + number}:v]") for part in chain]
 
     if audio_labels:

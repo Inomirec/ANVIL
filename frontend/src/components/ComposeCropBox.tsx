@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { clipRect, shownAt, useCompose, type ComposeClip } from '../composeStore'
 import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
-import { BoxOutline } from './BoxOutline'
+import { BoxHandle, BoxOutline } from './BoxOutline'
 
 /**
  * Обрезка клипа прямо в окне просмотра.
@@ -46,9 +46,9 @@ export function ComposeCropBox({ clip }: { clip: ComposeClip }) {
   const frameH = useCompose((state) => state.height)
   const setCropping = useCompose((state) => state.setCropping)
   const box = useRef<HTMLDivElement>(null)
-  // Окно обрезки: по нему меряются ручки — экранного размера, у мелкого
-  // окна снаружи.
+  // Окно обрезки: по нему меряются ручки — экранного размера при любом зуме.
   const window_ = useRef<HTMLDivElement>(null)
+  const outer = useHandles(box)
   const fit = useHandles(window_)
   const { w: wide, h: tall } = clipRect(clip, frameW, frameH)
 
@@ -137,8 +137,6 @@ export function ComposeCropBox({ clip }: { clip: ComposeClip }) {
     return true
   }
 
-  const along = (share: number) => fit.along(share, true)
-
   const shade = 'absolute bg-black/60 pointer-events-none'
 
   return (
@@ -164,7 +162,7 @@ export function ComposeCropBox({ clip }: { clip: ComposeClip }) {
         style={{ right: 0, top: `${top * 100}%`, width: `${right * 100}%`, height: `${(1 - top - bottom) * 100}%` }}
       />
       {/* Граница всей картинки — чтобы было видно, откуда режем. */}
-      <div className="pointer-events-none absolute inset-0 border border-dashed border-white/40" />
+      <BoxOutline color="rgba(255,255,255,0.4)" dashed halo={false} unit={outer.unit} />
 
       <div
         ref={window_}
@@ -183,18 +181,15 @@ export function ComposeCropBox({ clip }: { clip: ComposeClip }) {
           drag.current = { kind: 'move', fromX: event.clientX, fromY: event.clientY, l: left, t: top, r: right, b: bottom }
         }}
       >
-        <BoxOutline color="var(--color-accent-soft)" width={2} unit={fit.unit} />
+        <BoxOutline color="var(--color-accent-soft)" dashed width={1} unit={fit.unit} />
         {HANDLES.filter((handle) => (handle.x === 0.5 ? fit.midX : handle.y === 0.5 ? fit.midY : true)).map((handle) => (
-          <div
+          <BoxHandle
             key={handle.id}
-            className="absolute bg-accent-soft"
-            style={{
-              ...fit.size,
-              left: along(handle.x).pos,
-              top: along(handle.y).pos,
-              transform: `translate(${along(handle.x).shift}, ${along(handle.y).shift})`,
-              cursor: handle.cursor,
-            }}
+            kind={handle.x === 0.5 || handle.y === 0.5 ? 'edge' : 'corner'}
+            x={handle.x}
+            y={handle.y}
+            cursor={handle.cursor}
+            unit={fit.unit}
             onMouseDown={(event) => {
               if (!start(event)) return
               drag.current = { kind: 'sides', sides: handle.sides }

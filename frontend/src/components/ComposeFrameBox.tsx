@@ -3,7 +3,7 @@ import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
 import { moveAxis } from '../lib/moveAxis'
 import { shownAt } from '../composeAnim'
-import { BoxOutline } from './BoxOutline'
+import { BoxHandle, BoxOutline } from './BoxOutline'
 import {
   clampPlace,
   clipRect,
@@ -318,33 +318,26 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
   const reset = () => useCompose.getState().resetPlace(clip.id)
 
   /**
-   * Ручки стоят вплотную к углам рамки, но внутри неё.
-   *
-   * Посаженные ровно на границу, они наполовину уходили за край окна у клипа
-   * во весь кадр: чтобы взяться за размер, клип приходилось сначала
-   * отодвигать. Поэтому у краёв ручка прижимается внутрь, а на серединах
-   * сторон остаётся по центру.
+   * Ручки стоят строго на краях рамки (дизайн B в духе SAI 2): наполовину внутри,
+   * наполовину снаружи — так они никогда не «прыгают» при сильном сжатии объекта.
    */
-  // Размер ручек — экранный, у мелкой рамки они выходят наружу.
   const fit = useHandles(box)
-  const along = fit.along
 
   const handle = (
     key: string,
+    kind: 'corner' | 'edge',
     at: { x: number; y: number; cursor: string },
     start: (frameW: number, frameH: number) => void,
     hint: string,
   ) => (
-    <div
+    <BoxHandle
       key={key}
-      className="absolute bg-accent-soft"
-      style={{
-        ...fit.size,
-        left: along(at.x).pos,
-        top: along(at.y).pos,
-        transform: `translate(${along(at.x).shift}, ${along(at.y).shift})`,
-        cursor: at.cursor,
-      }}
+      kind={kind}
+      x={at.x}
+      y={at.y}
+      cursor={at.cursor}
+      unit={fit.unit}
+      title={hint}
       onDoubleClick={(event) => {
         event.stopPropagation()
         reset()
@@ -394,11 +387,17 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         }
       }}
     >
-      {/* Линия рамки — точка экрана при любом приближении, как и ручки. */}
-      <BoxOutline color="var(--color-accent-soft)" dashed unit={fit.unit} />
+      {/* Линия рамки — 1px на экране при любом приближении, как и полые ручки. */}
+      <BoxOutline
+        color="var(--color-accent-soft)"
+        dashed
+        unit={fit.unit}
+        centerMark={fit.w >= 28 && fit.h >= 28}
+      />
       {CORNERS.map((corner) =>
         handle(
           corner.id,
+          'corner',
           corner,
           (frameW, frameH) => {
             drag.current = {
@@ -422,6 +421,7 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         EDGES.filter((edge) => (edge.x === 0.5 ? fit.midX : fit.midY)).map((edge) =>
         handle(
           edge.id,
+          'edge',
           edge,
           (frameW, frameH) => {
             drag.current = {

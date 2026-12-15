@@ -3,7 +3,7 @@ import { delogoPointsParams, parseDelogoPoints } from '../composeEffects'
 import { clipRect, useCompose, type ClipEffect, type ComposeClip } from '../composeStore'
 import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
-import { BoxOutline } from './BoxOutline'
+import { BoxHandle, BoxOutline, VertexDot } from './BoxOutline'
 
 /**
  * Область эффекта «Ретушь области» прямо в окне просмотра.
@@ -176,7 +176,6 @@ export function ComposeDelogoBox({
     return true
   }
 
-  const along = (share: number) => fit.along(share, true)
   const labelText = `${ordinal ? `ретушь #${ordinal}` : 'ретушь'} · ${Math.round(wide * w * frameW)} × ${Math.round(tall * h * frameH)}`
 
   const place = {
@@ -214,8 +213,20 @@ export function ComposeDelogoBox({
                   y1={y1 * 100}
                   x2={x2 * 100}
                   y2={y2 * 100}
+                  stroke="rgba(0,0,0,0.5)"
+                  strokeWidth={1.75 * outer.unit}
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+                <line
+                  x1={x1 * 100}
+                  y1={y1 * 100}
+                  x2={x2 * 100}
+                  y2={y2 * 100}
                   stroke="var(--color-warn)"
-                  strokeWidth={2}
+                  strokeWidth={1 * outer.unit}
+                  strokeLinecap="round"
                   vectorEffect="non-scaling-stroke"
                   pointerEvents="none"
                 />
@@ -225,7 +236,7 @@ export function ComposeDelogoBox({
                   x2={x2 * 100}
                   y2={y2 * 100}
                   stroke="transparent"
-                  strokeWidth={12}
+                  strokeWidth={12 * outer.unit}
                   vectorEffect="non-scaling-stroke"
                   className="pointer-events-auto cursor-copy"
                   onMouseDown={(event) => {
@@ -246,18 +257,14 @@ export function ComposeDelogoBox({
         </svg>
 
         {polyPoints.map(([px, py], index) => (
-          <div
+          <VertexDot
             key={index}
+            x={px}
+            y={py}
+            unit={outer.unit}
+            interactive
+            cursor="grab"
             title="Тяните вершину · правый клик — удалить вершину"
-            className="pointer-events-auto absolute z-10 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full bg-white active:cursor-grabbing"
-            style={{
-              ...outer.ring,
-              width: 11 * outer.unit,
-              height: 11 * outer.unit,
-              left: `${px * 100}%`,
-              top: `${py * 100}%`,
-              border: `${2 * outer.unit}px solid var(--color-warn)`,
-            }}
             onMouseDown={(event) => {
               if (!start(event)) return
               drag.current = { kind: 'polyVertex', index, startPoints: polyPoints }
@@ -300,18 +307,16 @@ export function ComposeDelogoBox({
           drag.current = { kind: 'move', fromX: event.clientX, fromY: event.clientY, l, t }
         }}
       >
-        <BoxOutline color="var(--color-warn)" width={2} unit={fit.unit} />
+        <BoxOutline color="var(--color-warn)" dashed width={1} unit={fit.unit} />
         {HANDLES.filter((handle) => (handle.x === 0.5 ? fit.midX : handle.y === 0.5 ? fit.midY : true)).map((handle) => (
-          <div
+          <BoxHandle
             key={handle.id}
-            className="absolute bg-warn"
-            style={{
-              ...fit.size,
-              left: along(handle.x).pos,
-              top: along(handle.y).pos,
-              transform: `translate(${along(handle.x).shift}, ${along(handle.y).shift})`,
-              cursor: handle.cursor,
-            }}
+            kind={handle.x === 0.5 || handle.y === 0.5 ? 'edge' : 'corner'}
+            color="var(--color-warn)"
+            x={handle.x}
+            y={handle.y}
+            cursor={handle.cursor}
+            unit={fit.unit}
             onMouseDown={(event) => {
               if (!start(event)) return
               drag.current = { kind: 'sides', sides: handle.sides }

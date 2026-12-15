@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronsDownUp,
@@ -66,6 +66,7 @@ import {
   editPoints,
   FOLLOW_EDGE,
   FOLLOW_MAX,
+  GRIP_PIXELS,
   heightOf,
   MARKER_LANE_HEIGHT,
   PLAYHEAD_SNAP,
@@ -1972,22 +1973,58 @@ export function ComposeTimeline({
               {/* Перекрестье в зоне наложения — знак перехода, как в
                   монтажных программах: видно, что клипы не просто налезли
                   друг на друга, а перетекают один в другой. */}
-              {crossfades(track).map((zone) => (
-                <div
-                  key={`${zone.from}-${zone.to}`}
-                  className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/40"
-                  style={{
-                    left: zone.from * scale,
-                    width: Math.max((zone.to - zone.from) * scale, 2),
-                    height: heightFor(track) - 1,
-                  }}
-                >
-                  <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
-                    <line x1="0" y1="100" x2="100" y2="0" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-                    <line x1="0" y1="0" x2="100" y2="100" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-                  </svg>
-                </div>
-              ))}
+              {crossfades(track)
+                .filter((zone) => zone.to >= visFrom && zone.from <= visTo)
+                .map((zone) => {
+                  const overlapPx = Math.max(0, (zone.to - zone.from) * scale)
+                  const half = Math.min(GRIP_PIXELS, Math.max(2, Math.floor(overlapPx / 2)))
+                  const upperStartPx = zone.upper.start * scale
+                  const lowerEnd = zone.lower.start + zone.lower.duration
+                  const upperEnd = zone.upper.start + zone.upper.duration
+                  const lowerEndPx = lowerEnd * scale
+                  const trackH = heightFor(track) - 1
+                  return (
+                    <Fragment key={`${zone.lower.id}-${zone.upper.id}`}>
+                      <div
+                        className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/40"
+                        style={{
+                          left: zone.from * scale,
+                          width: Math.max(overlapPx, 2),
+                          height: trackH,
+                        }}
+                      >
+                        <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+                          <line x1="0" y1="100" x2="100" y2="0" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                          <line x1="0" y1="0" x2="100" y2="100" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                        </svg>
+                      </div>
+                      {/* Края перекрывающихся клипов вынесены поверх обоих, чтобы
+                          границу левого клипа можно было тянуть без предварительного выделения. */}
+                      <div
+                        className="absolute top-0 z-[13] cursor-ew-resize"
+                        style={{ left: upperStartPx - 2, width: half + 2, height: trackH }}
+                        onMouseDown={(event) => {
+                          if (event.button !== 0) return
+                          event.stopPropagation()
+                          clipActions.current.grab(event, 'left', zone.upper)
+                        }}
+                        onContextMenu={(event) => clipActions.current.menu(event, zone.upper, track.id)}
+                      />
+                      {lowerEnd <= upperEnd + 1e-6 && (
+                        <div
+                          className="absolute top-0 z-[13] cursor-ew-resize"
+                          style={{ left: lowerEndPx - half, width: half + 2, height: trackH }}
+                          onMouseDown={(event) => {
+                            if (event.button !== 0) return
+                            event.stopPropagation()
+                            clipActions.current.grab(event, 'right', zone.lower)
+                          }}
+                          onContextMenu={(event) => clipActions.current.menu(event, zone.lower, track.id)}
+                        />
+                      )}
+                    </Fragment>
+                  )
+                })}
 
               {dropAt !== null && (
                 <div

@@ -1,13 +1,11 @@
+import type React from 'react'
+
 /**
- * Линия рамки в окне просмотра — одной толщины на экране при любом
- * приближении кадра.
+ * Линия рамки в окне просмотра (дизайн B в духе SAI 2) — сверхтонкая 1px
+ * обводка с лёгкой тёмной подложкой для читаемости на любом фоне.
  *
- * Обычная граница увеличивалась вместе с кадром: на сильном приближении она
- * толстела в разы, а ручки, которые встают от её внутреннего края, съезжали
- * внутрь рамки. Тоньше точки граница не бывает — браузер её округляет.
- * Линия SVG тоньше точки бывает и места в рамке не занимает. Растяжку самой
- * картинки снимает `non-scaling-stroke`, а приближение кадра (CSS) — ``unit``:
- * во сколько раз точка экрана меньше точки рамки (`useHandles`).
+ * Растяжку самой картинки снимает `non-scaling-stroke`, а приближение кадра (CSS) —
+ * ``unit``: во сколько раз точка экрана меньше точки рамки (`useHandles`).
  */
 export function BoxOutline({
   color,
@@ -15,27 +13,161 @@ export function BoxOutline({
   dashed = false,
   ellipse = false,
   unit = 1,
+  halo = true,
+  centerMark = false,
 }: {
   color: string
   width?: number
   dashed?: boolean
   ellipse?: boolean
   unit?: number
+  halo?: boolean
+  centerMark?: boolean
 }) {
-  const line = {
-    fill: 'none',
-    stroke: color,
+  const baseLine = {
+    fill: 'none' as const,
     strokeWidth: width * unit,
-    strokeDasharray: dashed ? `${4 * unit} ${3 * unit}` : undefined,
     vectorEffect: 'non-scaling-stroke' as const,
   }
+  const fgLine = {
+    ...baseLine,
+    stroke: color,
+    strokeDasharray: dashed ? `${4 * unit} ${3 * unit}` : undefined,
+  }
+  const shape = (props: React.SVGAttributes<SVGEllipseElement & SVGRectElement>) =>
+    ellipse ? <ellipse cx="50" cy="50" rx="50" ry="50" {...props} /> : <rect x="0" y="0" width="100" height="100" {...props} />
+
   return (
-    <svg
-      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-      viewBox="0 0 100 100"
-      preserveAspectRatio="none"
+    <>
+      <svg
+        className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+      >
+        {halo && shape({ ...baseLine, stroke: 'rgba(0,0,0,0.55)' })}
+        {shape(fgLine)}
+      </svg>
+      {centerMark && (
+        <svg
+          width={11}
+          height={11}
+          viewBox="0 0 11 11"
+          className="pointer-events-none absolute left-1/2 top-1/2 overflow-visible"
+          style={{ transform: `translate(-50%, -50%) scale(${unit})` }}
+        >
+          <path d="M0.5 5.5H10.5M5.5 0.5V10.5" stroke="rgba(255,255,255,0.35)" strokeWidth={1} />
+        </svg>
+      )}
+    </>
+  )
+}
+
+/**
+ * Полая 1px ручка на границе рамки: квадратик по углу или ромбик на середине стороны.
+ * Стоит строго по центру точки (наполовину внутри, наполовину снаружи) и сохраняет
+ * одинаковый размер в пикселях экрана при любом зуме, не скача при сжатии объекта.
+ */
+export function BoxHandle({
+  x,
+  y,
+  kind,
+  color = 'var(--color-accent-soft)',
+  cursor,
+  unit,
+  title,
+  onMouseDown,
+  onDoubleClick,
+}: {
+  x: number
+  y: number
+  kind: 'corner' | 'edge'
+  color?: string
+  cursor: string
+  unit: number
+  title?: string
+  onMouseDown?: React.MouseEventHandler<HTMLDivElement>
+  onDoubleClick?: React.MouseEventHandler<HTMLDivElement>
+}) {
+  return (
+    <div
+      className="absolute z-10"
+      title={title}
+      style={{
+        left: `${x * 100}%`,
+        top: `${y * 100}%`,
+        width: 14,
+        height: 14,
+        transform: `translate(-50%, -50%) scale(${unit})`,
+        cursor,
+      }}
+      onMouseDown={onMouseDown}
+      onDoubleClick={onDoubleClick}
     >
-      {ellipse ? <ellipse cx="50" cy="50" rx="50" ry="50" {...line} /> : <rect x="0" y="0" width="100" height="100" {...line} />}
-    </svg>
+      <svg className="pointer-events-none block" width={14} height={14} viewBox="0 0 14 14">
+        {kind === 'corner' ? (
+          <>
+            <rect x="3.5" y="3.5" width="7" height="7" fill="none" stroke="rgba(0,0,0,0.75)" strokeWidth="2" />
+            <rect x="3.5" y="3.5" width="7" height="7" fill="none" stroke={color} strokeWidth="1" />
+          </>
+        ) : (
+          <>
+            <polygon points="7,3 11,7 7,11 3,7" fill="none" stroke="rgba(0,0,0,0.75)" strokeWidth="2" />
+            <polygon points="7,3 11,7 7,11 3,7" fill="none" stroke={color} strokeWidth="1" />
+          </>
+        )}
+      </svg>
+    </div>
+  )
+}
+
+/**
+ * Круглая вершина многоугольника маски/ретуши фиксированного экранного размера:
+ * рисуется через SVG с единым масштабом `scale(unit)`, чтобы на любом зуме оставаться ровным кругом.
+ */
+export function VertexDot({
+  x,
+  y,
+  unit,
+  color = 'var(--color-warn)',
+  fill = '#ffffff',
+  radius = 3.25,
+  interactive = false,
+  cursor,
+  title,
+  onMouseDown,
+  onContextMenu,
+}: {
+  x: number
+  y: number
+  unit: number
+  color?: string
+  fill?: string
+  radius?: number
+  interactive?: boolean
+  cursor?: string
+  title?: string
+  onMouseDown?: React.MouseEventHandler<HTMLDivElement>
+  onContextMenu?: React.MouseEventHandler<HTMLDivElement>
+}) {
+  return (
+    <div
+      title={title}
+      className={`${interactive ? 'pointer-events-auto' : 'pointer-events-none'} absolute z-10`}
+      style={{
+        left: `${x * 100}%`,
+        top: `${y * 100}%`,
+        width: 14,
+        height: 14,
+        transform: `translate(-50%, -50%) scale(${unit})`,
+        cursor,
+      }}
+      onMouseDown={onMouseDown}
+      onContextMenu={onContextMenu}
+    >
+      <svg className="pointer-events-none block" width={14} height={14} viewBox="0 0 14 14">
+        <circle cx="7" cy="7" r={radius} fill="none" stroke="rgba(0,0,0,0.75)" strokeWidth="2" />
+        <circle cx="7" cy="7" r={radius} fill={fill} stroke={color} strokeWidth="1.25" />
+      </svg>
+    </div>
   )
 }

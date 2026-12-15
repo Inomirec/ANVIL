@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { clipRect, useCompose, type ClipMask, type ComposeClip } from '../composeStore'
 import { POINTS } from '../composeAnim'
 import { useHandles } from '../lib/handles'
-import { BoxOutline } from './BoxOutline'
+import { BoxHandle, BoxOutline, VertexDot } from './BoxOutline'
 
 /**
  * Маска клипа в окне просмотра: её двигают и растягивают прямо по кадру.
@@ -217,37 +217,51 @@ export function ComposeMaskBox({ clip }: { clip: ComposeClip }) {
         className="absolute cursor-crosshair"
         style={place}
         onMouseDown={addPoint}
+        onContextMenu={(event) => {
+          if (!draft.length) return
+          event.preventDefault()
+          event.stopPropagation()
+          setDraft((prev) => prev.slice(0, -1))
+        }}
       >
-        <div className="pointer-events-none absolute inset-0 border border-dashed border-white/30" />
+        <BoxOutline color="rgba(255,255,255,0.3)" dashed halo={false} unit={outer.unit} />
         <svg className="pointer-events-none absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
           {draft.length > 1 && (
-            <polyline
-              points={draft.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
-              fill="none"
-              stroke="var(--color-warn)"
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
+            <>
+              <polyline
+                points={draft.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+                fill="none"
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={1.75 * outer.unit}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+              <polyline
+                points={draft.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+                fill="none"
+                stroke="var(--color-warn)"
+                strokeWidth={1 * outer.unit}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </>
           )}
         </svg>
         {draft.map(([x, y], index) => (
-          <div
+          <VertexDot
             key={index}
-            className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full ${
-              index === 0 && draft.length >= 3 ? 'bg-white' : 'bg-warn'
-            }`}
-            style={{
-              ...outer.ring,
-              width: (index === 0 && draft.length >= 3 ? 14 : 10) * outer.unit,
-              height: (index === 0 && draft.length >= 3 ? 14 : 10) * outer.unit,
-              left: `${x * 100}%`,
-              top: `${y * 100}%`,
-            }}
+            x={x}
+            y={y}
+            unit={outer.unit}
+            fill={index === 0 && draft.length >= 3 ? '#ffffff' : 'var(--color-warn)'}
+            radius={index === 0 && draft.length >= 3 ? 4.25 : 3.25}
           />
         ))}
         <span style={outer.label}
           className="pointer-events-none absolute left-0 whitespace-nowrap rounded bg-black/60 px-1.5 font-mono text-[9.5px] leading-[15px] text-white/85">
-          {draft.length < 3 ? 'ставьте точки' : 'нажмите по первой точке, чтобы замкнуть'}
+          {draft.length < 3 ? 'ставьте точки · ПКМ — отменить' : 'нажмите по первой точке, чтобы замкнуть'}
         </span>
       </div>
     )
@@ -255,10 +269,150 @@ export function ComposeMaskBox({ clip }: { clip: ComposeClip }) {
 
   const custom = mask.shape === 'custom' ? mask.points ?? [] : []
 
+  if (mask.shape === 'custom') {
+    return (
+      <div ref={box} className="pointer-events-none absolute" style={place}>
+        {/* Граница картинки клипа — маска считается от неё. */}
+        <BoxOutline color="rgba(255,255,255,0.3)" dashed halo={false} unit={outer.unit} />
+        <div
+          ref={maskArea}
+          className="pointer-events-none absolute"
+          style={{
+            left: `${(mask.x - mask.w / 2) * 100}%`,
+            top: `${(mask.y - mask.h / 2) * 100}%`,
+            width: `${mask.w * 100}%`,
+            height: `${mask.h * 100}%`,
+          }}
+        >
+          <svg
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+          >
+            <polygon
+              points={custom.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+              fill="rgba(245, 158, 11, 0.08)"
+              stroke="none"
+              className="pointer-events-auto cursor-move"
+              onMouseDown={(event) => {
+                if (!begin(event)) return
+                drag.current = { kind: 'move', fromX: event.clientX, fromY: event.clientY, start: mask }
+              }}
+            />
+            {custom.map(([x1, y1], i) => {
+              const [x2, y2] = custom[(i + 1) % custom.length]
+              return (
+                <g key={i}>
+                  <line
+                    x1={x1 * 100}
+                    y1={y1 * 100}
+                    x2={x2 * 100}
+                    y2={y2 * 100}
+                    stroke="rgba(0,0,0,0.5)"
+                    strokeWidth={1.75 * fit.unit}
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                    pointerEvents="none"
+                  />
+                  <line
+                    x1={x1 * 100}
+                    y1={y1 * 100}
+                    x2={x2 * 100}
+                    y2={y2 * 100}
+                    stroke="var(--color-warn)"
+                    strokeWidth={1 * fit.unit}
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                    pointerEvents="none"
+                  />
+                  <line
+                    x1={x1 * 100}
+                    y1={y1 * 100}
+                    x2={x2 * 100}
+                    y2={y2 * 100}
+                    stroke="transparent"
+                    strokeWidth={12 * fit.unit}
+                    vectorEffect="non-scaling-stroke"
+                    className="pointer-events-auto cursor-copy"
+                    onMouseDown={(event) => {
+                      if (!begin(event)) return
+                      const areaRect = box.current?.getBoundingClientRect()
+                      if (!areaRect || !areaRect.width || !areaRect.height) return
+                      const atX = (event.clientX - areaRect.left) / areaRect.width
+                      const atY = (event.clientY - areaRect.top) / areaRect.height
+                      const state = useCompose.getState()
+                      const absolute = custom.map(
+                        ([u, v]) => [mask.x - mask.w / 2 + u * mask.w, mask.y - mask.h / 2 + v * mask.h] as [number, number],
+                      )
+                      absolute.splice(i + 1, 0, [atX, atY])
+                      const { box: frame, inside } = frameOf(absolute)
+                      state.applyValues(clip.id, {
+                        'mask.x': frame.x,
+                        'mask.y': frame.y,
+                        'mask.w': frame.w,
+                        'mask.h': frame.h,
+                        [POINTS]: inside,
+                      })
+                      drag.current = {
+                        kind: 'point',
+                        index: i + 1,
+                        start: { ...mask, x: frame.x, y: frame.y, w: frame.w, h: frame.h, points: inside },
+                      }
+                    }}
+                  />
+                </g>
+              )
+            })}
+          </svg>
+          {custom.map(([x, y], index) => (
+            <VertexDot
+              key={index}
+              x={x}
+              y={y}
+              unit={fit.unit}
+              interactive
+              cursor="grab"
+              title="Тяните вершину · правый клик — удалить вершину"
+              onMouseDown={(event) => {
+                if (!begin(event)) return
+                drag.current = { kind: 'point', index, start: mask }
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                if (custom.length <= 3) return
+                const state = useCompose.getState()
+                state.mark()
+                const absolute = custom.map(
+                  ([u, v]) => [mask.x - mask.w / 2 + u * mask.w, mask.y - mask.h / 2 + v * mask.h] as [number, number],
+                )
+                const remaining = absolute.filter((_, idx) => idx !== index)
+                const { box: frame, inside } = frameOf(remaining)
+                state.applyValues(clip.id, {
+                  'mask.x': frame.x,
+                  'mask.y': frame.y,
+                  'mask.w': frame.w,
+                  'mask.h': frame.h,
+                  [POINTS]: inside,
+                })
+              }}
+            />
+          ))}
+          <span
+            style={fit.label}
+            className="pointer-events-none absolute left-0 whitespace-nowrap rounded bg-black/60 px-1.5 font-mono text-[9.5px] leading-[15px] text-white/85"
+          >
+            маска · клик по линии — добавить точку · ПКМ — удалить
+          </span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div ref={box} className="absolute" style={place}>
       {/* Граница картинки клипа — маска считается от неё. */}
-      <div className="pointer-events-none absolute inset-0 border border-dashed border-white/30" />
+      <BoxOutline color="rgba(255,255,255,0.3)" dashed halo={false} unit={outer.unit} />
       <div
         ref={maskArea}
         className="absolute cursor-move"
@@ -273,53 +427,19 @@ export function ComposeMaskBox({ clip }: { clip: ComposeClip }) {
           drag.current = { kind: 'move', fromX: event.clientX, fromY: event.clientY, start: mask }
         }}
       >
-        {/* Контур формы: у овала — овал, у своей — многоугольник; рамка
-            ручек — всегда прямоугольник. */}
-        {mask.shape === 'custom' ? (
-          <>
-            <svg className="pointer-events-none absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
-              <polygon
-                points={custom.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
-                fill="none"
-                stroke="var(--color-warn)"
-                strokeWidth={2}
-                vectorEffect="non-scaling-stroke"
-              />
-            </svg>
-            <div className="pointer-events-none absolute inset-0 border border-dashed border-warn/50" />
-            {custom.map(([x, y], index) => (
-              <div
-                key={index}
-                // Над ручками рамки: крайние точки формы всегда лежат на её
-                // краю, и иначе точку перехватывала ручка размера.
-                className="absolute z-10 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-white"
-                style={{ ...fit.ring, width: 12 * fit.unit, height: 12 * fit.unit, left: `${x * 100}%`, top: `${y * 100}%` }}
-                onMouseDown={(event) => {
-                  if (!begin(event)) return
-                  drag.current = { kind: 'point', index, start: mask }
-                }}
-              />
-            ))}
-          </>
-        ) : (
-          <>
-            <BoxOutline color="var(--color-warn)" width={2} ellipse={mask.shape === 'ellipse'} unit={fit.unit} />
-            {mask.shape === 'ellipse' && (
-              <div className="pointer-events-none absolute inset-0 border border-dashed border-warn/50" />
-            )}
-          </>
+        <BoxOutline color="var(--color-warn)" width={1} ellipse={mask.shape === 'ellipse'} unit={fit.unit} />
+        {mask.shape === 'ellipse' && (
+          <BoxOutline color="rgba(245, 158, 11, 0.45)" dashed halo={false} width={1} unit={fit.unit} />
         )}
         {HANDLES.filter((handle) => (handle.x === 0.5 ? fit.midX : handle.y === 0.5 ? fit.midY : true)).map((handle) => (
-          <div
+          <BoxHandle
             key={handle.id}
-            className="absolute bg-warn"
-            style={{
-              ...fit.size,
-              left: fit.along(handle.x, true).pos,
-              top: fit.along(handle.y, true).pos,
-              transform: `translate(${fit.along(handle.x, true).shift}, ${fit.along(handle.y, true).shift})`,
-              cursor: handle.cursor,
-            }}
+            kind={handle.x === 0.5 || handle.y === 0.5 ? 'edge' : 'corner'}
+            color="var(--color-warn)"
+            x={handle.x}
+            y={handle.y}
+            cursor={handle.cursor}
+            unit={fit.unit}
             onMouseDown={(event) => {
               if (!begin(event)) return
               drag.current = { kind: 'sides', sides: handle.sides, start: mask }

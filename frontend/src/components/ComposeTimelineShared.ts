@@ -3,7 +3,7 @@
  * и его части (клип, колонка дорожек, меню, линейка).
  */
 import { cutTimes, scenesOf } from '../lib/scenes'
-import { clipEdges, type ComposeTrack, speedOf } from '../composeStore'
+import { clipEdges, type ComposeClip, type ComposeTrack, speedOf } from '../composeStore'
 
 /** Радиус прилипания и ширина уголка для растягивания, в пикселях. */
 export const SNAP_PIXELS = 10
@@ -137,14 +137,18 @@ export function crossfadeAt(track: ComposeTrack, at: number): { lower: string; u
   return null
 }
 
-export function crossfades(track: ComposeTrack): { from: number; to: number }[] {
+export function crossfades(
+  track: ComposeTrack,
+): { from: number; to: number; lower: ComposeClip; upper: ComposeClip }[] {
   const clips = [...track.clips].sort((a, b) => a.start - b.start)
-  const zones: { from: number; to: number }[] = []
+  const zones: { from: number; to: number; lower: ComposeClip; upper: ComposeClip }[] = []
   for (let index = 0; index < clips.length - 1; index++) {
     const lower = clips[index]
     const upper = clips[index + 1]
     const end = lower.start + lower.duration
-    if (end > upper.start) zones.push({ from: upper.start, to: Math.min(end, upper.start + upper.duration) })
+    if (end > upper.start) {
+      zones.push({ from: upper.start, to: Math.min(end, upper.start + upper.duration), lower, upper })
+    }
   }
   return zones
 }

@@ -540,6 +540,45 @@ def server_checks(media: dict[str, Path]) -> None:
               s_mf_d == 200 and isinstance(d_mf_d, dict) and abs(d_mf_d.get("span", 0) - 2.0) < 0.01,
               f"код {s_mf_d}: {str(d_mf_d)[:200]}")
 
+        from app.core import effects as _fx
+        dbl_mask = _fx._rasterize_polygon_mask(
+            100, 100, [(10, 10), (90, 10), (90, 90), (10, 90), (10, 10), (90, 10), (90, 90), (10, 90)],
+        )
+        thin_mask = _fx._rasterize_polygon_mask(60, 4, [(4, 0), (56, 0), (56, 4), (4, 4)])
+        check("полигон ретуши: самопересечение (nonzero) и тонкая полоса не исчезают",
+              dbl_mask[50 * 100 + 50] > 200 and thin_mask[2 * 60 + 30] > 200,
+              f"dbl={dbl_mask[50 * 100 + 50]}, thin={thin_mask[2 * 60 + 30]}")
+
+        poly60_proj = {
+            "width": 640, "height": 360, "fps": 60, "masterVolume": 1.0, "loudnorm": False,
+            "tracks": [
+                {"id": "p60", "kind": "video", "level": 0, "name": "Видео", "clips": [
+                    {
+                        "id": "p60_c", "source": str(media["video"]), "kind": "video",
+                        "start": 0.0, "duration": 2.0,
+                        "effects": [
+                            {"id": "dp60", "type": "delogo", "on": True,
+                             "params": {"shape": "polygon", "left": 20, "top": 20, "width": 30, "height": 30,
+                                        "points": "0.2,0.2;0.5,0.2;0.5,0.5;0.2,0.5"}},
+                        ],
+                    },
+                ]},
+            ],
+        }
+        s_p60, d_p60 = server.call("POST", "/api/compose/draft", {
+            "project": poly60_proj, "at": 0, "span": 2.0, "total": 2.0, "height": 360,
+        })
+        p60_frames = 0
+        if s_p60 == 200 and isinstance(d_p60, dict) and d_p60.get("url"):
+            sv60, raw60 = server.call("GET", d_p60["url"])
+            if sv60 == 200 and isinstance(raw60, (bytes, bytearray)):
+                p60_file = WORK / "poly60.mp4"
+                p60_file.write_bytes(raw60)
+                v_s60 = stream(probe(p60_file), "video") or {}
+                p60_frames = int(v_s60.get("nb_frames") or 0)
+        check("полигон ретуши на 60fps: не обрезает кадры до 25fps",
+              p60_frames >= 115, f"код {s_p60}, кадров={p60_frames}")
+
         print("\n== Очередь после вылета")
         survive_crash(server, media)
         server = Server()

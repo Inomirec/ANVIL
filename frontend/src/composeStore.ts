@@ -632,7 +632,7 @@ export function newMask(clip: ComposeClip): ClipMask {
     w: 0.4,
     h: 0.4,
     points: [],
-    feather: 0.15,
+    feather: 0,
     // Есть эффекты — маску, скорее всего, кладут, чтобы размыть или
     // запикселить кусок: видно всё, эффекты — внутри. Нет — чтобы показать
     // только часть картинки.
@@ -2698,6 +2698,9 @@ export const useCompose = create<State>((set, get) => ({
       // Остальные показатели группы — какими они видны под иглой.
       const current = groupValues(next, group, local)
       next = { ...next, anim: withKey(next, group, local, { ...current, ...part }) }
+      if (POINTS in part && Array.isArray(part[POINTS]) && next.mask && (next.mask.points?.length ?? 0) < 3) {
+        next = { ...next, mask: { ...next.mask, points: part[POINTS] as [number, number][] } }
+      }
     }
     get().updateClip(id, {
       x: next.x,

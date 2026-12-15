@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   ChevronDown,
   Crop,
@@ -631,7 +631,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
   const choice = (
     label: string,
     value: string,
-    options: { value: string; label: string; hint: string }[],
+    options: { value: string; label: ReactNode; hint: string }[],
     onPick: (value: string) => void,
   ) => (
     <div className="space-y-1">
@@ -646,7 +646,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
             type="button"
             title={option.hint}
             onClick={() => onPick(option.value)}
-            className={`rounded-md py-1 text-[11px] transition-colors ${
+            className={`flex items-center justify-center rounded-md py-1 text-[11px] transition-colors ${
               value === option.value ? 'bg-surface-3 text-ink shadow-sm' : 'text-ink-faint hover:text-ink-dim'
             }`}
           >
@@ -688,31 +688,62 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
     >
       <div className={`space-y-2.5 ${mask.on ? '' : 'opacity-50'}`}>
         {choice('Форма', mask.shape, [
-          { value: 'ellipse', label: 'Овал', hint: 'Овал с мягким краем — для лица' },
-          { value: 'rect', label: 'Прямоугольник', hint: 'Прямоугольник — для номера, надписи, угла кадра' },
-          { value: 'custom', label: 'Своя', hint: 'Своя форма: ставьте точки прямо на картинке, замкните на первой' },
+          {
+            value: 'ellipse',
+            label: (
+              <svg width="18" height="12" viewBox="0 0 18 12" fill="none" aria-label="Овал">
+                <ellipse cx="9" cy="6" rx="7" ry="4.5" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+            ),
+            hint: 'Овал с мягким краем — для лица',
+          },
+          {
+            value: 'rect',
+            label: (
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" aria-label="Прямоугольник">
+                <rect x="1.5" y="1.5" width="13" height="9" rx="1" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+            ),
+            hint: 'Прямоугольник — для номера, надписи, угла кадра',
+          },
+          {
+            value: 'custom',
+            label: 'Своя',
+            hint: 'Своя форма: ставьте точки прямо на картинке, замкните на первой',
+          },
         ], (value) => {
           put({ shape: value as ClipMask['shape'] })
           // Своя форма рисуется в кадре — сразу туда.
           if (value === 'custom' && masking !== clip.id) setMasking(clip.id)
         })}
-        {mask.shape === 'custom' && ((mask.points?.length ?? 0) >= 3 || (clip.anim?.[POINTS]?.length ?? 0) > 0) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <button
             type="button"
-            onClick={() => {
-              // Заново — значит без прежних ключей формы.
-              mark()
-              updateClip(clip.id, {
-                mask: { ...mask, points: [] },
-                anim: withoutGroup(clip.anim, [POINTS]),
-              })
-              setMasking(clip.id)
-            }}
-            className="text-[11px] text-accent-soft hover:underline"
+            onClick={() => setMasking(masking === clip.id ? null : clip.id)}
+            className={`text-[11px] hover:underline ${
+              masking === clip.id ? 'font-medium text-warn' : 'text-accent-soft'
+            }`}
           >
-            Нарисовать форму заново
+            {masking === clip.id ? 'Готово' : 'Изменить в кадре'}
           </button>
-        )}
+          {mask.shape === 'custom' && ((mask.points?.length ?? 0) >= 3 || (clip.anim?.[POINTS]?.length ?? 0) > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                // Заново — значит без прежних ключей формы.
+                mark()
+                updateClip(clip.id, {
+                  mask: { ...mask, points: [] },
+                  anim: withoutGroup(clip.anim, [POINTS]),
+                })
+                setMasking(clip.id)
+              }}
+              className="text-[11px] text-ink-dim hover:text-ink hover:underline"
+            >
+              Нарисовать форму заново
+            </button>
+          )}
+        </div>
         {choice(
           'Что видно',
           mask.showInside && mask.showOutside ? 'all' : mask.showOutside ? 'outside' : 'inside',
@@ -740,7 +771,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
           min={0}
           max={100}
           unit="%"
-          reset={15}
+          reset={0}
           marks={[
             { value: 0, label: 'X', hint: 'резко' },
             { value: 15, label: 'M', hint: 'обычно' },
@@ -865,15 +896,35 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                         title={option.hint}
                         onClick={() => {
                           mark()
-                          if (
-                            effect.type === 'delogo' &&
-                            param.key === 'shape' &&
-                            option.value === 'polygon' &&
-                            !String(effect.params.points ?? '').trim()
-                          ) {
-                            const initPts = serializeDelogoPoints(parseDelogoPoints(effect))
-                            updateEffect(clipId, effect.id, { params: { shape: 'polygon', points: initPts } })
-                            return
+                          if (effect.type === 'delogo' && param.key === 'shape' && option.value === 'polygon') {
+                            const hasPts = String(effect.params.points ?? '').trim() !== ''
+                            let stale = false
+                            if (hasPts) {
+                              const pts = parseDelogoPoints(effect)
+                              const minX = Math.min(...pts.map((p) => p[0])) * 100
+                              const maxX = Math.max(...pts.map((p) => p[0])) * 100
+                              const minY = Math.min(...pts.map((p) => p[1])) * 100
+                              const maxY = Math.max(...pts.map((p) => p[1])) * 100
+                              const pl = Number(effect.params.left ?? 75)
+                              const pt = Number(effect.params.top ?? 5)
+                              const pw = Number(effect.params.width ?? 20)
+                              const ph = Number(effect.params.height ?? 12)
+                              if (
+                                Math.abs(minX - pl) > 0.5 ||
+                                Math.abs(minY - pt) > 0.5 ||
+                                Math.abs(maxX - minX - pw) > 0.5 ||
+                                Math.abs(maxY - minY - ph) > 0.5
+                              ) {
+                                stale = true
+                              }
+                            }
+                            if (!hasPts || stale) {
+                              const initPts = serializeDelogoPoints(
+                                parseDelogoPoints({ params: { ...effect.params, points: '' } }),
+                              )
+                              updateEffect(clipId, effect.id, { params: { shape: 'polygon', points: initPts } })
+                              return
+                            }
                           }
                           updateEffect(clipId, effect.id, { params: { [param.key]: option.value } })
                         }}

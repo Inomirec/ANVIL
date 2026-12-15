@@ -3,6 +3,8 @@ import { api } from '../lib/api'
 import { fitGlyphsInPlace } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
+import { useHandles } from '../lib/handles'
+import { BoxOutline } from './BoxOutline'
 import { moveAxis } from '../lib/moveAxis'
 import { highlightRects, OVAL_LINE, plateTransform, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
 import { shownAt as valuesAt } from '../composeAnim'
@@ -231,6 +233,7 @@ function coloured(text: string, list: TextHighlight[], base: string): { text: st
 
 export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: GridKind }) {
   const box = useRef<HTMLDivElement>(null)
+  const fit = useHandles(box)
   const field = useRef<HTMLDivElement>(null)
   const [focused, setFocused] = useState(false)
   // Нажатие по ещё не редактируемой надписи: станет перетаскиванием, если
@@ -418,9 +421,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   return (
     <div
       ref={box}
-      className={`absolute z-10 cursor-move border border-dashed ${
-        focused ? 'border-accent' : 'border-accent/70'
-      }`}
+      className="absolute z-10 cursor-move"
       style={{
         left: `calc(${v.x * 100}% + ${nudge})`,
         top: `${v.y * 100}%`,
@@ -435,6 +436,11 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         if (event.target === box.current) begin(event)
       }}
     >
+      <BoxOutline
+        color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
+        dashed
+        unit={fit.unit}
+      />
       {/* Подложка — вокруг самих букв, как у программы, а не вокруг строк
           шрифта. По бокам — по ширине строки, как и у программы. */}
       {v.box && (

@@ -24,6 +24,7 @@ import math
 import os
 import re
 import struct
+import uuid
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,20 +148,29 @@ def _rasterize_polygon_mask(width: int, height: int, points: list[tuple[float, f
         edges = list(zip(points, points[1:] + points[:1]))
         for row in range(height):
             middle = row + 0.5
-            crossings: list[float] = []
+            crossings: list[tuple[float, int]] = []
             for (x1, y1), (x2, y2) in edges:
-                if (y1 > middle) != (y2 > middle):
-                    crossings.append(x1 + (middle - y1) * (x2 - x1) / (y2 - y1))
-            crossings.sort()
+                if (y1 <= middle < y2) or (y2 <= middle < y1):
+                    cx = x1 + (middle - y1) * (x2 - x1) / (y2 - y1)
+                    delta = 1 if y2 > y1 else -1
+                    crossings.append((cx, delta))
+            crossings.sort(key=lambda item: item[0])
             base = row * width
-            for start, end in zip(crossings[0::2], crossings[1::2]):
-                left = max(0, int(start + 0.5))
-                right = min(width, int(end + 0.5))
-                if right > left:
-                    buf[base + left:base + right] = b"\xff" * (right - left)
+            winding = 0
+            start_x = 0.0
+            for cx, delta in crossings:
+                prev = winding
+                winding += delta
+                if prev == 0 and winding != 0:
+                    start_x = cx
+                elif prev != 0 and winding == 0:
+                    left = max(0, int(start_x + 0.5))
+                    right = min(width, int(cx + 0.5))
+                    if right > left:
+                        buf[base + left:base + right] = b"\xff" * (right - left)
 
-    # Два прохода 3×3 размытия — мягкий край ~1.5 px без внешних библиотек.
-    for _ in range(2):
+    # Один проход 3×3 размытия — мягкий край без вымывания узких фигур.
+    if min(width, height) >= 6:
         nxt = bytearray(width * height)
         for y in range(height):
             row = y * width
@@ -194,7 +204,7 @@ def _write_gray_png(path: Path, width: int, height: int, pixels: bytearray) -> N
         + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
         + chunk(b"IEND", b"")
     )
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp = path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_bytes(png)
     os.replace(tmp, path)
 
@@ -250,7 +260,7 @@ def delogo_polygon_spec(
         return None
 
     rel = [(px - bx, py - by) for px, py in pts]
-    key_src = f"{bw}x{bh}|" + ";".join(f"{px:.2f},{py:.2f}" for px, py in rel)
+    key_src = f"v2|{bw}x{bh}|" + ";".join(f"{px:.2f},{py:.2f}" for px, py in rel)
     digest = hashlib.sha1(key_src.encode("utf-8")).hexdigest()[:20]
     folder = paths.data_dir() / "masks"
     folder.mkdir(parents=True, exist_ok=True)
@@ -773,8 +783,8 @@ def effect_patch_graph(
             parts.append(f"{cur}format=yuva444p,split[{t}bg][{t}fg]")
             parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by}:exact=1,format=yuva444p[{t}dl]")
             parts.append(f"{m_in}format=gray[{t}dm]")
-            parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
-            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva444p[{t}out]")
+            parts.append(f"[{t}dl][{t}dm]alphamerge=eof_action=repeat:shortest=0[{t}dlp]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:eof_action=repeat:shortest=0:format=auto,format=yuva444p[{t}out]")
             cur = f"[{t}out]"
         elif effect.type == "delogo":
             chunk = _delogo_rect_in_patch(effect, pw, ph, cw, ch, dx, dy)
@@ -1072,8 +1082,8 @@ def _apply_effects_graph(
             parts.append(f"{cur}format=yuva444p,split[{t}bg][{t}fg]")
             parts.append(f"[{t}fg]delogo=x={bx}:y={by}:w={bw}:h={bh},crop={bw}:{bh}:{bx}:{by}:exact=1,format=yuva444p[{t}dl]")
             parts.append(f"{m_in}format=gray[{t}dm]")
-            parts.append(f"[{t}dl][{t}dm]alphamerge=shortest=1[{t}dlp]")
-            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:shortest=1:format=auto,format=yuva444p[{t}out]")
+            parts.append(f"[{t}dl][{t}dm]alphamerge=eof_action=repeat:shortest=0[{t}dlp]")
+            parts.append(f"[{t}bg][{t}dlp]overlay=x={bx}:y={by}:eof_action=repeat:shortest=0:format=auto,format=yuva444p[{t}out]")
             cur = f"[{t}out]"
         else:
             chunk = _video_effect(effect, clip, preview, timing)
