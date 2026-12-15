@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import hashlib
 import json
@@ -26,6 +27,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -61,6 +63,31 @@ class Model:
     sha256: str
     #: Набор голов внимания для DTW — времени слов (`-dtw`).
     dtw: str
+    backend: str = "whisper"
+    quant: str | None = None
+
+
+_GIGAAM_V4_URL = "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/main/"
+_SILERO_URL = "https://huggingface.co/istupakov/silero-vad-onnx/resolve/main/"
+
+_GIGAAM_FILES: dict[str, tuple[str, ...]] = {
+    "gigaam-v4-int8": (
+        "config.json",
+        "v4_rnnt_e2e_vocab.txt",
+        "v4_rnnt_e2e_decoder.int8.onnx",
+        "v4_rnnt_e2e_joint.int8.onnx",
+        "v4_rnnt_encoder.int8.onnx",
+    ),
+    "gigaam-v4": (
+        "config.json",
+        "v4_rnnt_e2e_vocab.txt",
+        "v4_rnnt_e2e_decoder.onnx",
+        "v4_rnnt_e2e_joint.onnx",
+        "v4_rnnt_encoder.onnx",
+    ),
+}
+_SILERO_FILES = ("config.json", "silero_vad.onnx")
+_GIGAAM_RUNTIME_ESTIMATE = 118_000_000
 
 
 ENGINES = (
@@ -77,29 +104,34 @@ ENGINES = (
 
 MODELS = (
     Model(
-        "turbo-q5", "Large v3 Turbo (сжатая)", "Рекомендуемая: почти как большая, быстрая и лёгкая.",
+        "turbo-q5", "Whisper Large v3 Turbo (сжатая)",
+        "Быстрая и лёгкая модель для всех языков: длинные фразы и английские названия.",
         "ggml-large-v3-turbo-q5_0.bin", 574_041_195,
         "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "large.v3.turbo",
     ),
     Model(
-        "turbo", "Large v3 Turbo", "Та же, без сжатия: точность та же, а весит втрое больше.",
+        "turbo", "Whisper Large v3 Turbo (полная)",
+        "Та же модель без сжатия: для всех языков, но весит почти втрое больше.",
         "ggml-large-v3-turbo.bin", 1_624_555_275,
         "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", "large.v3.turbo",
     ),
     Model(
-        "large-v3", "Large v3", "Самая точная и самая медленная.",
+        "large-v3", "Whisper Large v3",
+        "Самая крупная и тяжёлая модель Whisper для всех языков.",
         "ggml-large-v3.bin", 3_095_033_483,
         "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2", "large.v3",
     ),
     Model(
-        "small", "Small", "Быстрая, но ошибается заметно чаще больших.",
-        "ggml-small.bin", 487_601_967,
-        "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", "small",
+        "gigaam-v4-int8", "GigaAM v4 (сжатая · Сбер)",
+        "Быстрая русская (+ англ.) модель на обычном процессоре: хорошо слышит тихие микрофоны и весит мало.",
+        "gigaam-v4-e2e-rnnt", 249_500_000, "", "",
+        backend="gigaam", quant="int8",
     ),
     Model(
-        "base", "Base", "Самая быстрая и самая неточная — для проб.",
-        "ggml-base.bin", 147_951_465,
-        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", "base",
+        "gigaam-v4", "GigaAM v4 (полная · Сбер)",
+        "Самая точная русская (+ англ.) модель Сбера на обычном процессоре: чуть точнее на редких терминах.",
+        "gigaam-v4-e2e-rnnt", 947_000_000, "", "",
+        backend="gigaam", quant=None,
     ),
 )
 
@@ -135,6 +167,7 @@ _DTW_LAG = 0.12
 
 #: Одна расшифровка за раз: две модели сразу не влезут в память видеокарты.
 _lock = asyncio.Lock()
+_install_lock = asyncio.Lock()
 #: Расшифровки, которые уже идут, по файлу кэша: второй запрос ждёт первую.
 _running: dict[Path, asyncio.Future] = {}
 
@@ -153,6 +186,58 @@ def _model_path(model: Model) -> Path:
     return root() / "models" / model.file
 
 
+def _gigaam_root() -> Path:
+    return root() / "gigaam"
+
+
+def _gigaam_packages() -> Path:
+    return _gigaam_root() / "packages"
+
+
+def _gigaam_silero() -> Path:
+    return _gigaam_root() / "silero"
+
+
+def _gigaam_model_dir(model: Model) -> Path:
+    return _gigaam_root() / "models" / model.id
+
+
+def _gigaam_worker() -> Path:
+    return Path(__file__).resolve().with_name("gigaam_worker.py")
+
+
+def _python_exe() -> str:
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        console = exe.with_name("python.exe")
+        if console.is_file():
+            return str(console)
+    return str(exe)
+
+
+def _gigaam_runtime_ready() -> bool:
+    pkg = _gigaam_packages()
+    sil = _gigaam_silero()
+    return (
+        (pkg / ".ready").is_file()
+        and (pkg / "onnx_asr").is_dir()
+        and (pkg / "onnxruntime").is_dir()
+        and all((sil / f).is_file() for f in _SILERO_FILES)
+    )
+
+
+def _model_installed(item: Model) -> bool:
+    if item.backend == "gigaam":
+        folder = _gigaam_model_dir(item)
+        files = _GIGAAM_FILES.get(item.id, ())
+        return bool(files) and all((folder / name).is_file() for name in files)
+    return _model_path(item).is_file()
+
+
+def backend_ready(item: Model) -> bool:
+    return _gigaam_runtime_ready() if item.backend == "gigaam" else (engine() is not None)
+
+
 def nvidia() -> bool:
     """Есть ли видеокарта NVIDIA: её драйвер кладёт nvidia-smi в System32."""
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe"
@@ -160,7 +245,7 @@ def nvidia() -> bool:
 
 
 def engine() -> Path | None:
-    """Программа распознавания: для видеокарты, если стоит, иначе для процессора."""
+    """Программа распознавания Whisper: для видеокарты, если стоит, иначе для процессора."""
     for kind in ("cuda", "cpu"):
         if _program(kind).is_file():
             return _program(kind)
@@ -168,8 +253,8 @@ def engine() -> Path | None:
 
 
 def model() -> Model | None:
-    """Модель из настроек, если она стоит, иначе первая стоящая по списку."""
-    have = [item for item in MODELS if _model_path(item).is_file()]
+    """Модель из настроек, если она и её движок стоят, иначе первая готовая по списку."""
+    have = [item for item in MODELS if _model_installed(item) and backend_ready(item)]
     chosen = config.load().speech.model
     for item in have:
         if item.id == chosen:
@@ -178,7 +263,7 @@ def model() -> Model | None:
 
 
 def ready() -> bool:
-    return engine() is not None and model() is not None
+    return model() is not None
 
 
 def _path_size(path: Path) -> int:
@@ -197,12 +282,17 @@ def status() -> dict[str, Any]:
     settings = config.load().speech
     chosen = model()
     working = engine()
+    selected = settings.model if any(item.id == settings.model for item in MODELS) else MODELS[0].id
+    gigaam_ok = _gigaam_runtime_ready()
     return {
         "ready": ready(),
         # Что выбрано в настройках, даже если ещё не скачано: рядом с выбором
-        # тогда кнопка «Скачать». Не выбрано ничего — рекомендуемая.
-        "chosen": settings.model or MODELS[0].id,
+        # тогда кнопка «Скачать». Не выбрано ничего или старый id — первая в списке.
+        "chosen": selected,
         "engine": working.parent.name if working else None,
+        "gigaamReady": gigaam_ok,
+        "gigaamRuntimeSize": (_path_size(_gigaam_packages()) + _path_size(_gigaam_silero())) if gigaam_ok else _GIGAAM_RUNTIME_ESTIMATE,
+        "activeBackend": chosen.backend if chosen else None,
         "nvidia": nvidia(),
         "engines": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
@@ -212,8 +302,10 @@ def status() -> dict[str, Any]:
         ],
         "models": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
-             "installed": _model_path(item).is_file(),
-             "diskSize": _path_size(_model_path(item)) if _model_path(item).is_file() else 0}
+             "backend": item.backend,
+             "installed": _model_installed(item),
+             "diskSize": (_path_size(_gigaam_model_dir(item)) if item.backend == "gigaam" else _path_size(_model_path(item)))
+             if _model_installed(item) else 0}
             for item in MODELS
         ],
         "model": chosen.id if chosen else None,
@@ -267,6 +359,58 @@ def _download_once(url: str, target: Path, on_chunk: Callable[[int, int], None],
         raise RuntimeError("Файл скачался с ошибкой (не сходится контрольная сумма) — попробуйте ещё раз")
 
 
+async def _install_gigaam_runtime(say: Callable[[float, str], Awaitable[None]]) -> None:
+    """Ставит `onnx-asr` + `onnxruntime` и `silero` VAD в `bin/whisper/gigaam`."""
+    import certifi
+
+    pkg = _gigaam_packages()
+    sil = _gigaam_silero()
+    groot = _gigaam_root()
+    groot.mkdir(parents=True, exist_ok=True)
+    if not ((pkg / ".ready").is_file() and (pkg / "onnx_asr").is_dir() and (pkg / "onnxruntime").is_dir()):
+        staging = groot / "packages.new"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True, exist_ok=True)
+        await say(0.03, "Устанавливаю ONNX-движок для GigaAM…")
+        env = binaries.subprocess_env()
+        env["PYTHONUTF8"] = "1"
+        env["SSL_CERT_FILE"] = certifi.where()
+        proc = await asyncio.create_subprocess_exec(
+            _python_exe(), "-m", "pip", "install",
+            "--target", str(staging),
+            "--prefer-binary",
+            "--no-warn-script-location",
+            "--no-input",
+            "onnx-asr", "onnxruntime",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=env,
+        )
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            shutil.rmtree(staging, ignore_errors=True)
+            tail = err.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError(f"Не удалось поставить ONNX для GigaAM: {tail[-1] if tail else proc.returncode}")
+        shutil.rmtree(pkg, ignore_errors=True)
+        staging.replace(pkg)
+        (pkg / ".ready").write_text("ok", encoding="utf-8")
+
+    sil.mkdir(parents=True, exist_ok=True)
+    loop = asyncio.get_running_loop()
+    for fname in _SILERO_FILES:
+        target = sil / fname
+        if target.is_file():
+            continue
+        await say(0.20, "Скачиваю детектор речи Silero VAD…")
+        part = target.with_suffix(".part")
+        try:
+            await loop.run_in_executor(None, _download, _SILERO_URL + fname, part, lambda _d, _t: None)
+            part.replace(target)
+        finally:
+            part.unlink(missing_ok=True)
+
+
 async def install(kind: str, ident: str, report: Report) -> str:
     """Ставит программу распознавания (``engine``) или модель (``model``)."""
     loop = asyncio.get_running_loop()
@@ -285,46 +429,74 @@ async def install(kind: str, ident: str, report: Report) -> str:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(say(value, text)))
         return on_chunk
 
-    if kind == "model":
-        item = next((one for one in MODELS if one.id == ident), None)
-        if item is None:
-            raise RuntimeError("Такой модели нет в списке")
-        if engine() is None:
-            # Программа распознавания приезжает вместе с первой моделью:
-            # отдельно её ставить незачем. Для видеокарты — если она есть.
-            await install("engine", "cuda" if nvidia() else "cpu", lambda value, text: say(value * 0.5, text))
-            base, scale = 0.5, 0.5
-        else:
-            base, scale = 0.0, 1.0
-        target = _model_path(item)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_suffix(".part")
-        try:
-            await say(base, "Подключение к серверу загрузок")
-            await loop.run_in_executor(None, _download, _MODELS_URL + item.file, part,
-                                       progress(0.99, f"Модель {item.label}", base, scale), item.sha256)
-            part.replace(target)
-        finally:
-            part.unlink(missing_ok=True)
-        await say(1.0, f"Готово · {item.label}")
-        return str(target)
+    async with _install_lock:
+        if kind == "model":
+            item = next((one for one in MODELS if one.id == ident), None)
+            if item is None:
+                raise RuntimeError("Такой модели нет в списке")
+            if item.backend == "gigaam":
+                need_rt = not _gigaam_runtime_ready()
+                if need_rt:
+                    await _install_gigaam_runtime(say)
+                    base, scale = 0.25, 0.75
+                else:
+                    base, scale = 0.0, 1.0
+                folder = _gigaam_model_dir(item)
+                folder.mkdir(parents=True, exist_ok=True)
+                files = _GIGAAM_FILES[item.id]
+                for idx, fname in enumerate(files):
+                    target = folder / fname
+                    if target.is_file():
+                        continue
+                    part = target.with_suffix(".part")
+                    try:
+                        is_big = "encoder" in fname
+                        step_base = base + scale * (0.05 if is_big else idx / max(1, len(files)) * 0.05)
+                        await say(step_base, f"Скачиваю {item.label}…")
+                        cb = progress(0.99, item.label, step_base, (base + scale) - step_base) if is_big else (lambda _d, _t: None)
+                        await loop.run_in_executor(None, _download, _GIGAAM_V4_URL + fname, part, cb)
+                        part.replace(target)
+                    finally:
+                        part.unlink(missing_ok=True)
+                await say(1.0, f"Готово · {item.label}")
+                return str(folder)
 
-    item = next((one for one in ENGINES if one.id == ident), None)
-    if item is None:
-        raise RuntimeError("Такой программы нет в списке")
-    folder = Path(tempfile.mkdtemp(prefix="anvil-whisper-"))
-    try:
-        archive = folder / "bundle.zip"
-        await say(0.0, "Подключение к серверу загрузок")
-        await loop.run_in_executor(None, _download, item.url, archive, progress(0.9, item.label))
-        await say(0.92, "Распаковка")
-        await loop.run_in_executor(None, _unpack, archive, root() / item.id)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-    if not _program(item.id).is_file():
-        raise RuntimeError("В архиве нет whisper-cli.exe — возможно, сборка изменилась")
-    await say(1.0, f"Готово · {item.label}")
-    return str(_program(item.id))
+            if engine() is None:
+                # Программа распознавания приезжает вместе с первой моделью:
+                # отдельно её ставить незачем. Для видеокарты — если она есть.
+                await install("engine", "cuda" if nvidia() else "cpu", lambda value, text: say(value * 0.5, text))
+                base, scale = 0.5, 0.5
+            else:
+                base, scale = 0.0, 1.0
+            target = _model_path(item)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_suffix(".part")
+            try:
+                await say(base, "Подключение к серверу загрузок")
+                await loop.run_in_executor(None, _download, _MODELS_URL + item.file, part,
+                                           progress(0.99, f"Модель {item.label}", base, scale), item.sha256)
+                part.replace(target)
+            finally:
+                part.unlink(missing_ok=True)
+            await say(1.0, f"Готово · {item.label}")
+            return str(target)
+
+        item = next((one for one in ENGINES if one.id == ident), None)
+        if item is None:
+            raise RuntimeError("Такой программы нет в списке")
+        folder = Path(tempfile.mkdtemp(prefix="anvil-whisper-"))
+        try:
+            archive = folder / "bundle.zip"
+            await say(0.0, "Подключение к серверу загрузок")
+            await loop.run_in_executor(None, _download, item.url, archive, progress(0.9, item.label))
+            await say(0.92, "Распаковка")
+            await loop.run_in_executor(None, _unpack, archive, root() / item.id)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if not _program(item.id).is_file():
+            raise RuntimeError("В архиве нет whisper-cli.exe — возможно, сборка изменилась")
+        await say(1.0, f"Готово · {item.label}")
+        return str(_program(item.id))
 
 
 def _unpack(archive: Path, target: Path) -> None:
@@ -345,7 +517,9 @@ def _unpack(archive: Path, target: Path) -> None:
 def remove(kind: str, ident: str) -> None:
     if kind == "model":
         item = next((one for one in MODELS if one.id == ident), None)
-        if item:
+        if item and item.backend == "gigaam":
+            shutil.rmtree(_gigaam_model_dir(item), ignore_errors=True)
+        elif item:
             _model_path(item).unlink(missing_ok=True)
     elif any(one.id == ident for one in ENGINES):
         shutil.rmtree(root() / ident, ignore_errors=True)
@@ -372,16 +546,15 @@ async def transcript(source: str, language: str = "") -> dict[str, Any]:
     Если её ещё нет — ставится задачей в очередь (там видна полоса
     готовности), а вызов ждёт, когда она закончится.
     """
-    program = engine()
     item = model()
-    if program is None or item is None:
+    if item is None:
         raise RuntimeError(
-            "Распознавание речи не установлено: поставьте его в настройках, раздел «Распознавание речи»."
+            "Распознавание речи не установлено: поставьте его в настройках, раздел «Нейросети»."
         )
     path = Path(source)
     if not path.is_file():
         raise RuntimeError(f"Файл не найден: {source}")
-    language = language or "auto"
+    language = "ru-en" if item.backend == "gigaam" else (language or "auto")
     target = _cache_file(path, item, language)
     if target.exists():
         return json.loads(target.read_text("utf-8"))
@@ -416,21 +589,45 @@ async def run_transcription(
         _running.pop(target, None)
 
 
+async def _transcribe_gigaam(ctx: Any, item: Model, sound: Path, out_json: Path) -> dict[str, Any]:
+    """Запускает локальный ONNX-воркер GigaAM v4 на извлечённом 16 кГц WAV."""
+    if not (_model_installed(item) and _gigaam_runtime_ready()):
+        raise RuntimeError("Модель GigaAM установлена не полностью — переустановите её в настройках")
+    args = [
+        _python_exe(),
+        "-X", "utf8",
+        str(_gigaam_worker()),
+        "--packages", str(_gigaam_packages()),
+        "--model-dir", str(_gigaam_model_dir(item)),
+        "--vad-dir", str(_gigaam_silero()),
+        "--quant", "int8" if item.quant == "int8" else "fp32",
+        "--audio", str(sound),
+        "--output", str(out_json),
+    ]
+    ctx.progress(0.03, f"Распознаю речь · {item.label}")
+    await _run(ctx, args, "Распознавание GigaAM не удалось", progress=True)
+    return json.loads(out_json.read_text("utf-8"))
+
+
 async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
-    program = engine()
     item = model()
-    if program is None or item is None:
+    if item is None:
         raise RuntimeError("Распознавание речи не установлено")
     folder = Path(tempfile.mkdtemp(prefix="anvil-speech-"))
     try:
         ctx.progress(0.01, "Достаю звук")
-        # Звук отдельным файлом 16 кГц: так его ждёт whisper, а у ролика может
-        # быть несколько дорожек — берём первую.
+        # Звук отдельным файлом 16 кГц: так его ждут и whisper, и GigaAM,
+        # а у ролика может быть несколько дорожек — берём первую.
         sound = folder / "sound.wav"
         await _run(ctx, [
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
             "-map", "0:a:0", "-ac", "1", "-ar", "16000", str(sound),
         ], "ffmpeg не смог достать звук")
+        if item.backend == "gigaam":
+            return await _transcribe_gigaam(ctx, item, sound, folder / "out.json")
+        program = engine()
+        if program is None:
+            raise RuntimeError("Движок Whisper не установлен")
         args = [
             str(program), "-m", str(_model_path(item)), "-f", str(sound), "-l", language,
             "-ojf", "-of", str(folder / "out"), "-np", "-pp",
@@ -467,6 +664,7 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
 
 
 _PERCENT = re.compile(r"progress\s*=\s*(\d+)%")
+_GIGAAM_PROGRESS = re.compile(r"^ANVIL_GIGAAM_PROGRESS\s+([0-9.]+)")
 
 
 def _looped(segments: list[dict[str, Any]]) -> bool:
@@ -513,6 +711,13 @@ async def _run(ctx: Any, args: list[str], failure: str, progress: bool = False) 
             line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
+            if progress:
+                gmatch = _GIGAAM_PROGRESS.match(line)
+                if gmatch:
+                    with contextlib.suppress(ValueError):
+                        frac = max(0.0, min(1.0, float(gmatch.group(1))))
+                        ctx.progress(0.03 + 0.95 * frac, f"Распознаю речь · {round(frac * 100)}%")
+                    continue
             tail = (tail + [line])[-30:]
             found = _PERCENT.search(line) if progress else None
             if found:

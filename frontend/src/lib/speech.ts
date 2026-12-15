@@ -18,6 +18,7 @@ export interface SpeechPart {
   label: string
   hint: string
   size: number
+  backend?: 'whisper' | 'gigaam'
   installed: boolean
   diskSize?: number
 }
@@ -30,8 +31,11 @@ export interface SpeechStatus {
   model: string | null
   /** Что выбрано в настройках, даже если ещё не скачано. */
   chosen: string
-  /** Чем распознаёт: ``cuda``, ``cpu`` или ничем. */
+  /** Чем распознаёт Whisper: ``cuda``, ``cpu`` или ничем. */
   engine: string | null
+  gigaamReady?: boolean
+  gigaamRuntimeSize?: number
+  activeBackend?: 'whisper' | 'gigaam' | null
   languages: { value: string; label: string }[]
   folder: string
 }

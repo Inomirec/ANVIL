@@ -893,7 +893,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
             title={
               speech.busy
                 ? 'Распознаю речь… Первый раз ролик расшифровывается целиком, дальше — мгновенно'
-                : 'Время по речи: подсветить слова по очереди ровно тогда, когда их произносят (Whisper)'
+                : 'Время по речи: подсветить слова по очереди ровно тогда, когда их произносят'
             }
             onClick={() => void timeBySpeech([clip.id])}
           >

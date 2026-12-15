@@ -42,13 +42,20 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
     }
   }
 
+  const title =
+    status?.activeBackend === 'gigaam'
+      ? 'Субтитры · GigaAM'
+      : status?.ready
+        ? 'Субтитры · Whisper'
+        : 'Субтитры по речи'
+
   return (
-    <Section title="Субтитры · Whisper" id="export.subtitles" summary={status?.ready ? undefined : 'не установлено'}>
+    <Section title={title} id="export.subtitles" summary={status?.ready ? undefined : 'не установлено'}>
       {!status?.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
-            Субтитры .srt по речи — нейросетью Whisper. Она ставится по желанию, в настройках на
-            вкладке «Нейросети».
+            Субтитры .srt по речи — нейросетью (Whisper или GigaAM). Она ставится по желанию, в
+            настройках на вкладке «Нейросети».
           </p>
           <Button onClick={openSettings} className="w-full">
             Установить распознавание
@@ -56,13 +63,19 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
         </div>
       ) : (
         <div className="space-y-2.5">
-          <Choice
-            label="Язык"
-            hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
-            value={language}
-            options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
-            onChange={setLanguage}
-          />
+          {status.activeBackend === 'gigaam' ? (
+            <p className="text-[11.5px] leading-snug text-ink-faint">
+              Модель GigaAM v4 распознаёт русскую и английскую речь автоматически.
+            </p>
+          ) : (
+            <Choice
+              label="Язык"
+              hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
+              value={language}
+              options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
+              onChange={setLanguage}
+            />
+          )}
           <Button tone="primary" onClick={() => void run()} className="w-full py-2.5 font-medium">
             <FileText size={14} />
             {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}

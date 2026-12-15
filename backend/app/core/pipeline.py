@@ -1067,9 +1067,9 @@ def submit_subtitles(
 
     async def runner(ctx: JobContext) -> None:
         item = speech.model()
-        if item is None or speech.engine() is None:
+        if item is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
-        wanted = language or "auto"
+        wanted = "ru-en" if item.backend == "gigaam" else (language or "auto")
         folder = output or fsutil.default_output_dir(source)
         folder.mkdir(parents=True, exist_ok=True)
         place = fsutil.unique_path(folder / f"{source.stem}.srt", reserve=True)
@@ -1228,9 +1228,9 @@ def submit_compose_speech_srt(
 
     async def runner(ctx: JobContext) -> None:
         item = speech.model()
-        if item is None or speech.engine() is None:
+        if item is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
-        wanted = language or "auto"
+        wanted = "ru-en" if item.backend == "gigaam" else (language or "auto")
         transcripts: dict[str, dict] = {}
         loop = asyncio.get_running_loop()
         for piece in pieces:

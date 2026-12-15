@@ -1242,6 +1242,58 @@ def ocr_checks() -> None:
           str(st_ocr))
 
 
+def speech_checks() -> None:
+    print("\n== Распознавание речи (Whisper + GigaAM)")
+    from types import SimpleNamespace
+    from app.core import gigaam_worker, speech
+
+    st = speech.status()
+    ids = [m["id"] for m in st["models"]]
+    backends = {m["id"]: m["backend"] for m in st["models"]}
+    check(
+        "список моделей речи содержит ровно 5 моделей (3 Whisper + 2 GigaAM v4)",
+        ids == ["turbo-q5", "turbo", "large-v3", "gigaam-v4-int8", "gigaam-v4"]
+        and backends == {
+            "turbo-q5": "whisper",
+            "turbo": "whisper",
+            "large-v3": "whisper",
+            "gigaam-v4-int8": "gigaam",
+            "gigaam-v4": "gigaam",
+        },
+        str((ids, backends)),
+    )
+
+    tr = gigaam_worker.segments_to_transcript([
+        SimpleNamespace(
+            start=3.0,
+            end=5.0,
+            text="Привет, мир!",
+            tokens=[" При", "вет", ",", " м", "ир", "!"],
+            timestamps=[0.1, 0.25, 0.4, 0.8, 0.9, 1.2],
+        ),
+        SimpleNamespace(
+            start=6.0,
+            end=7.5,
+            text="Ещё фраза",
+            tokens=[],
+            timestamps=[],
+        ),
+    ])
+    words = tr["words"]
+    check(
+        "gigaam_worker пересчитывает относительные таймстемпы, склеивает субтокены и держит монотонность",
+        len(words) == 4
+        and [w["word"] for w in words] == ["Привет,", "мир!", "Ещё", "фраза"]
+        and abs(words[0]["start"] - 3.1) < 1e-3
+        and abs(words[0]["end"] - 3.8) < 1e-3
+        and abs(words[1]["start"] - 3.8) < 1e-3
+        and abs(words[1]["end"] - 5.0) < 1e-3
+        and words[2]["start"] >= words[1]["end"]
+        and words[3]["end"] == 7.5,
+        str(tr),
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")
     parser.add_argument("--golden", action="store_true", help="только команды монтажа")
@@ -1258,6 +1310,7 @@ def main() -> int:
         failure_checks()
         subtitle_download_checks()
         ocr_checks()
+        speech_checks()
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)

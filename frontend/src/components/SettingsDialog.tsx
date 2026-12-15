@@ -1097,8 +1097,8 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
   return (
     <div className="space-y-3">
       <p className="text-[11.5px] leading-snug text-ink-faint">
-        Whisper — нейросеть, которая слышит речь: субтитры, поиск по словам и время слов у надписей
-        монтажа. Ставится по желанию и ложится в папку программы.
+        Распознавание речи (Whisper или GigaAM от Сбера): субтитры, поиск по словам и время слов у
+        надписей монтажа. Ставится по желанию в папку программы.
       </p>
       <div className="space-y-1.5">
         <span className="label">Модель</span>
@@ -1140,40 +1140,70 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
             </Button>
           </div>
         ) : (
-          <Button tone="primary" onClick={() => void install('model', chosen.id)} className="w-full">
-            Скачать · {humanSize(chosen.size + (status.engine ? 0 : (engine?.size ?? 0)))}
+          <Button
+            tone="primary"
+            onClick={() => void install('model', chosen.id)}
+            className="w-full"
+          >
+            Скачать ·{' '}
+            {humanSize(
+              chosen.size +
+                (chosen.backend === 'gigaam'
+                  ? status.gigaamReady
+                    ? 0
+                    : (status.gigaamRuntimeSize ?? 118_000_000)
+                  : status.engine
+                    ? 0
+                    : (engine?.size ?? 0)),
+            )}
           </Button>
         )}
-        {!job && !chosen.installed && !status.engine && (
+        {!job && !chosen.installed && chosen.backend === 'gigaam' && !status.gigaamReady && (
+          <p className="text-[11px] leading-snug text-ink-faint">
+            Вместе с моделью скачается лёгкий ONNX-движок и детектор речи Silero (работает на процессоре).
+          </p>
+        )}
+        {!job && !chosen.installed && chosen.backend !== 'gigaam' && !status.engine && (
           <p className="text-[11px] leading-snug text-ink-faint">
             Вместе с моделью скачается программа распознавания —{' '}
             {status.nvidia ? 'для видеокарты NVIDIA' : 'для процессора'}.
           </p>
         )}
       </div>
-      {status.engine && (() => {
-        const activeEngine = status.engines.find((item) => item.id === status.engine)
-        const engineSize = activeEngine?.diskSize
-        return (
-        <div className="space-y-1.5">
+      {chosen.backend === 'gigaam' ? (
+        status.gigaamReady && (
           <p className="text-[11.5px] text-ink-dim">
-            Распознаёт на {status.engine === 'cuda' ? 'видеокарте NVIDIA' : 'процессоре'}
-            {engineSize ? ` · ${humanSize(engineSize)}` : ''}.
+            GigaAM работает на процессоре (русский и английский)
+            {status.gigaamRuntimeSize ? ` · движок ${humanSize(status.gigaamRuntimeSize)}` : ''}.
           </p>
-          {status.nvidia && status.engine === 'cpu' &&
-            (gpuJob ? (
-              <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
-                <Spinner size={12} />
-                {Math.round((gpuJob.progress ?? 0) * 100)}%
-              </p>
-            ) : (
-              <Button onClick={() => void install('engine', 'cuda')} className="w-full">
-                Распознавать на видеокарте · {humanSize(status.engines.find((item) => item.id === 'cuda')?.size ?? 0)}
-              </Button>
-            ))}
-        </div>
         )
-      })()}
+      ) : (
+        status.engine &&
+        (() => {
+          const activeEngine = status.engines.find((item) => item.id === status.engine)
+          const engineSize = activeEngine?.diskSize
+          return (
+            <div className="space-y-1.5">
+              <p className="text-[11.5px] text-ink-dim">
+                Whisper распознаёт на {status.engine === 'cuda' ? 'видеокарте NVIDIA' : 'процессоре'}
+                {engineSize ? ` · ${humanSize(engineSize)}` : ''}.
+              </p>
+              {status.nvidia &&
+                status.engine === 'cpu' &&
+                (gpuJob ? (
+                  <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
+                    <Spinner size={12} />
+                    {Math.round((gpuJob.progress ?? 0) * 100)}%
+                  </p>
+                ) : (
+                  <Button onClick={() => void install('engine', 'cuda')} className="w-full">
+                    Распознавать на видеокарте · {humanSize(status.engines.find((item) => item.id === 'cuda')?.size ?? 0)}
+                  </Button>
+                ))}
+            </div>
+          )
+        })()
+      )}
     </div>
   )
 }

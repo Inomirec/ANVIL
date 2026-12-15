@@ -108,13 +108,20 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
     }
   }
 
+  const title =
+    status?.activeBackend === 'gigaam'
+      ? 'Субтитры · GigaAM'
+      : status?.ready
+        ? 'Субтитры · Whisper'
+        : 'Субтитры по речи'
+
   return (
-    <Section title="Субтитры · Whisper" id="compose.speech" summary={status?.ready ? undefined : 'не установлено'}>
+    <Section title={title} id="compose.speech" summary={status?.ready ? undefined : 'не установлено'}>
       {!status?.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
-            Субтитры по речи, поиск по словам и время слов у надписей — нейросетью Whisper. Она
-            ставится по желанию, в настройках на вкладке «Нейросети».
+            Субтитры по речи, поиск по словам и время слов у надписей — нейросетью (Whisper или
+            GigaAM). Ставится по желанию в настройках на вкладке «Нейросети».
           </p>
           <Button onClick={openSettings} className="w-full">
             Установить распознавание
@@ -126,13 +133,25 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               Дорожка — какую слушать: в сложном монтаже звук разный —
               озвучка, музыка, звуки, вставки на другом языке. */}
           <div className="flex gap-2">
-            <Choice
-              label="Язык"
-              hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
-              value={languageCode}
-              options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
-              onChange={setLanguage}
-            />
+            {status.activeBackend === 'gigaam' ? (
+              <div className="min-w-0 flex-1 space-y-1">
+                <span className="label">Язык</span>
+                <div
+                  className="field flex h-8 items-center truncate text-[12px] text-ink-soft"
+                  title="GigaAM v4 автоматически распознаёт русский и английский"
+                >
+                  Русский + англ.
+                </div>
+              </div>
+            ) : (
+              <Choice
+                label="Язык"
+                hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
+                value={languageCode}
+                options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
+                onChange={setLanguage}
+              />
+            )}
             <Choice
               label="Дорожка"
               hint="Какую дорожку слушать: озвучку, а не музыку и звуки"
