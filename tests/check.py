@@ -1241,6 +1241,45 @@ def ocr_checks() -> None:
           isinstance(st_ocr.get("gpu"), bool) and isinstance(st_ocr.get("gpuCapable"), bool) and dml_ok,
           str(st_ocr))
 
+    from types import SimpleNamespace
+
+    class _FakeFrame:
+        shape = (120, 300, 3)
+        size = 108000
+
+        def __getitem__(self, _slice):
+            return self
+
+    class _StatefulRapidMock:
+        def __init__(self) -> None:
+            self.use_det = True
+
+        def __call__(self, img, use_det=None, use_cls=None, use_rec=None):
+            if use_det is not None:
+                self.use_det = use_det
+            if not self.use_det:
+                # Имитация rapidocr TextRecOutput: поля .boxes нет вообще.
+                return SimpleNamespace(txts=("I told you.",), scores=(0.95,))
+            return SimpleNamespace(
+                boxes=[[[10.0, 20.0], [220.0, 20.0], [220.0, 56.0], [10.0, 56.0]]],
+                txts=("I told you.",),
+                scores=(0.95,),
+            )
+
+    stateful_eng = _StatefulRapidMock()
+    dummy_frame = _FakeFrame()
+    matched = ocr_worker._crop_matches(
+        stateful_eng, dummy_frame, [10, 20, 220, 56], "I told you.", 0.6, 1.0, 1.0, 0, 0,
+    )
+    detected_after = ocr_worker._detect_frame(
+        stateful_eng, dummy_frame, 0.6, 1.0, 1.0, 0, 0, 300, 120,
+    )
+    check(
+        "OCR воркер не ломается на TextRecOutput после однострочного refine",
+        matched and stateful_eng.use_det is True and len(detected_after) == 1 and detected_after[0]["text"] == "I told you.",
+        str((matched, stateful_eng.use_det, detected_after)),
+    )
+
 
 def speech_checks() -> None:
     print("\n== Распознавание речи (Whisper + GigaAM)")

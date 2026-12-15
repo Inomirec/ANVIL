@@ -288,11 +288,14 @@ def _detect_frame(
     orig_w: int,
     orig_h: int,
 ) -> list[dict]:
-    res = engine(frame_bgr)
-    if not res or res.boxes is None or res.txts is None or res.scores is None:
+    res = engine(frame_bgr, use_det=True, use_cls=False, use_rec=True)
+    boxes = getattr(res, "boxes", None)
+    txts = getattr(res, "txts", None)
+    scores = getattr(res, "scores", None)
+    if not res or boxes is None or txts is None or scores is None:
         return []
     raw_items = []
-    for poly, txt, sc in zip(res.boxes, res.txts, res.scores):
+    for poly, txt, sc in zip(boxes, txts, scores):
         text = str(txt or "").strip()
         score = float(sc or 0.0)
         if not text or score < min_score:
@@ -343,13 +346,19 @@ def _crop_matches(
             res = engine(crop, use_det=False, use_cls=False, use_rec=True)
         except Exception:
             res = None
-    if not res or not res.txts:
-        res = engine(crop)
-    if not res or not res.txts:
+        finally:
+            if hasattr(engine, "use_det"):
+                engine.use_det = True
+    txts = getattr(res, "txts", None) if res else None
+    if not res or not txts:
+        res = engine(crop, use_det=True, use_cls=False, use_rec=True)
+        txts = getattr(res, "txts", None) if res else None
+    scores = getattr(res, "scores", None) if res else None
+    if not res or not txts:
         return False
     short = len(_HAS_ALNUM.findall(ref_text)) <= 4
     thresh = min_score if short else min_score * 0.85
-    joined = " ".join(str(t) for t, sc in zip(res.txts, res.scores or []) if float(sc or 0.0) >= thresh)
+    joined = " ".join(str(t) for t, sc in zip(txts, scores or []) if float(sc or 0.0) >= thresh)
     return _similarity(joined, ref_text) >= 0.60
 
 
