@@ -1196,9 +1196,9 @@ function OcrPicker() {
     (item) => item.meta?.ocr === 'install' && (item.status === 'queued' || item.status === 'running'),
   )
 
-  async function install() {
+  async function install(reinstall = false) {
     try {
-      await api.ocrInstall(['auto', 'ru'])
+      await api.ocrInstall(['auto', 'ru'], reinstall)
     } catch (error) {
       toast((error as Error).message, 'error')
     }
@@ -1221,8 +1221,7 @@ function OcrPicker() {
   return (
     <div className="space-y-3">
       <p className="text-[11.5px] leading-snug text-ink-faint">
-        Находит вшитые субтитры и надписи прямо в кадре видео — без интернета и видеокарты. Ставится по
-        желанию в папку программы.
+        Находит вшитые субтитры и надписи прямо в кадре видео — работает локально (на Windows использует видеокарту через DirectML, иначе процессор).
       </p>
       {job ? (
         <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
@@ -1233,14 +1232,19 @@ function OcrPicker() {
         <div className="flex items-center gap-2">
           <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
             <CheckCircle2 size={13} />
-            Установлено · {humanSize(status.sizeBytes)}
+            Установлено · {status.gpu ? 'GPU' : 'CPU'} · {humanSize(status.sizeBytes)}
           </span>
+          {status.gpuCapable && !status.gpu && (
+            <Button onClick={() => void install(true)} className="!h-7 !px-2 text-[11.5px]">
+              На GPU
+            </Button>
+          )}
           <Button onClick={() => void remove()} className="!h-7 !px-2 text-[11.5px]">
             {doomed ? 'Точно удалить?' : 'Удалить'}
           </Button>
         </div>
       ) : (
-        <Button tone="primary" onClick={() => void install()} className="w-full">
+        <Button tone="primary" onClick={() => void install(false)} className="w-full">
           Установить · ~310 МБ
         </Button>
       )}

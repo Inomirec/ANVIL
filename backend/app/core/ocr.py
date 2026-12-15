@@ -105,6 +105,13 @@ def _dir_size(folder: Path) -> int:
     return total
 
 
+def _has_directml() -> bool:
+    pkg = packages_dir()
+    if (pkg / "onnxruntime" / "capi" / "DirectML.dll").is_file():
+        return True
+    return any(pkg.glob("onnxruntime_directml-*.dist-info"))
+
+
 def ready() -> bool:
     pkg = packages_dir()
     return (
@@ -117,6 +124,8 @@ def ready() -> bool:
 def status() -> dict[str, Any]:
     return {
         "ready": ready(),
+        "gpu": _has_directml(),
+        "gpuCapable": sys.platform == "win32",
         "folder": str(ocr_dir()),
         "sizeBytes": _dir_size(ocr_dir()),
         "languages": [{"value": code, "label": label} for code, label in LANGUAGES],
@@ -182,9 +191,10 @@ async def install(
     report: Report | None = None,
     languages: list[str] | None = None,
     *,
+    reinstall: bool = False,
     ctx: Any = None,
 ) -> str:
-    """Ставит RapidOCR + ONNX Runtime в ``data/ocr/packages`` и прогревает модели."""
+    """Ставит RapidOCR + ONNX Runtime (на Windows с DirectML для GPU) в ``data/ocr/packages``."""
     global _installing
 
     langs = [lang for lang in (languages or ["auto", "ru"]) if lang in _VALID_LANGS] or ["auto"]
@@ -196,7 +206,7 @@ async def install(
                 await res
 
     async with _install_lock:
-        if ready() and not languages:
+        if ready() and not languages and not reinstall:
             await say(1.0, "OCR уже установлен")
             return str(packages_dir())
 
@@ -209,25 +219,45 @@ async def install(
             root.mkdir(parents=True, exist_ok=True)
             mdl.mkdir(parents=True, exist_ok=True)
 
-            if not ready():
+            if not ready() or reinstall:
                 shutil.rmtree(staging, ignore_errors=True)
                 staging.mkdir(parents=True, exist_ok=True)
                 _ready_marker().unlink(missing_ok=True)
-                await say(0.05, "Установка пакетов RapidOCR и ONNX Runtime...")
+                want_dml = sys.platform == "win32"
+                await say(
+                    0.05,
+                    "Установка RapidOCR и ускорения GPU (DirectML)..." if want_dml else "Установка пакетов RapidOCR и ONNX Runtime...",
+                )
                 py = _python_exe()
-                pip_args = [
+                base_pip = [
                     py, "-m", "pip", "install",
                     "--target", str(staging),
                     "--prefer-binary",
                     "--no-warn-script-location",
                     "--no-input",
-                    "rapidocr", "onnxruntime", "opencv-python-headless",
                 ]
-                try:
-                    await _run_sub(pip_args, ctx=ctx, failure="Не удалось установить RapidOCR")
-                except Exception:
-                    shutil.rmtree(staging, ignore_errors=True)
-                    raise
+                installed_ok = False
+                if want_dml:
+                    try:
+                        await _run_sub(
+                            base_pip + ["rapidocr", "onnxruntime-directml", "opencv-python-headless"],
+                            ctx=ctx,
+                            failure="Не удалось установить RapidOCR (DirectML)",
+                        )
+                        installed_ok = True
+                    except Exception:
+                        shutil.rmtree(staging, ignore_errors=True)
+                        staging.mkdir(parents=True, exist_ok=True)
+                if not installed_ok:
+                    try:
+                        await _run_sub(
+                            base_pip + ["rapidocr", "onnxruntime", "opencv-python-headless"],
+                            ctx=ctx,
+                            failure="Не удалось установить RapidOCR",
+                        )
+                    except Exception:
+                        shutil.rmtree(staging, ignore_errors=True)
+                        raise
                 if pkg.exists():
                     shutil.rmtree(pkg, ignore_errors=True)
                 staging.replace(pkg)

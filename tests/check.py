@@ -612,6 +612,31 @@ def server_checks(media: dict[str, Path]) -> None:
               and rot_buf[67 * 100 + 67] > 200 and rot_buf[33 * 100 + 67] == 0,
               f"код {s_rm}, cw={rot_buf[67 * 100 + 67]}, ccw={rot_buf[33 * 100 + 67]}")
 
+        rich_proj = {
+            "width": 640, "height": 360, "fps": 30, "masterVolume": 1.0, "loudnorm": False,
+            "tracks": [
+                {"id": "rt", "kind": "video", "level": 0, "name": "Текст", "clips": [
+                    {
+                        "id": "rt_c", "source": "", "kind": "text",
+                        "start": 0.0, "duration": 2.0,
+                        "text": "Большое красное слово",
+                        "x": 0.5, "y": 0.5, "fontSize": 0.08,
+                        "textColor": "#ffffff", "strokeOn": True, "stroke": 0.006,
+                        "highlights": [
+                            {"start": 0, "end": 7, "color": "", "size": 1.6, "box": False},
+                            {"start": 8, "end": 15, "color": "#ff3333", "size": 0.85, "box": True, "boxColor": "#ffe600", "boxAlpha": 0.8, "boxShape": "pill"},
+                        ],
+                    },
+                ]},
+            ],
+        }
+        s_rich, d_rich = server.call("POST", "/api/compose/frame", {
+            "project": rich_proj, "at": 0.5, "preview_width": 640,
+        })
+        check("разноцветные и разноразмерные слова внутри одной надписи рендерятся",
+              s_rich == 200 and isinstance(d_rich, bytes) and len(d_rich) > 2500,
+              f"код {s_rich}, байт={len(d_rich) if isinstance(d_rich, bytes) else 0}")
+
         print("\n== Очередь после вылета")
         survive_crash(server, media)
         server = Server()
@@ -1199,6 +1224,22 @@ def ocr_checks() -> None:
     check("вложенный дубль «Goyle.» внутри «Of course I am, Goyle.» отбрасывается, а верхняя реплика остаётся",
           len(nested_txts) == 2 and set(nested_txts) == {"Of course I am, Goyle.", "Top subtitle"},
           str(nested_txts))
+
+    st_ocr = ocr.status()
+    dml_ok = True
+    if st_ocr.get("installed"):
+        pkg = str(ocr._packages_dir())
+        if pkg not in sys.path:
+            sys.path.insert(0, pkg)
+        dml_params, is_dml = ocr_worker._build_engine_params("ru", str(ocr._models_dir()), use_gpu=True)
+        dml_ok = (
+            dml_params.get("Det.limit_side_len") == 960
+            and "EngineConfig.onnxruntime.dml_ep_cfg" not in dml_params
+            and (not is_dml or dml_params.get("EngineConfig.onnxruntime.use_dml") is True)
+        )
+    check("OCR статус и DirectML-параметры: поля gpu/gpuCapable есть, dml_ep_cfg не ломает провайдер",
+          isinstance(st_ocr.get("gpu"), bool) and isinstance(st_ocr.get("gpuCapable"), bool) and dml_ok,
+          str(st_ocr))
 
 
 def main() -> int:

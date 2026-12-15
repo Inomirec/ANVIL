@@ -668,6 +668,47 @@ function TimeBox({
   )
 }
 
+/** Размер слова в пикселях: двойное нажатие сбрасывает к основному размеру надписи. */
+function WordSizeBox({
+  value,
+  basePx,
+  title,
+  onChange,
+  onReset,
+}: {
+  value: number
+  basePx: number
+  title: string
+  onChange: (scale: number) => void
+  onReset: () => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const pixels = Math.max(1, Math.round(basePx * value))
+  const done = () => {
+    if (draft === null) return
+    const parsed = Number(draft.replace(',', '.'))
+    if (Number.isFinite(parsed) && parsed > 0 && basePx > 0) {
+      onChange(Math.max(0.25, Math.min(4, Math.round((parsed / basePx) * 1000) / 1000)))
+    }
+    setDraft(null)
+  }
+  return (
+    <input
+      value={draft ?? String(pixels)}
+      title={title}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={done}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
+      }}
+      onDoubleClick={onReset}
+      className={`field h-5 w-11 rounded-md px-1 text-center font-mono text-[11px] ${
+        Math.abs(value - 1) > 1e-3 ? 'text-accent-soft' : ''
+      }`}
+    />
+  )
+}
+
 /** Маленькая кнопка строки списка слов: без рамки, чтобы строки были низкими. */
 function RowButton({
   active = false,
@@ -775,6 +816,7 @@ function PlateSample({ shape, colour, letters }: { shape: PlateShape; colour: st
 function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, number] | null }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
+  const height = useCompose((state) => state.height)
   const playhead = useCompose((state) => state.playhead)
   const setPlayhead = useCompose((state) => state.setPlayhead)
   const speech = useSpeech()
@@ -787,7 +829,11 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   const local = Math.round(Math.min(clip.duration, Math.max(0, playhead - clip.start)) * 100) / 100
   const inside = playhead >= clip.start && playhead < clip.start + clip.duration
   const visible = new Set(inside ? shownHighlights(list, playhead - clip.start) : [])
-  const style = list.length ? styleOf(list[0]) : savedStyle()
+  const basePx = Math.max(1, Math.round((clip.fontSize ?? TEXT_DEFAULTS.fontSize) * height))
+  // Черновик стиля для новых выделений — независим от уже добавленных слов,
+  // чтобы слова внутри одной надписи могли иметь разный цвет и размер.
+  const [draftStyle, setDraftStyle] = useState<HighlightStyle>(() => savedStyle())
+  const style = draftStyle
 
   const save = (next: TextHighlight[]) => {
     mark()
@@ -796,9 +842,12 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   const change = (index: number, patch: Partial<TextHighlight>) =>
     save(list.map((item, spot) => (spot === index ? { ...item, ...patch } : item)))
   const restyle = (patch: Partial<HighlightStyle>) => {
-    const next = { ...style, ...patch }
+    const next = { ...draftStyle, ...patch }
+    setDraftStyle(next)
     rememberStyle(next)
-    save(restyled(list, next))
+  }
+  const applyStyleToAll = () => {
+    save(restyled(list, draftStyle))
   }
 
   return (
@@ -859,16 +908,23 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
       </div>
       {list.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-line-soft">
-          {/* Вид всех выделений — шапкой списка. */}
+          {/* Вид новых выделений в шапке + кнопка применения ко всем сразу. */}
           <div className="flex flex-wrap items-center gap-1 border-b border-line-soft bg-surface-2/60 px-1.5 py-1">
             <IconToggle
               active={Boolean(style.color)}
-              title="Цвет букв выделенных слов"
+              title="Цвет букв для новых выделений"
               onClick={() => restyle({ color: style.color ? '' : savedStyle().color || HIGHLIGHT_DEFAULTS.color })}
             >
               <Type size={14} />
             </IconToggle>
             {style.color && <ColorSquare value={style.color} title="Цвет букв" onChange={(value) => restyle({ color: value })} />}
+            <WordSizeBox
+              value={style.size ?? 1}
+              basePx={basePx}
+              title="Размер шрифта выделенных слов в px (двойное нажатие — сбросить к основному)"
+              onChange={(size) => restyle({ size })}
+              onReset={() => restyle({ size: 1 })}
+            />
             <IconToggle active={style.box} title="Подложка под выделенными словами" onClick={() => restyle({ box: !style.box })}>
               <Square size={14} />
             </IconToggle>
@@ -895,6 +951,14 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
                 />
               </Dropdown>
             )}
+            <button
+              type="button"
+              title="Применить этот вид ко всем словам в списке"
+              onClick={applyStyleToAll}
+              className="ml-auto rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-soft transition-colors hover:bg-surface-3 hover:text-ink"
+            >
+              Ко всем
+            </button>
           </div>
           <div className="max-h-56 overflow-y-auto py-0.5">
             {list.map((item, index) => {
@@ -915,6 +979,32 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
                   >
                     {word}
                   </button>
+                  <RowButton
+                    active={Boolean(item.color)}
+                    title={item.color ? 'Сбросить цвет слова' : 'Задать свой цвет этому слову'}
+                    onClick={() =>
+                      change(index, {
+                        color: item.color ? '' : style.color || savedStyle().color || HIGHLIGHT_DEFAULTS.color,
+                      })
+                    }
+                  >
+                    <Type size={11} />
+                  </RowButton>
+                  {item.color && (
+                    <ColorSquare
+                      compact
+                      value={item.color}
+                      title="Цвет этого слова"
+                      onChange={(value) => change(index, { color: value })}
+                    />
+                  )}
+                  <WordSizeBox
+                    value={item.size ?? 1}
+                    basePx={basePx}
+                    title="Размер этого слова в px (двойное нажатие — как основной текст)"
+                    onChange={(size) => change(index, { size })}
+                    onReset={() => change(index, { size: 1 })}
+                  />
                   {timed && (
                     <>
                       <TimeBox

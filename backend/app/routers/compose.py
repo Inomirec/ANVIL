@@ -110,7 +110,7 @@ async def frame(request: ComposeFrameRequest) -> Response:
 _DRAFT_KEEP = 80
 #: Версия сборки черновиков. Меняется, когда меняется то, как собирается
 #: кусок, — иначе просмотр брал бы из запаса куски, собранные по-старому.
-_DRAFT_VERSION = "16"
+_DRAFT_VERSION = "17"
 #: Пока собирается один кусок, следующий ждёт: иначе десяток ffmpeg разом
 #: положит машину, ради которой всё это и затевалось.
 _draft_lock = asyncio.Lock()
@@ -744,6 +744,7 @@ async def speech_search(request: SpeechSearch) -> dict:
 
 class OcrInstallRequest(BaseModel):
     languages: list[str] = ["auto", "ru"]
+    reinstall: bool = False
 
 
 class OcrScanRequest(BaseModel):
@@ -887,7 +888,7 @@ async def ocr_status() -> dict:
 @router.post("/ocr/install")
 async def ocr_install(request: OcrInstallRequest) -> dict:
     """Ставит RapidOCR и загружает модели выбранных языков задачей в очереди."""
-    return pipeline.submit_ocr_install(request.languages).to_dict()
+    return pipeline.submit_ocr_install(request.languages, reinstall=request.reinstall).to_dict()
 
 
 @router.post("/ocr/remove")

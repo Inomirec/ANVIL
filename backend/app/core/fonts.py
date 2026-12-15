@@ -200,22 +200,13 @@ def path_for(name: str, bold: bool = False, italic: bool = False) -> str:
 
 
 _line_heights: dict[str, float] = {}
+_ascent_ratios: dict[str, float] = {}
 
 
-def line_height(path: str) -> float:
-    """Шаг между строками в долях размера букв — ровно как у ffmpeg.
-
-    ffmpeg ставит строки надписи на высоту, записанную в самом шрифте:
-    таблица `hhea` — высота над строкой, под ней и зазор, делённые на
-    размер буквы в единицах шрифта. Проверено на четырёх шрифтах: шаг строк
-    в готовом кадре совпадает с этим числом до тысячных. Окно берёт то же
-    число, поэтому строки на превью и в файле стоят одинаково.
-
-    Сломанный или странный файл не повод падать — берём обычное 1.2.
-    """
-    if path in _line_heights:
-        return _line_heights[path]
+def _hhea_metrics(path: str) -> tuple[float, float]:
+    """Возвращает ``(line_height_ratio, ascent_in_line_ratio)`` из таблиц ``head``/``hhea``."""
     ratio = 1.2
+    asc_share = 0.8
     try:
         data = Path(path).read_bytes()
         base = struct.unpack(">I", data[12:16])[0] if data[:4] == b"ttcf" else 0
@@ -226,12 +217,29 @@ def line_height(path: str) -> float:
             tables[data[entry : entry + 4]] = struct.unpack(">I", data[entry + 8 : entry + 12])[0]
         units = struct.unpack(">H", data[tables[b"head"] + 18 : tables[b"head"] + 20])[0]
         ascent, descent, gap = struct.unpack(">hhh", data[tables[b"hhea"] + 4 : tables[b"hhea"] + 10])
-        if units > 0 and ascent - descent > 0:
-            ratio = (ascent - descent + gap) / units
+        span = ascent - descent
+        if units > 0 and span > 0:
+            total = span + gap
+            ratio = total / units
+            if total > 0:
+                asc_share = ascent / total
     except (OSError, KeyError, struct.error, IndexError):
         pass
-    _line_heights[path] = ratio
-    return ratio
+    return ratio, asc_share
+
+
+def line_height(path: str) -> float:
+    """Шаг между строками в долях размера букв — ровно как у ffmpeg."""
+    if path not in _line_heights:
+        _line_heights[path], _ascent_ratios[path] = _hhea_metrics(path)
+    return _line_heights[path]
+
+
+def ascent_ratio(path: str) -> float:
+    """Доля высоты строки, приходящаяся на ``ascent`` (от верха строки до базовой линии)."""
+    if path not in _ascent_ratios:
+        _line_heights[path], _ascent_ratios[path] = _hhea_metrics(path)
+    return _ascent_ratios[path]
 
 
 _cmaps: dict[str, frozenset[int]] = {}

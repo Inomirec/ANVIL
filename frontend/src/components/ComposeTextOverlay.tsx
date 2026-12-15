@@ -214,19 +214,29 @@ function fieldHighlights(
  * Надпись по кускам: выделенные — своим цветом. Номера знаков у выделения
  * те же, что в тексте, поэтому куски режутся прямо по ним.
  */
-function coloured(text: string, list: TextHighlight[], base: string): { text: string; colour: string }[] {
+function styledRuns(
+  text: string,
+  list: TextHighlight[],
+  base: string,
+): { text: string; colour: string; size: number }[] {
   const colours = Array.from({ length: text.length }, () => base)
+  const sizes = Array.from({ length: text.length }, () => 1)
   for (const item of list) {
-    if (!item.color) continue
-    for (let spot = Math.max(0, item.start); spot < Math.min(text.length, item.end); spot += 1) {
-      colours[spot] = item.color
+    const start = Math.max(0, item.start)
+    const end = Math.min(text.length, item.end)
+    for (let spot = start; spot < end; spot += 1) {
+      if (item.color) colours[spot] = item.color
+      if (item.size != null && Math.abs(item.size - 1) > 1e-4) sizes[spot] = item.size
     }
   }
-  const parts: { text: string; colour: string }[] = []
+  const parts: { text: string; colour: string; size: number }[] = []
   for (let spot = 0; spot < text.length; spot += 1) {
     const last = parts[parts.length - 1]
-    if (last && last.colour === colours[spot]) last.text += text[spot]
-    else parts.push({ text: text[spot], colour: colours[spot] })
+    if (last && last.colour === colours[spot] && Math.abs(last.size - sizes[spot]) <= 1e-4) {
+      last.text += text[spot]
+    } else {
+      parts.push({ text: text[spot], colour: colours[spot], size: sizes[spot] })
+    }
   }
   return parts
 }
@@ -388,7 +398,8 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // цвета, а само поле остаётся прозрачным: в нём только курсор и
   // выделение мышью. Иначе под перекрашенным словом просвечивали бы края
   // его белых букв.
-  const painted = highlights.some((item) => item.color)
+  const sized = highlights.some((item) => item.size != null && Math.abs(item.size - 1) > 1e-4)
+  const painted = sized || highlights.some((item) => Boolean(item.color))
   // Пока файл шрифта не пришёл — по имени, как получится. Пришёл — ровно
   // им. Жирность и наклон тогда уже в самом файле: добавлять их поверх
   // значило бы нарисовать жирнее, чем в готовом видео.
@@ -490,11 +501,21 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       {painted && (
         <div
           aria-hidden
-          className="pointer-events-none absolute whitespace-pre"
-          style={{ ...fontStyle, left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD, textShadow }}
+          className={`pointer-events-none whitespace-pre ${sized && !focused ? 'relative select-none' : 'absolute'}`}
+          style={{
+            ...fontStyle,
+            ...(sized && !focused ? {} : { left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD }),
+            textShadow,
+          }}
         >
-          {coloured(v.text, highlights, v.textColor).map((part, number) => (
-            <span key={number} style={{ color: part.colour }}>
+          {styledRuns(v.text, highlights, v.textColor).map((part, number) => (
+            <span
+              key={number}
+              style={{
+                color: part.colour,
+                fontSize: Math.abs(part.size - 1) > 1e-4 ? `${part.size}em` : undefined,
+              }}
+            >
               {part.text}
             </span>
           ))}
@@ -505,9 +526,12 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         contentEditable="plaintext-only"
         suppressContentEditableWarning
         spellCheck={false}
-        className={`relative min-w-[1ch] select-text whitespace-pre outline-none ${focused ? 'cursor-text' : 'cursor-move'}`}
+        className={`min-w-[1ch] select-text whitespace-pre outline-none ${
+          sized && !focused ? 'absolute inset-0' : 'relative'
+        } ${focused ? 'cursor-text' : 'cursor-move'}`}
         style={{
           ...fontStyle,
+          ...(sized && !focused ? { padding: FRAME_PAD } : {}),
           color: painted ? 'transparent' : v.textColor,
           caretColor: v.textColor,
           textShadow: painted ? undefined : textShadow,

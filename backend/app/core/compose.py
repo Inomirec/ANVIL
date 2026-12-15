@@ -713,6 +713,237 @@ def text_filter(
     return "drawtext=" + ":".join(parts)
 
 
+def has_sized_highlights(clip: ComposeClip) -> bool:
+    """Есть выделенные слова со своим размером шрифта — рисуем по кускам."""
+    return any(abs(item.size - 1.0) > 1e-4 for item in clip.highlights)
+
+
+async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
+    """Фильтр надписи со словами разного размера и цвета.
+
+    В обычном `drawtext` размер шрифта один на весь фильтр, поэтому при
+    разном кегле слов каждая строка разбивается на куски с одинаковым
+    размером, цветом и подложкой. Все куски одной строки выравниваются по
+    общей базовой линии (`y=<baseline>-ascent`).
+    """
+    where = fonts.path_for(clip.font, clip.bold, clip.italic)
+    raw = clip.text.replace(CARRIAGE_RETURN + LINE_FEED, LINE_FEED).replace(CARRIAGE_RETURN, LINE_FEED)
+    text = fonts.fit_glyphs(raw, fonts.glyph_swaps(where)) if where else raw
+    if not where or not text.strip():
+        return text_filter(clip, width, height)
+
+    char_colours = [clip.text_color] * len(text)
+    char_scales = [1.0] * len(text)
+    char_boxes: list[int | None] = [None] * len(text)
+    for idx, item in enumerate(clip.highlights):
+        a = max(0, item.start)
+        b = min(len(text), item.end)
+        for pos in range(a, b):
+            if item.color:
+                char_colours[pos] = item.color
+            if abs(item.size - 1.0) > 1e-4:
+                char_scales[pos] = item.size
+        if item.box:
+            ta, tb = _trimmed(text, a, b)
+            for pos in range(ta, tb):
+                char_boxes[pos] = idx
+
+    lines = text.split(LINE_FEED)
+    line_runs: list[list[tuple[int, int, str, str, float, int | None]]] = []
+    unique_pieces: list[str] = []
+    seen_pieces: set[str] = set()
+    unique_words: list[str] = []
+    seen_words: set[str] = set()
+    offset = 0
+    for line in lines:
+        runs: list[tuple[int, int, str, str, float, int | None]] = []
+        if line:
+            run_start = 0
+            cur_key = (char_colours[offset], round(char_scales[offset], 4), char_boxes[offset])
+            for i in range(1, len(line) + 1):
+                nxt_key = (
+                    (char_colours[offset + i], round(char_scales[offset + i], 4), char_boxes[offset + i])
+                    if i < len(line)
+                    else None
+                )
+                if nxt_key != cur_key:
+                    piece = line[run_start:i]
+                    col, sc, b_idx = cur_key
+                    runs.append((run_start, i, piece, col, sc, b_idx))
+                    if piece not in seen_pieces:
+                        seen_pieces.add(piece)
+                        unique_pieces.append(piece)
+                    if b_idx is not None and piece.strip() and piece not in seen_words:
+                        seen_words.add(piece)
+                        unique_words.append(piece)
+                    if nxt_key is not None:
+                        run_start = i
+                        cur_key = nxt_key
+        line_runs.append(runs)
+        offset += len(line) + 1
+
+    async def _empty_list() -> list:
+        return []
+
+    widths, band, edges = await asyncio.gather(
+        _advances(where, unique_pieces) if unique_pieces else _empty_list(),
+        _glyph_band(where, text),
+        _ink_edges(where, unique_words) if unique_words else _empty_list(),
+    )
+    if widths is None or band is None or edges is None:
+        return text_filter(clip, width, height)
+    adv_map = dict(zip(unique_pieces, widths))
+    ink_map = dict(zip(unique_words, edges))
+
+    base_px = max(8.0, height * clip.font_size)
+    step = fonts.line_height(where)
+    ascent_r = fonts.ascent_ratio(where)
+    line_steps: list[float] = []
+    line_widths: list[float] = []
+    for runs in line_runs:
+        max_sc = max((sc for _, _, piece, _, sc, _ in runs if piece.strip()), default=1.0)
+        line_steps.append(base_px * step * max(1.0, max_sc))
+        line_widths.append(
+            sum(adv_map.get(piece, 0.0) * max(8.0, base_px * sc) for _, _, piece, _, sc, _ in runs)
+        )
+
+    total_h = sum(line_steps)
+    center_x = clip.x * width
+    center_y = clip.y * height
+    cur_y = center_y - total_h / 2.0
+
+    placed_runs: list[tuple[int, float, float, float, int, str, str, float, int | None]] = []
+    block_xs: list[float] = []
+    block_ys: list[float] = []
+    line_boxes: dict[tuple[int, int], list[tuple[float, float, int, str, float]]] = {}
+
+    for line_no, (runs, lw, lh) in enumerate(zip(line_runs, line_widths, line_steps)):
+        max_sc = max((sc for _, _, piece, _, sc, _ in runs if piece.strip()), default=1.0)
+        tallest_px = base_px * max(1.0, max_sc)
+        baseline_y = cur_y + (lh - tallest_px) / 2.0 + tallest_px * ascent_r
+        cur_y += lh
+        cursor_x = (
+            center_x
+            if clip.align == "left"
+            else center_x - lw
+            if clip.align == "right"
+            else center_x - lw / 2.0
+        )
+        for _, _, piece, col, sc, b_idx in runs:
+            px_r = max(8, round(base_px * sc))
+            run_w = adv_map.get(piece, 0.0) * px_r
+            if piece.strip():
+                placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sc, b_idx))
+                block_xs.extend((cursor_x, cursor_x + run_w))
+                block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, 1.0 - ascent_r)))
+                if b_idx is not None:
+                    line_boxes.setdefault((line_no, b_idx), []).append((cursor_x, run_w, px_r, piece, baseline_y))
+            cursor_x += run_w
+
+    if not placed_runs:
+        return text_filter(clip, width, height)
+
+    box_rects_by_look: dict[tuple, list[tuple[int, int, int, int]]] = {}
+    for (_, b_idx), entries in line_boxes.items():
+        if b_idx >= len(clip.highlights):
+            continue
+        item = clip.highlights[b_idx]
+        first_x, _, first_px, first_piece, base_y = entries[0]
+        last_x, last_w, last_px, last_piece, _ = entries[-1]
+        max_px = float(max(px for _, _, px, _, _ in entries))
+        ink_l = ink_map.get(first_piece, (0.0, 0.0))[0] * first_px
+        ink_r = ink_map.get(last_piece, (last_w / max(1, last_px), last_w / max(1, last_px)))[1] * last_px
+        x0_px = first_x + ink_l - item.box_pad * max_px
+        x1_px = last_x + ink_r + item.box_pad * max_px
+        middle_px = base_y - max_px * 0.36
+        gx0, gx1, gy0, gy1 = plate_geometry(
+            item.box_shape, x0_px / max_px, x1_px / max_px, middle_px / max_px, band, item.box_pad,
+        )
+        rx0 = max(0, min(width, round(gx0 * max_px)))
+        rx1 = max(0, min(width, round(gx1 * max_px)))
+        ry0 = max(0, min(height, round(gy0 * max_px)))
+        ry1 = max(0, min(height, round(gy1 * max_px)))
+        if rx1 <= rx0 or ry1 <= ry0:
+            continue
+        half = min((ry1 - ry0) / 2, (rx1 - rx0) / 2)
+        radius = half if item.box_shape in ("pill", "underline") else min(item.box_radius * max_px, half)
+        look = (item.box_color, round(item.box_alpha, 3), round(radius, 1), item.box_shape, round(max_px))
+        box_rects_by_look.setdefault(look, []).append((rx0, ry0, rx1, ry1))
+
+    border = max(1, round(height * clip.stroke)) if (clip.stroke_on and clip.stroke > 0) else 0
+    stroke_col = _colour(clip.stroke_color) if border else ""
+
+    def _draw_nodes(shadow_mode: bool = False) -> str:
+        nodes: list[str] = []
+        dx = height * clip.shadow_x if shadow_mode else 0.0
+        dy = height * clip.shadow_y if shadow_mode else 0.0
+        sh_col = (
+            _colour(clip.shadow_color, 1.0 if clip.shadow_blur > 1e-6 else clip.shadow_alpha)
+            if shadow_mode
+            else ""
+        )
+        for _, rx, _, baseline_y, px_r, piece, col, _, _ in placed_runs:
+            parts = [
+                f"textfile={_escaped(str(text_file(piece)))}",
+                f"fontfile={_escaped(where)}",
+                f"fontsize={px_r}",
+                f"fontcolor={sh_col if shadow_mode else _colour(col)}",
+            ]
+            if border:
+                parts.append(f"borderw={border}")
+                parts.append(f"bordercolor={sh_col if shadow_mode else stroke_col}")
+            parts.append(f"x={rx + dx:.2f}")
+            parts.append(f"y='{baseline_y + dy:.2f}-ascent'")
+            nodes.append("drawtext=" + ":".join(parts))
+        return ",".join(nodes)
+
+    branches: list[tuple[str, str]] = []
+    if clip.box:
+        pad_px = round(height * clip.box_pad)
+        bx0 = max(0, min(width, round(min(block_xs) - pad_px)))
+        bx1 = max(0, min(width, round(max(block_xs) + pad_px)))
+        by0 = max(0, min(height, round(min(block_ys) - pad_px)))
+        by1 = max(0, min(height, round(max(block_ys) + pad_px)))
+        if bx1 > bx0 and by1 > by0:
+            half = min((by1 - by0) / 2, (bx1 - bx0) / 2)
+            radius = min(clip.box_radius * height, half)
+            look = (clip.box_color, round(clip.box_alpha, 3), round(radius, 1), "rect", max(1, round(base_px)))
+            branches.append(("box", _highlight_boxes(look, [(bx0, by0, bx1, by1)])))
+
+    for number, (look, rects) in enumerate(box_rects_by_look.items()):
+        branches.append((f"hb{number}", _highlight_boxes(look, rects)))
+
+    if _shadow_on(clip):
+        sh_chain = _draw_nodes(shadow_mode=True)
+        if clip.shadow_blur > 1e-6:
+            red, green, blue = _rgb(clip.shadow_color)
+            sh_chain = (
+                f"{sh_chain},format=gbrap,"
+                f"lut=c0={red}:c1={green}:c2={blue},"
+                f"gblur=sigma={max(0.3, clip.shadow_blur * height):.2f}:planes=8,"
+                f"lut=c3='val*{clip.shadow_alpha:.3f}'"
+            )
+        branches.append(("shadow", sh_chain))
+
+    text_chain = _draw_nodes(shadow_mode=False)
+    if not branches:
+        return text_chain
+    branches.append(("text", text_chain))
+
+    tag = "rt" + hashlib.sha1(clip.id.encode("utf-8")).hexdigest()[:8]
+    names = [f"[{tag}{role}]" for role, _ in branches]
+    graph = [f"split={len(branches)}" + "".join(f"[{tag}in{index}]" for index in range(len(branches)))]
+    for index, ((_, chain), name) in enumerate(zip(branches, names)):
+        graph.append(f"[{tag}in{index}]{chain}{name}")
+    current = names[0]
+    for index, name in enumerate(names[1:], start=1):
+        nxt = f"[{tag}m{index}]"
+        graph.append(f"{current}{name}overlay=format=auto{nxt}")
+        current = nxt
+    graph[-1] = graph[-1][: -len(current)]
+    return ";".join(graph)
+
+
 def is_decorated_fill(clip: ComposeClip) -> bool:
     """Заливка со скруглением, рамкой или тенью — её рисуем картинкой."""
     if clip.kind != "color":
@@ -1496,7 +1727,12 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
         shown = {
             index for index, item in enumerate(clip.highlights) if _shown(item, first, last, fps)
         }
-        state.highlight_marks = [mark for mark in marks if mark.index in shown]
+        state.highlights = [
+            item for index, item in enumerate(clip.highlights) if index in shown
+        ]
+        state.highlight_marks = (
+            [] if has_sized_highlights(state) else [mark for mark in marks if mark.index in shown]
+        )
         pieces.append(state)
     images = [_text_target(state, width, height) for state in pieces]
     states: list[tuple[Path, int]] = [
@@ -1580,7 +1816,7 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v1", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v2", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
@@ -1612,12 +1848,17 @@ async def _render_texts(clips: list[ComposeClip], width: int, height: int) -> No
         ]
         outputs: list[str] = []
         written: list[tuple[Path, Path]] = []
-        for number, (target, clip) in enumerate(part):
-            chain = (
+        chains = await asyncio.gather(*(
+            _rich_text_chain(clip, width, height)
+            if has_sized_highlights(clip)
+            else asyncio.sleep(0, result=(
                 text_layers(clip, width, height).removesuffix(",format=yuva420p")
                 if text_layered(clip)
                 else text_filter(clip, width, height)
-            )
+            ))
+            for _, clip in part
+        ))
+        for number, ((target, clip), chain) in enumerate(zip(part, chains)):
             graph.append(f"[i{number}]{chain},format=rgba[o{number}]")
             # Своё временное имя: тот же файл мог рисовать и соседний запрос.
             part_file = target.with_name(f"{target.stem}.{uuid.uuid4().hex[:6]}.part.png")
@@ -1668,9 +1909,13 @@ async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
         if target.exists():
             return target
         chain = (
-            text_layers(clip, width, height).removesuffix(",format=yuva420p")
-            if text_layered(clip)
-            else text_filter(clip, width, height)
+            await _rich_text_chain(clip, width, height)
+            if has_sized_highlights(clip)
+            else (
+                text_layers(clip, width, height).removesuffix(",format=yuva420p")
+                if text_layered(clip)
+                else text_filter(clip, width, height)
+            )
         )
         process = await asyncio.create_subprocess_exec(
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
@@ -1771,7 +2016,7 @@ async def _prepare_clip(
             clip.highlight_marks = []
             clip.text_image = str(await _render_text_states(clip, frame_w, frame_h, project.fps))
         else:
-            clip.highlight_marks = await _highlight_marks(clip)
+            clip.highlight_marks = [] if has_sized_highlights(clip) else await _highlight_marks(clip)
             clip.text_image = str(await _render_text(clip, frame_w, frame_h))
     elif clip.kind == "text":
         clip.highlight_marks = []

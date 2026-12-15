@@ -1167,14 +1167,14 @@ def submit_ejs_repair() -> Job:
     )
 
 
-def submit_ocr_install(languages: list[str] | None = None) -> Job:
+def submit_ocr_install(languages: list[str] | None = None, *, reinstall: bool = False) -> Job:
     """Ставит RapidOCR и загружает модели распознавания текста в очередь задач."""
 
     async def runner(ctx: JobContext) -> None:
         async def report(value: float, message: str) -> None:
             ctx.progress(value, message)
 
-        ctx.job.output = await ocr.install(report, languages, ctx=ctx)
+        ctx.job.output = await ocr.install(report, languages, reinstall=reinstall, ctx=ctx)
 
     return manager.submit(
         kind="download",

@@ -495,6 +495,8 @@ class TextHighlight(ComposeModel):
     end: int = Field(ge=0)
     #: Цвет букв выделенного куска. Пусто — как у всей надписи.
     color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
+    #: Относительный размер букв выделенного куска (множитель к размеру надписи).
+    size: float = Field(default=1.0, ge=0.25, le=4.0)
     box: bool = False
     box_color: str = Field(default="#ffd23f", pattern=r"^#[0-9a-fA-F]{6}$")
     box_alpha: float = Field(default=1.0, ge=0.0, le=1.0)

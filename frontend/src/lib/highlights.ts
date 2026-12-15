@@ -14,6 +14,8 @@ export interface TextHighlight {
   end: number
   /** Цвет букв выделенного куска; пусто — как у всей надписи. */
   color: string
+  /** Относительный размер букв выделенного куска (1 — как у всей надписи). */
+  size?: number
   box: boolean
   boxColor: string
   boxAlpha: number
@@ -140,11 +142,12 @@ export function plateGeometry(
 
 export type HighlightStyle = Pick<
   TextHighlight,
-  'color' | 'box' | 'boxColor' | 'boxAlpha' | 'boxPad' | 'boxRadius' | 'boxShape'
+  'color' | 'size' | 'box' | 'boxColor' | 'boxAlpha' | 'boxPad' | 'boxRadius' | 'boxShape'
 >
 
 export const HIGHLIGHT_DEFAULTS: HighlightStyle = {
   color: '#ffd23f',
+  size: 1,
   box: false,
   boxColor: '#ffd23f',
   boxAlpha: 1,
@@ -157,8 +160,8 @@ const STYLE_KEY = 'sgh.highlightStyle'
 
 /** Вид выделения без слова и времени. */
 export function styleOf(item: TextHighlight): HighlightStyle {
-  const { color, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape = 'rect' } = item
-  return { color, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape }
+  const { color, size = 1, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape = 'rect' } = item
+  return { color, size, box, boxColor, boxAlpha, boxPad, boxRadius, boxShape }
 }
 
 /** Все выделения надписи — одного вида: настраивают один раз на всю надпись. */

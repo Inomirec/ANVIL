@@ -11,9 +11,11 @@ import argparse
 import difflib
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 from collections import deque
 from pathlib import Path
 
@@ -43,10 +45,10 @@ def _similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, na, nb).ratio()
 
 
-def _build_engine(lang: str, models_dir: str):
-    from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
+def _build_engine_params(lang: str, models_dir: str, *, use_gpu: bool = True) -> tuple[dict, bool]:
+    from rapidocr import LangRec, ModelType, OCRVersion
 
-    params = {
+    params: dict = {
         "Global.model_root_dir": models_dir,
         "Global.use_cls": False,
         "Global.log_level": "warning",
@@ -54,7 +56,7 @@ def _build_engine(lang: str, models_dir: str):
         "Det.model_type": ModelType.SMALL,
         "Det.lang_type": LangRec.CH,
         "Det.limit_type": "max",
-        "Det.limit_side_len": 1280,
+        "Det.limit_side_len": 960,
         "Det.use_dilation": False,
         "Det.unclip_ratio": 1.5,
     }
@@ -89,7 +91,43 @@ def _build_engine(lang: str, models_dir: str):
             "Rec.model_type": ModelType.SMALL,
             "Rec.lang_type": LangRec.CH,
         })
-    return RapidOCR(params=params)
+
+    dml = False
+    if use_gpu:
+        try:
+            import onnxruntime as ort
+
+            if "DmlExecutionProvider" in ort.get_available_providers():
+                # dml_ep_cfg не ставим: RapidOCR 3.10 отдаёт DictConfig вместо dict и роняет DML,
+                # а без него берёт dict(cpu_ep_cfg), который работает с DmlExecutionProvider.
+                params["EngineConfig.onnxruntime.use_dml"] = True
+                dml = True
+        except Exception:
+            pass
+    return params, dml
+
+
+def _init_engine(lang: str, models_dir: str, *, use_gpu: bool = True) -> tuple[object, str]:
+    from rapidocr import RapidOCR
+
+    params, dml = _build_engine_params(lang, models_dir, use_gpu=use_gpu)
+    if dml:
+        try:
+            import numpy as np
+
+            eng = RapidOCR(params=params)
+            eng(np.zeros((64, 160, 3), dtype=np.uint8))
+            return eng, "GPU"
+        except Exception as exc:
+            sys.stderr.write(f"ANVIL_OCR_WARN DirectML fallback to CPU: {exc}\n")
+            sys.stderr.flush()
+            params, _ = _build_engine_params(lang, models_dir, use_gpu=False)
+    return RapidOCR(params=params), "CPU"
+
+
+def _build_engine(lang: str, models_dir: str, *, use_gpu: bool = True):
+    eng, _ = _init_engine(lang, models_dir, use_gpu=use_gpu)
+    return eng
 
 
 def _warmup(langs: list[str], models_dir: str) -> None:
@@ -299,7 +337,14 @@ def _crop_matches(
     crop = frame_bgr[y0:y1, x0:x1]
     if crop.size == 0:
         return False
-    res = engine(crop)
+    res = None
+    if "\n" not in ref_text:
+        try:
+            res = engine(crop, use_det=False, use_cls=False, use_rec=True)
+        except Exception:
+            res = None
+    if not res or not res.txts:
+        res = engine(crop)
     if not res or not res.txts:
         return False
     short = len(_HAS_ALNUM.findall(ref_text)) <= 4
@@ -422,6 +467,59 @@ def _region_geometry(W: int, H: int, region: list[float] | None) -> dict:
     }
 
 
+def _read_cap_frame(cap, f_idx: int, geom: dict):
+    import cv2
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+    ok, bgr = cap.read()
+    if not ok or bgr is None:
+        return None
+    ox, oy, cw, ch = geom["ox"], geom["oy"], geom["cw"], geom["ch"]
+    rw, rh = geom["rw"], geom["rh"]
+    sub = bgr[oy:oy + ch, ox:ox + cw]
+    if sub.size == 0:
+        return None
+    if cw != rw or ch != rh:
+        sub = cv2.resize(sub, (rw, rh), interpolation=cv2.INTER_AREA)
+    return sub
+
+
+def _refine_appearance_cap(
+    engine, cap, f_lo: int, f_hi: int, box: list[int], text: str,
+    min_score: float, geom: dict,
+) -> int:
+    sx, sy, ox, oy = geom["sx"], geom["sy"], geom["ox"], geom["oy"]
+    lo, hi = f_lo, f_hi
+    best = f_hi
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        f_bgr = _read_cap_frame(cap, mid, geom)
+        if f_bgr is not None and _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
+            best = mid
+            hi = mid - 1
+        else:
+            lo = mid + 1
+    return best
+
+
+def _refine_disappearance_cap(
+    engine, cap, f_lo: int, f_hi: int, box: list[int], text: str,
+    min_score: float, geom: dict,
+) -> int:
+    sx, sy, ox, oy = geom["sx"], geom["sy"], geom["ox"], geom["oy"]
+    lo, hi = f_lo, f_hi
+    best = f_lo
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        f_bgr = _read_cap_frame(cap, mid, geom)
+        if f_bgr is not None and _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
 def _scan_video(args) -> None:
     import cv2
     import numpy as np
@@ -434,34 +532,68 @@ def _scan_video(args) -> None:
 
     step = max(1, min(15, round(fps / max(0.2, args.sample_fps))))
     est_frames = max(1, round(duration * fps))
+    decimate = step > 1 and (duration > 90 or not args.refine)
 
     _emit_progress(0.02, f"Запуск OCR ({args.lang})")
-    engine = _build_engine(args.lang, args.models)
+    engine, provider = _init_engine(args.lang, args.models)
+    _emit_progress(0.03, f"Движок OCR: {provider} ({args.lang})")
+
+    if decimate:
+        eff_fps = fps / step
+        parts = []
+        if geom["cw"] != W or geom["ch"] != H or ox != 0 or oy != 0:
+            parts.append(f"crop={geom['cw']}:{geom['ch']}:{ox}:{oy}")
+        parts.append(f"fps={eff_fps:.4f}")
+        if rw != geom["cw"] or rh != geom["ch"]:
+            parts.append(f"scale={rw}:{rh}")
+        pipe_vf = ",".join(parts)
+    else:
+        pipe_vf = vf
 
     cmd = [
         args.ffmpeg, "-v", "error", "-i", args.source, "-an",
-        "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+        "-vf", pipe_vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     assert proc.stdout is not None
 
     frame_bytes = rw * rh * 3
+    q: queue.Queue = queue.Queue(maxsize=4)
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        try:
+            while True:
+                buf = proc.stdout.read(frame_bytes)
+                if len(buf) < frame_bytes:
+                    break
+                q.put(np.frombuffer(buf, np.uint8).reshape((rh, rw, 3)).copy())
+        finally:
+            q.put(None)
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+
     ring: deque[tuple[int, np.ndarray]] = deque(maxlen=step + 1)
     prev_small = None
     prev_gray = None
     prev_blocks: list[dict] = []
     keyframes: list[dict] = []
-    idx = 0
+    sample_idx = 0
+    raw_idx = 0
+    prev_sampled_idx = 0
+    cap = None
 
     try:
         while True:
-            buf = proc.stdout.read(frame_bytes)
-            if len(buf) < frame_bytes:
+            frame = q.get()
+            if frame is None:
                 break
-            frame = np.frombuffer(buf, np.uint8).reshape((rh, rw, 3)).copy()
-            ring.append((idx, frame))
+            idx = round(sample_idx * step) if decimate else raw_idx
+            if not decimate:
+                ring.append((idx, frame))
 
-            if idx % step == 0:
+            if decimate or (idx % step == 0):
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 sw = min(320, rw)
                 sh = max(2, round(rh * sw / rw))
@@ -493,10 +625,9 @@ def _scan_video(args) -> None:
                 prev_small = small
                 prev_gray = gray
 
-                # Бинарный поиск границ появления/исчезновения в кольцевом буфере
                 refined_blocks = []
                 matched_prev = set()
-                ring_list = list(ring)
+                ring_list = list(ring) if not decimate else []
                 need_appear = []
 
                 for b in cur_blocks:
@@ -510,20 +641,39 @@ def _scan_video(args) -> None:
                     nb["f0"] = idx
                     nb["f1"] = idx
                     refined_blocks.append(nb)
-                    if prev_match is None and args.refine and len(ring_list) > 2 and _should_refine(nb):
-                        need_appear.append(nb)
+                    if prev_match is None and args.refine and idx > prev_sampled_idx + 1 and _should_refine(nb):
+                        if decimate or len(ring_list) > 2:
+                            need_appear.append(nb)
 
-                for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:4]:
-                    nb["f0"] = _refine_appearance(
-                        engine, ring_list, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
-                    )
+                need_disappear = []
+                if args.refine and idx > prev_sampled_idx + 1 and keyframes:
+                    if decimate or len(ring_list) > 2:
+                        need_disappear = [
+                            pb for pi, pb in enumerate(prev_blocks)
+                            if pi not in matched_prev and _should_refine(pb)
+                        ]
 
-                # Исчезнувшие блоки из предыдущего опорного кадра — уточняем конец и дописываем в прошлый кадр
-                if args.refine and len(ring_list) > 2 and keyframes:
-                    need_disappear = [
-                        pb for pi, pb in enumerate(prev_blocks)
-                        if pi not in matched_prev and _should_refine(pb)
-                    ]
+                if decimate and (need_appear or need_disappear):
+                    if cap is None:
+                        cap = cv2.VideoCapture(args.source)
+                    if cap.isOpened():
+                        for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:4]:
+                            nb["f0"] = _refine_appearance_cap(
+                                engine, cap, prev_sampled_idx + 1, idx, nb["box"], nb["text"], args.min_score, geom
+                            )
+                        for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:4]:
+                            last_f = _refine_disappearance_cap(
+                                engine, cap, prev_sampled_idx, idx - 1, pb["box"], pb["text"], args.min_score, geom
+                            )
+                            for kb in keyframes[-1]["blocks"]:
+                                if kb["box"] == pb["box"] and kb["text"] == pb["text"]:
+                                    kb["f1"] = max(kb.get("f1", keyframes[-1]["frame"]), last_f)
+                                    break
+                else:
+                    for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:4]:
+                        nb["f0"] = _refine_appearance(
+                            engine, ring_list, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
+                        )
                     for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:4]:
                         last_f = _refine_disappearance(
                             engine, ring_list[:-1], pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
@@ -535,21 +685,28 @@ def _scan_video(args) -> None:
 
                 keyframes.append({"frame": idx, "blocks": refined_blocks})
                 prev_blocks = refined_blocks
+                prev_sampled_idx = idx
 
                 pct = min(0.95, 0.05 + 0.90 * (idx / est_frames))
-                _emit_progress(pct, f"Распознавание текста · кадр {idx}/{est_frames}")
+                _emit_progress(pct, f"Распознавание текста ({provider}) · кадр {idx}/{est_frames}")
 
-            idx += 1
+                if decimate:
+                    sample_idx += 1
+            if not decimate:
+                raw_idx += 1
     finally:
+        if cap is not None:
+            cap.release()
         if proc.stdout:
             proc.stdout.close()
         proc.wait()
+        reader.join(timeout=2)
 
     if proc.returncode not in (0, None):
         raise RuntimeError(f"ffmpeg завершился с кодом {proc.returncode}")
 
     # Последний кадр видео: продлеваем только подтверждённые или длинные блоки
-    total_frames = max(idx, 1)
+    total_frames = max(est_frames if decimate else raw_idx, 1)
     if keyframes and keyframes[-1]["frame"] < total_frames - 1:
         for kb in keyframes[-1]["blocks"]:
             alnum_cnt = len(_HAS_ALNUM.findall(kb.get("text", "")))

@@ -19,6 +19,8 @@ import { api } from './api'
 
 export interface OcrStatus {
   ready: boolean
+  gpu?: boolean
+  gpuCapable?: boolean
   installing: boolean
   sizeBytes: number
   languages: { value: string; label: string }[]
