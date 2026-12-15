@@ -81,7 +81,7 @@ export interface AnimGroup {
 }
 
 export const CROP_FIELDS = ['cropLeft', 'cropTop', 'cropRight', 'cropBottom']
-export const MASK_FIELDS = ['mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather']
+export const MASK_FIELDS = ['mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.angle', 'mask.feather']
 
 /** Какие группы есть у клипа — от вида клипа, маски и эффектов. */
 export function groupsOf(clip: ComposeClip): AnimGroup[] {

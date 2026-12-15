@@ -54,6 +54,8 @@ export interface ClipMask {
   y: number
   w: number
   h: number
+  /** Поворот маски в градусах по часовой стрелке. */
+  angle?: number
   /** Своя форма: точки в долях прямоугольника маски, по порядку обхода. */
   points?: [number, number][]
   feather: number
@@ -631,6 +633,7 @@ export function newMask(clip: ComposeClip): ClipMask {
     y: 0.5,
     w: 0.4,
     h: 0.4,
+    angle: 0,
     points: [],
     feather: 0,
     // Есть эффекты — маску, скорее всего, кладут, чтобы размыть или

@@ -579,6 +579,39 @@ def server_checks(media: dict[str, Path]) -> None:
         check("полигон ретуши на 60fps: не обрезает кадры до 25fps",
               p60_frames >= 115, f"код {s_p60}, кадров={p60_frames}")
 
+        rot_mask_proj = {
+            "width": 640, "height": 360, "fps": 30, "masterVolume": 1.0, "loudnorm": False,
+            "tracks": [
+                {"id": "rm", "kind": "video", "level": 0, "name": "Видео", "clips": [
+                    {
+                        "id": "rm_c", "source": str(media["video"]), "kind": "video",
+                        "start": 0.0, "duration": 2.0,
+                        "mask": {
+                            "shape": "rect", "x": 0.5, "y": 0.5, "w": 0.4, "h": 0.15,
+                            "angle": 45.0, "feather": 0.0, "showInside": True, "showOutside": False,
+                            "effectsArea": "all", "on": True,
+                        },
+                    },
+                ]},
+            ],
+        }
+        s_rm, d_rm = server.call("POST", "/api/compose/frame", {
+            "project": rot_mask_proj, "at": 0.5, "preview_width": 640,
+        })
+        from app.models import ClipMask as _ClipMask, ComposeClip as _ComposeClip
+        rot_clip = _ComposeClip(
+            id="rc", source="", kind="video", start=0.0, duration=1.0,
+            mask=_ClipMask(
+                shape="custom", x=0.5, y=0.5, w=0.5, h=0.1, angle=45.0,
+                points=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            ),
+        )
+        rot_buf = _fx.sequence_frame(rot_clip, 0.0, (100, 100))
+        check("маска с поворотом 45°: кадр и своя форма крутятся по часовой стрелке",
+              s_rm == 200 and isinstance(d_rm, bytes) and len(d_rm) > 1000
+              and rot_buf[67 * 100 + 67] > 200 and rot_buf[33 * 100 + 67] == 0,
+              f"код {s_rm}, cw={rot_buf[67 * 100 + 67]}, ccw={rot_buf[33 * 100 + 67]}")
+
         print("\n== Очередь после вылета")
         survive_crash(server, media)
         server = Server()

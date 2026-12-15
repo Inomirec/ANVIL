@@ -766,6 +766,22 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
         )}
         <SliderNumber
           stacked
+          label="Поворот"
+          value={Math.round((shown.angle ?? 0) * 10) / 10}
+          min={-180}
+          max={180}
+          step={1}
+          unit="°"
+          reset={0}
+          marks={[
+            { value: -90, label: '-90°', hint: 'влево на 90°' },
+            { value: 0, label: '0°', hint: 'ровно' },
+            { value: 90, label: '90°', hint: 'вправо на 90°' },
+          ]}
+          onChange={(next) => applyValues(clip.id, { 'mask.angle': next })}
+        />
+        <SliderNumber
+          stacked
           label="Мягкость края"
           value={Math.round(shown.feather * 100)}
           min={0}

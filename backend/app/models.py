@@ -474,6 +474,7 @@ class ClipMask(ComposeModel):
     y: float = Field(default=0.5, ge=-1.0, le=2.0)
     w: float = Field(default=0.5, gt=0.0, le=3.0)
     h: float = Field(default=0.5, gt=0.0, le=3.0)
+    angle: float = Field(default=0.0, ge=-3600.0, le=3600.0)
     points: list[tuple[float, float]] = Field(default_factory=list, max_length=200)
     feather: float = Field(default=0.0, ge=0.0, le=1.0)
     show_inside: bool = True

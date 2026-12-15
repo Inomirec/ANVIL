@@ -58,11 +58,9 @@ export function shownDelogos(clip: ComposeClip): ClipEffect[] {
 export function ComposeDelogoBox({
   clip,
   effect,
-  ordinal,
 }: {
   clip: ComposeClip
   effect: ClipEffect
-  ordinal?: number
 }) {
   const frameW = useCompose((state) => state.width)
   const frameH = useCompose((state) => state.height)
@@ -176,8 +174,6 @@ export function ComposeDelogoBox({
     return true
   }
 
-  const labelText = `${ordinal ? `ретушь #${ordinal}` : 'ретушь'} · ${Math.round(wide * w * frameW)} × ${Math.round(tall * h * frameH)}`
-
   const place = {
     left: `${(clip.x - wide / 2) * 100}%`,
     top: `${(clip.y - tall / 2) * 100}%`,
@@ -280,17 +276,6 @@ export function ComposeDelogoBox({
           />
         ))}
 
-        <div
-          className="pointer-events-none absolute"
-          style={{ left: `${l * 100}%`, top: `${t * 100}%` }}
-        >
-          <span
-            style={outer.label}
-            className="whitespace-nowrap rounded bg-black/60 px-1.5 font-mono text-[9.5px] leading-[15px] tabular-nums text-white/85"
-          >
-            {labelText}
-          </span>
-        </div>
       </div>
     )
   }
@@ -323,12 +308,6 @@ export function ComposeDelogoBox({
             }}
           />
         ))}
-        <span
-          style={fit.label}
-          className="pointer-events-none absolute left-0 whitespace-nowrap rounded bg-black/60 px-1.5 font-mono text-[9.5px] leading-[15px] tabular-nums text-white/85"
-        >
-          {labelText}
-        </span>
       </div>
     </div>
   )

@@ -498,18 +498,29 @@ export function ComposeTab() {
               clip.start <= playhead + 1 &&
               clip.start + clip.duration >= playhead - 1,
           )
-          .map((clip) =>
-            clip.id === view.cropping
-              ? {
-                  ...clip,
-                  cropLeft: 0,
-                  cropTop: 0,
-                  cropRight: 0,
-                  cropBottom: 0,
-                  anim: withoutGroup(clip.anim, CROP_FIELDS),
-                }
-              : clip,
-          ),
+          .map((clip) => {
+            if (clip.id === view.cropping) {
+              return {
+                ...clip,
+                cropLeft: 0,
+                cropTop: 0,
+                cropRight: 0,
+                cropBottom: 0,
+                anim: withoutGroup(clip.anim, CROP_FIELDS),
+              }
+            }
+            if (clip.id === view.masking && clip.mask?.on) {
+              const shownMask = shownAt(clip, playhead).mask ?? clip.mask
+              const drawingCustom = shownMask.shape === 'custom' && (shownMask.points?.length ?? 0) < 3
+              if (drawingCustom) {
+                return { ...clip, mask: { ...clip.mask, on: false } }
+              }
+              if (!(clip.mask.showInside && clip.mask.showOutside)) {
+                return { ...clip, mask: { ...clip.mask, showInside: true, showOutside: true } }
+              }
+            }
+            return clip
+          }),
       }))
       // Кроме правящейся надписи в кадре ничего нет — собирать нечего: просто
       // чёрный кадр под ней, без сообщения «пусто» за буквами.
@@ -587,7 +598,7 @@ export function ComposeTab() {
     }
     // Размер кадра тоже: без него после смены формы окно показывало кадр
     // прежней формы, пока не сдвинешь иглу.
-  }, [playhead, clips, tracks, player.playing, liveTextId, width, height, fps, refresh, cropping, compare])
+  }, [playhead, clips, tracks, player.playing, liveTextId, width, height, fps, refresh, cropping, masking, compare])
 
   // Открыли проект (или программа подняла прошлый монтаж) — сразу чёрный
   // кадр вместо кадра прежнего проекта: иначе ошибку о пропавшем файле
@@ -1267,21 +1278,13 @@ export function ComposeTab() {
                       <ComposeFrameBox clip={shownAt(placing, playhead)} grid={grid} />
                       {/* Область водяного знака — поверх рамки клипа: её
                           тянут прямо в кадре, а не ползунками. */}
-                      {(() => {
-                        const allDelogos = (placing.effects ?? []).filter((item) => item.type === 'delogo')
-                        return shownDelogos(placing).map((effect) => (
-                          <ComposeDelogoBox
-                            key={effect.id}
-                            clip={shownAt(placing, playhead)}
-                            effect={effect}
-                            ordinal={
-                              allDelogos.length > 1
-                                ? allDelogos.findIndex((item) => item.id === effect.id) + 1
-                                : undefined
-                            }
-                          />
-                        ))
-                      })()}
+                      {shownDelogos(placing).map((effect) => (
+                        <ComposeDelogoBox
+                          key={effect.id}
+                          clip={shownAt(placing, playhead)}
+                          effect={effect}
+                        />
+                      ))}
                     </>
                   )
                 )}

@@ -801,6 +801,15 @@ def effect_patch_graph(
     return parts
 
 
+def _mask_rotate_filter(clip: ComposeClip, moment: str) -> str:
+    """Поворот маски по часовой стрелке в градусах (для static и animated угла)."""
+    assert clip.mask is not None
+    if abs(clip.mask.angle) <= 1e-4 and not anim.animated(clip, "mask.angle"):
+        return ""
+    expr = anim.expression(clip, "mask.angle", moment)
+    return f",rotate=a='({expr})*PI/180':ow='ceil(hypot(iw,ih))':oh='ceil(hypot(iw,ih))':c=black"
+
+
 def patch_mask_filters(
     clip: ComposeClip,
     source: str,
@@ -836,7 +845,7 @@ def patch_mask_filters(
         parts.append(f"[{tag}mc]format=gray,lut=c0=0[{tag}mb]")
         parts.append(
             f"{shape}format=gray,scale=w='max(2,{pw}*({wide})*{1 + 2 * px:.5f})'"
-            f":h='max(2,{ph}*({tall})*{1 + 2 * py:.5f})':eval=frame[{tag}ms]"
+            f":h='max(2,{ph}*({tall})*{1 + 2 * py:.5f})':eval=frame{_mask_rotate_filter(clip, moment)}[{tag}ms]"
         )
         parts.append(
             f"[{tag}mb][{tag}ms]overlay=x='W*({anim.expression(clip, 'mask.x', moment)})-w/2'"
@@ -997,39 +1006,52 @@ def sequence_size(clip: ComposeClip) -> tuple[int, int]:
 
 
 def sequence_frame(clip: ComposeClip, local: float, size: tuple[int, int]) -> bytes:
-    """Один кадр маски своей формы: белый многоугольник на чёрном, байты gray.
-
-    Заливка по строкам: на каждой строке находим, где её пересекают стороны
-    многоугольника, и закрашиваем промежутки через один — внутри то, что
-    между нечётным и чётным пересечением.
-    """
+    """Один кадр маски своей формы: белый многоугольник на чёрном, байты gray."""
     assert clip.mask is not None
     width, height = size
     x = anim.value_at(clip, "mask.x", local)
     y = anim.value_at(clip, "mask.y", local)
     w = anim.value_at(clip, "mask.w", local)
     h = anim.value_at(clip, "mask.h", local)
+    angle = anim.value_at(clip, "mask.angle", local)
     points = [
         ((x - w / 2 + u * w) * width, (y - h / 2 + v * h) * height)
         for u, v in anim.points_at(clip, local)
     ]
+    if abs(angle) > 1e-4:
+        rad = math.radians(angle)
+        cx, cy = x * width, y * height
+        c, s = math.cos(rad), math.sin(rad)
+        points = [
+            (cx + (px - cx) * c - (py - cy) * s, cy + (px - cx) * s + (py - cy) * c)
+            for px, py in points
+        ]
     canvas = bytearray(width * height)
     if len(points) < 3:
         return bytes(canvas)
     edges = list(zip(points, points[1:] + points[:1]))
     for row in range(height):
         middle = row + 0.5
-        crossings = []
+        crossings: list[tuple[float, int]] = []
         for (x1, y1), (x2, y2) in edges:
-            if (y1 > middle) != (y2 > middle):
-                crossings.append(x1 + (middle - y1) * (x2 - x1) / (y2 - y1))
-        crossings.sort()
+            if (y1 <= middle < y2) or (y2 <= middle < y1):
+                cx_ = x1 + (middle - y1) * (x2 - x1) / (y2 - y1)
+                delta = 1 if y2 > y1 else -1
+                crossings.append((cx_, delta))
+        crossings.sort(key=lambda item: item[0])
         base = row * width
-        for start, end in zip(crossings[0::2], crossings[1::2]):
-            left = max(0, int(start + 0.5))
-            right = min(width, int(end + 0.5))
-            if right > left:
-                canvas[base + left:base + right] = b"\xff" * (right - left)
+        winding = 0
+        start_x = 0.0
+        for cx_, delta in crossings:
+            prev = winding
+            winding += delta
+            if prev == 0 and winding != 0:
+                start_x = cx_
+            elif prev != 0 and winding == 0:
+                left = max(0, int(start_x + 0.5))
+                right = min(width, int(cx_ + 0.5))
+                if right > left:
+                    canvas[base + left:base + right] = b"\xff" * (right - left)
     return bytes(canvas)
 
 
@@ -1156,7 +1178,7 @@ def clip_graph(
             parts.append(f"[{tag}mc]format=gray,lut=c0=0[{tag}mb]")
             parts.append(
                 f"{shape}format=gray,scale=w='max(2,{width}*({wide})*{1 + 2 * px:.5f})'"
-                f":h='max(2,{height}*({tall})*{1 + 2 * py:.5f})':eval=frame[{tag}ms]"
+                f":h='max(2,{height}*({tall})*{1 + 2 * py:.5f})':eval=frame{_mask_rotate_filter(clip, moment)}[{tag}ms]"
             )
             parts.append(
                 f"[{tag}mb][{tag}ms]overlay=x='W*({anim.expression(clip, 'mask.x', moment)})-w/2'"
