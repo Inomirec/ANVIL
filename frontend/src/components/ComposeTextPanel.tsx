@@ -24,6 +24,7 @@ import { fitGlyphs } from '../lib/glyphs'
 import { MissingGlyphs } from './MissingGlyphs'
 import { Dropdown, Spinner } from './ui'
 import { timeBySpeech, useSpeech } from '../lib/speech'
+import { applySpanPatch, selectionStyle } from '../lib/textSpans'
 import {
   HIGHLIGHT_DEFAULTS,
   OVAL_LINE,
@@ -84,7 +85,7 @@ const SIZE_PRESETS = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56, 64,
  * тысяч пикселей не помещаются в кадр целиком, от надписи остаётся кусок
  * одной буквы, а окно тратит силы на то, чего не видно.
  */
-const SIZE_MIN = 4
+const SIZE_MIN = 2
 const SIZE_MAX = 300
 
 /** Высота поля для текста, до которой оно растёт само; дальше — прокрутка. */
@@ -590,6 +591,7 @@ function TextBox({
   swaps,
   onChange,
   onPick,
+  onSelectRange,
 }: {
   value: string
   /** Знаки, которых нет в шрифте, и их замены (`fitGlyphs`). */
@@ -597,6 +599,8 @@ function TextBox({
   onChange: (value: string) => void
   /** Что выделено мышью в поле — для «Выделить слово». */
   onPick?: (range: [number, number]) => void
+  /** Выделение для прямого цвета и размера букв (включая пустые строки). */
+  onSelectRange?: (range: [number, number] | null) => void
 }) {
   const area = useRef<HTMLTextAreaElement>(null)
   // Высоту подгоняем до отрисовки, иначе поле на миг мигало бы прежней.
@@ -606,6 +610,13 @@ function TextBox({
     node.style.height = 'auto'
     node.style.height = `${Math.min(node.scrollHeight + 2, TEXT_MAX_HEIGHT)}px`
   }, [value])
+  const reportSelection = (node: HTMLTextAreaElement) => {
+    if (document.activeElement !== node) return
+    const start = node.selectionStart
+    const end = node.selectionEnd
+    onPick?.([start, end])
+    onSelectRange?.(end > start ? [start, end] : null)
+  }
   return (
     <textarea
       ref={area}
@@ -623,10 +634,9 @@ function TextBox({
         onChange(fitted)
       }}
       onFocus={() => useCompose.getState().mark()}
-      onSelect={(event) => {
-        const node = event.currentTarget
-        onPick?.([node.selectionStart, node.selectionEnd])
-      }}
+      onSelect={(event) => reportSelection(event.currentTarget)}
+      onKeyUp={(event) => reportSelection(event.currentTarget)}
+      onMouseUp={(event) => reportSelection(event.currentTarget)}
       placeholder="Что написать"
       className="field block w-full resize-none overflow-y-auto leading-snug"
       style={{ maxHeight: TEXT_MAX_HEIGHT }}
@@ -664,47 +674,6 @@ function TimeBox({
       }}
       onDoubleClick={onPlayhead}
       className="field h-5 w-12 rounded-md px-1 text-center font-mono text-[11px]"
-    />
-  )
-}
-
-/** Размер слова в пикселях: двойное нажатие сбрасывает к основному размеру надписи. */
-function WordSizeBox({
-  value,
-  basePx,
-  title,
-  onChange,
-  onReset,
-}: {
-  value: number
-  basePx: number
-  title: string
-  onChange: (scale: number) => void
-  onReset: () => void
-}) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const pixels = Math.max(1, Math.round(basePx * value))
-  const done = () => {
-    if (draft === null) return
-    const parsed = Number(draft.replace(',', '.'))
-    if (Number.isFinite(parsed) && parsed > 0 && basePx > 0) {
-      onChange(Math.max(0.25, Math.min(4, Math.round((parsed / basePx) * 1000) / 1000)))
-    }
-    setDraft(null)
-  }
-  return (
-    <input
-      value={draft ?? String(pixels)}
-      title={title}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={done}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
-      }}
-      onDoubleClick={onReset}
-      className={`field h-5 w-11 rounded-md px-1 text-center font-mono text-[11px] ${
-        Math.abs(value - 1) > 1e-3 ? 'text-accent-soft' : ''
-      }`}
     />
   )
 }
@@ -816,7 +785,6 @@ function PlateSample({ shape, colour, letters }: { shape: PlateShape; colour: st
 function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, number] | null }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
-  const height = useCompose((state) => state.height)
   const playhead = useCompose((state) => state.playhead)
   const setPlayhead = useCompose((state) => state.setPlayhead)
   const speech = useSpeech()
@@ -829,11 +797,7 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   const local = Math.round(Math.min(clip.duration, Math.max(0, playhead - clip.start)) * 100) / 100
   const inside = playhead >= clip.start && playhead < clip.start + clip.duration
   const visible = new Set(inside ? shownHighlights(list, playhead - clip.start) : [])
-  const basePx = Math.max(1, Math.round((clip.fontSize ?? TEXT_DEFAULTS.fontSize) * height))
-  // Черновик стиля для новых выделений — независим от уже добавленных слов,
-  // чтобы слова внутри одной надписи могли иметь разный цвет и размер.
-  const [draftStyle, setDraftStyle] = useState<HighlightStyle>(() => savedStyle())
-  const style = draftStyle
+  const style = list.length ? styleOf(list[0]) : savedStyle()
 
   const save = (next: TextHighlight[]) => {
     mark()
@@ -842,12 +806,9 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
   const change = (index: number, patch: Partial<TextHighlight>) =>
     save(list.map((item, spot) => (spot === index ? { ...item, ...patch } : item)))
   const restyle = (patch: Partial<HighlightStyle>) => {
-    const next = { ...draftStyle, ...patch }
-    setDraftStyle(next)
+    const next = { ...style, ...patch }
     rememberStyle(next)
-  }
-  const applyStyleToAll = () => {
-    save(restyled(list, draftStyle))
+    save(restyled(list, next))
   }
 
   return (
@@ -908,23 +869,16 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
       </div>
       {list.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-line-soft">
-          {/* Вид новых выделений в шапке + кнопка применения ко всем сразу. */}
+          {/* Вид всех выделений — шапкой списка. */}
           <div className="flex flex-wrap items-center gap-1 border-b border-line-soft bg-surface-2/60 px-1.5 py-1">
             <IconToggle
               active={Boolean(style.color)}
-              title="Цвет букв для новых выделений"
+              title="Цвет букв выделенных слов"
               onClick={() => restyle({ color: style.color ? '' : savedStyle().color || HIGHLIGHT_DEFAULTS.color })}
             >
               <Type size={14} />
             </IconToggle>
             {style.color && <ColorSquare value={style.color} title="Цвет букв" onChange={(value) => restyle({ color: value })} />}
-            <WordSizeBox
-              value={style.size ?? 1}
-              basePx={basePx}
-              title="Размер шрифта выделенных слов в px (двойное нажатие — сбросить к основному)"
-              onChange={(size) => restyle({ size })}
-              onReset={() => restyle({ size: 1 })}
-            />
             <IconToggle active={style.box} title="Подложка под выделенными словами" onClick={() => restyle({ box: !style.box })}>
               <Square size={14} />
             </IconToggle>
@@ -951,14 +905,6 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
                 />
               </Dropdown>
             )}
-            <button
-              type="button"
-              title="Применить этот вид ко всем словам в списке"
-              onClick={applyStyleToAll}
-              className="ml-auto rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-soft transition-colors hover:bg-surface-3 hover:text-ink"
-            >
-              Ко всем
-            </button>
           </div>
           <div className="max-h-56 overflow-y-auto py-0.5">
             {list.map((item, index) => {
@@ -979,32 +925,6 @@ function HighlightList({ clip, picked }: { clip: ComposeClip; picked: [number, n
                   >
                     {word}
                   </button>
-                  <RowButton
-                    active={Boolean(item.color)}
-                    title={item.color ? 'Сбросить цвет слова' : 'Задать свой цвет этому слову'}
-                    onClick={() =>
-                      change(index, {
-                        color: item.color ? '' : style.color || savedStyle().color || HIGHLIGHT_DEFAULTS.color,
-                      })
-                    }
-                  >
-                    <Type size={11} />
-                  </RowButton>
-                  {item.color && (
-                    <ColorSquare
-                      compact
-                      value={item.color}
-                      title="Цвет этого слова"
-                      onChange={(value) => change(index, { color: value })}
-                    />
-                  )}
-                  <WordSizeBox
-                    value={item.size ?? 1}
-                    basePx={basePx}
-                    title="Размер этого слова в px (двойное нажатие — как основной текст)"
-                    onChange={(size) => change(index, { size })}
-                    onReset={() => change(index, { size: 1 })}
-                  />
                   {timed && (
                     <>
                       <TimeBox
@@ -1088,6 +1008,23 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
   const face = useFace(v.font, v.bold, v.italic)
   const stock = effectDefaults(height)
   const [picked, setPicked] = useState<[number, number] | null>(null)
+  const textSelection = useCompose((state) => state.textSelection)
+  const setTextSelection = useCompose((state) => state.setTextSelection)
+  const activeSel =
+    textSelection &&
+    textSelection.clipId === clip.id &&
+    textSelection.end > textSelection.start &&
+    textSelection.start < v.text.length
+      ? ([textSelection.start, Math.min(v.text.length, textSelection.end)] as [number, number])
+      : null
+  const baseStyle = { color: v.textColor, fontSize: v.fontSize }
+  const selStyle = activeSel ? selectionStyle(v.text, v.textSpans ?? [], activeSel, baseStyle) : null
+  const selSnippet = activeSel ? v.text.slice(activeSel[0], activeSel[1]) : ''
+  const selLabel = activeSel
+    ? /\S/.test(selSnippet)
+      ? `Выделено: «${selSnippet.replace(/\n/g, ' ↵ ').slice(0, 26)}${selSnippet.length > 26 ? '…' : ''}»`
+      : 'Выделено: пустая строка'
+    : null
 
   return (
     <div className="space-y-3.5">
@@ -1101,27 +1038,84 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
         swaps={face?.swaps}
         onChange={(text) => put({ text, name: text.split('\n')[0] || 'Текст' })}
         onPick={setPicked}
+        onSelectRange={(range) => setTextSelection(range ? { clipId: clip.id, start: range[0], end: range[1] } : null)}
       />
+      {(selLabel || (v.textSpans?.length ?? 0) > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          {selLabel && (
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-accent/15 px-1.5 py-0.5 text-accent-soft">
+              <span className="truncate">{selLabel}</span>
+              <button
+                type="button"
+                title="Снять выделение — менять цвет и размер всей надписи"
+                onClick={() => setTextSelection(null)}
+                className="shrink-0 opacity-75 hover:opacity-100"
+              >
+                <X size={11} />
+              </button>
+            </span>
+          )}
+          {(v.textSpans?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              title="Вернуть всем кускам общий цвет и размер надписи"
+              onClick={() => {
+                mark()
+                put({ textSpans: [] })
+              }}
+              className="ml-auto text-ink-faint hover:text-ink"
+            >
+              Сбросить стили
+            </button>
+          )}
+        </div>
+      )}
       <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <FontPicker value={v.font} fonts={fonts} onChange={(name) => put({ font: name })} />
         </div>
-        {/* Размер букв меняется и по ключам: часики рядом с полем. */}
+        {/* Размер букв: если в тексте выделен кусок — меняет только его (включая пустые строки). */}
         <SizeField
-          pixels={Math.round(shownAt(v, playhead).fontSize! * height)}
+          pixels={Math.round((selStyle ? selStyle.fontSize : shownAt(v, playhead).fontSize!) * height)}
+          unitTitle={activeSel ? 'выделенного участка в пикселях' : 'в пикселях кадра'}
           onChange={(value) => {
             mark()
-            applyValues(clip.id, { fontSize: fraction(value) })
+            const frac = fraction(value)
+            if (activeSel) {
+              if (activeSel[0] === 0 && activeSel[1] >= v.text.length) {
+                const rest = (v.textSpans ?? []).map(({ fontSize: _f, ...other }) => other).filter((s) => Boolean(s.color))
+                put({ fontSize: frac, textSpans: rest })
+              } else {
+                put({ textSpans: applySpanPatch(v.text, v.textSpans ?? [], activeSel, { fontSize: frac }, baseStyle) })
+              }
+            } else {
+              applyValues(clip.id, { fontSize: frac })
+            }
           }}
         />
-        <AnimClock clip={clip} group="fontSize" />
+        {!activeSel && <AnimClock clip={clip} group="fontSize" />}
       </div>
 
       {/* Цвет, начертание и выравнивание — одной строкой значков. */}
       <div className="flex items-center gap-1.5">
-        <ColorSquare value={v.textColor} title="Цвет букв" onChange={(value) => put({ textColor: value })} />
+        <ColorSquare
+          value={selStyle ? selStyle.color : v.textColor}
+          title={activeSel ? 'Цвет выделенного текста' : 'Цвет букв'}
+          onChange={(value) => {
+            if (activeSel) {
+              if (activeSel[0] === 0 && activeSel[1] >= v.text.length) {
+                const rest = (v.textSpans ?? []).map(({ color: _c, ...other }) => other).filter((s) => Boolean(s.fontSize))
+                put({ textColor: value, textSpans: rest })
+              } else {
+                put({ textSpans: applySpanPatch(v.text, v.textSpans ?? [], activeSel, { color: value }, baseStyle) })
+              }
+            } else {
+              put({ textColor: value })
+            }
+          }}
+        />
         <span className="mx-0.5 h-5 w-px bg-line-soft" />
         <IconToggle
           active={v.bold}

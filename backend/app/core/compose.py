@@ -713,18 +713,18 @@ def text_filter(
     return "drawtext=" + ":".join(parts)
 
 
-def has_sized_highlights(clip: ComposeClip) -> bool:
-    """Есть выделенные слова со своим размером шрифта — рисуем по кускам."""
-    return any(abs(item.size - 1.0) > 1e-4 for item in clip.highlights)
+def has_rich_text(clip: ComposeClip) -> bool:
+    """В надписи есть куски со своим размером/цветом или разноразмерные выделения."""
+    return bool(clip.text_spans) or any(abs(item.size - 1.0) > 1e-4 for item in clip.highlights)
 
 
 async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
-    """Фильтр надписи со словами разного размера и цвета.
+    """Фильтр надписи с произвольными цветами и размерами кусков (включая пустые строки).
 
-    В обычном `drawtext` размер шрифта один на весь фильтр, поэтому при
-    разном кегле слов каждая строка разбивается на куски с одинаковым
-    размером, цветом и подложкой. Все куски одной строки выравниваются по
-    общей базовой линии (`y=<baseline>-ascent`).
+    Размеры задаются в долях высоты кадра (``TextSpan.font_size``). Для каждой
+    строки её высота зависит только от максимального размера букв в этой строке
+    (или размера символа перевода строки для пустых строк), поэтому уменьшение
+    размера на пустой строке реально сжимает интервал между строками.
     """
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
     raw = clip.text.replace(CARRIAGE_RETURN + LINE_FEED, LINE_FEED).replace(CARRIAGE_RETURN, LINE_FEED)
@@ -733,8 +733,16 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
         return text_filter(clip, width, height)
 
     char_colours = [clip.text_color] * len(text)
-    char_scales = [1.0] * len(text)
+    char_sizes = [clip.font_size] * len(text)
     char_boxes: list[int | None] = [None] * len(text)
+    for span in clip.text_spans:
+        a = max(0, span.start)
+        b = min(len(text), span.end)
+        for pos in range(a, b):
+            if span.color:
+                char_colours[pos] = span.color
+            if span.font_size > 1e-6:
+                char_sizes[pos] = span.font_size
     for idx, item in enumerate(clip.highlights):
         a = max(0, item.start)
         b = min(len(text), item.end)
@@ -742,7 +750,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             if item.color:
                 char_colours[pos] = item.color
             if abs(item.size - 1.0) > 1e-4:
-                char_scales[pos] = item.size
+                char_sizes[pos] = char_sizes[pos] * item.size
         if item.box:
             ta, tb = _trimmed(text, a, b)
             for pos in range(ta, tb):
@@ -750,6 +758,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
 
     lines = text.split(LINE_FEED)
     line_runs: list[list[tuple[int, int, str, str, float, int | None]]] = []
+    line_max_sizes: list[float] = []
     unique_pieces: list[str] = []
     seen_pieces: set[str] = set()
     unique_words: list[str] = []
@@ -758,18 +767,19 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
     for line in lines:
         runs: list[tuple[int, int, str, str, float, int | None]] = []
         if line:
+            line_max = max(char_sizes[offset + i] for i in range(len(line)))
             run_start = 0
-            cur_key = (char_colours[offset], round(char_scales[offset], 4), char_boxes[offset])
+            cur_key = (char_colours[offset], round(char_sizes[offset], 6), char_boxes[offset])
             for i in range(1, len(line) + 1):
                 nxt_key = (
-                    (char_colours[offset + i], round(char_scales[offset + i], 4), char_boxes[offset + i])
+                    (char_colours[offset + i], round(char_sizes[offset + i], 6), char_boxes[offset + i])
                     if i < len(line)
                     else None
                 )
                 if nxt_key != cur_key:
                     piece = line[run_start:i]
-                    col, sc, b_idx = cur_key
-                    runs.append((run_start, i, piece, col, sc, b_idx))
+                    col, sz_frac, b_idx = cur_key
+                    runs.append((run_start, i, piece, col, sz_frac, b_idx))
                     if piece not in seen_pieces:
                         seen_pieces.add(piece)
                         unique_pieces.append(piece)
@@ -779,7 +789,11 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
                     if nxt_key is not None:
                         run_start = i
                         cur_key = nxt_key
+        else:
+            nl_idx = offset if offset < len(text) else max(0, offset - 1)
+            line_max = char_sizes[nl_idx] if text else clip.font_size
         line_runs.append(runs)
+        line_max_sizes.append(max(1e-4, line_max))
         offset += len(line) + 1
 
     async def _empty_list() -> list:
@@ -795,16 +809,15 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
     adv_map = dict(zip(unique_pieces, widths))
     ink_map = dict(zip(unique_words, edges))
 
-    base_px = max(8.0, height * clip.font_size)
+    base_px = max(1.0, height * clip.font_size)
     step = fonts.line_height(where)
     ascent_r = fonts.ascent_ratio(where)
     line_steps: list[float] = []
     line_widths: list[float] = []
-    for runs in line_runs:
-        max_sc = max((sc for _, _, piece, _, sc, _ in runs if piece.strip()), default=1.0)
-        line_steps.append(base_px * step * max(1.0, max_sc))
+    for runs, max_frac in zip(line_runs, line_max_sizes):
+        line_steps.append(max(1.0, height * max_frac) * step)
         line_widths.append(
-            sum(adv_map.get(piece, 0.0) * max(8.0, base_px * sc) for _, _, piece, _, sc, _ in runs)
+            sum(adv_map.get(piece, 0.0) * max(4.0, height * sz_frac) for _, _, piece, _, sz_frac, _ in runs)
         )
 
     total_h = sum(line_steps)
@@ -817,9 +830,8 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
     block_ys: list[float] = []
     line_boxes: dict[tuple[int, int], list[tuple[float, float, int, str, float]]] = {}
 
-    for line_no, (runs, lw, lh) in enumerate(zip(line_runs, line_widths, line_steps)):
-        max_sc = max((sc for _, _, piece, _, sc, _ in runs if piece.strip()), default=1.0)
-        tallest_px = base_px * max(1.0, max_sc)
+    for line_no, (runs, lw, lh, max_frac) in enumerate(zip(line_runs, line_widths, line_steps, line_max_sizes)):
+        tallest_px = max(1.0, height * max_frac)
         baseline_y = cur_y + (lh - tallest_px) / 2.0 + tallest_px * ascent_r
         cur_y += lh
         cursor_x = (
@@ -829,11 +841,11 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             if clip.align == "right"
             else center_x - lw / 2.0
         )
-        for _, _, piece, col, sc, b_idx in runs:
-            px_r = max(8, round(base_px * sc))
-            run_w = adv_map.get(piece, 0.0) * px_r
+        for _, _, piece, col, sz_frac, b_idx in runs:
+            px_r = max(4, round(height * sz_frac))
+            run_w = adv_map.get(piece, 0.0) * max(4.0, height * sz_frac)
             if piece.strip():
-                placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sc, b_idx))
+                placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sz_frac, b_idx))
                 block_xs.extend((cursor_x, cursor_x + run_w))
                 block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, 1.0 - ascent_r)))
                 if b_idx is not None:
@@ -1731,7 +1743,7 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
             item for index, item in enumerate(clip.highlights) if index in shown
         ]
         state.highlight_marks = (
-            [] if has_sized_highlights(state) else [mark for mark in marks if mark.index in shown]
+            [] if has_rich_text(state) else [mark for mark in marks if mark.index in shown]
         )
         pieces.append(state)
     images = [_text_target(state, width, height) for state in pieces]
@@ -1816,7 +1828,7 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v2", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v3", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
@@ -1850,7 +1862,7 @@ async def _render_texts(clips: list[ComposeClip], width: int, height: int) -> No
         written: list[tuple[Path, Path]] = []
         chains = await asyncio.gather(*(
             _rich_text_chain(clip, width, height)
-            if has_sized_highlights(clip)
+            if has_rich_text(clip)
             else asyncio.sleep(0, result=(
                 text_layers(clip, width, height).removesuffix(",format=yuva420p")
                 if text_layered(clip)
@@ -1910,7 +1922,7 @@ async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
             return target
         chain = (
             await _rich_text_chain(clip, width, height)
-            if has_sized_highlights(clip)
+            if has_rich_text(clip)
             else (
                 text_layers(clip, width, height).removesuffix(",format=yuva420p")
                 if text_layered(clip)
@@ -2016,7 +2028,7 @@ async def _prepare_clip(
             clip.highlight_marks = []
             clip.text_image = str(await _render_text_states(clip, frame_w, frame_h, project.fps))
         else:
-            clip.highlight_marks = [] if has_sized_highlights(clip) else await _highlight_marks(clip)
+            clip.highlight_marks = [] if has_rich_text(clip) else await _highlight_marks(clip)
             clip.text_image = str(await _render_text(clip, frame_w, frame_h))
     elif clip.kind == "text":
         clip.highlight_marks = []

@@ -622,9 +622,9 @@ def server_checks(media: dict[str, Path]) -> None:
                         "text": "Большое красное слово",
                         "x": 0.5, "y": 0.5, "fontSize": 0.08,
                         "textColor": "#ffffff", "strokeOn": True, "stroke": 0.006,
-                        "highlights": [
-                            {"start": 0, "end": 7, "color": "", "size": 1.6, "box": False},
-                            {"start": 8, "end": 15, "color": "#ff3333", "size": 0.85, "box": True, "boxColor": "#ffe600", "boxAlpha": 0.8, "boxShape": "pill"},
+                        "textSpans": [
+                            {"start": 0, "end": 7, "color": "", "fontSize": 0.13},
+                            {"start": 8, "end": 15, "color": "#ff3333", "fontSize": 0.06},
                         ],
                     },
                 ]},
@@ -633,9 +633,45 @@ def server_checks(media: dict[str, Path]) -> None:
         s_rich, d_rich = server.call("POST", "/api/compose/frame", {
             "project": rich_proj, "at": 0.5, "preview_width": 640,
         })
-        check("разноцветные и разноразмерные слова внутри одной надписи рендерятся",
+        check("разноцветные и разноразмерные слова (textSpans) внутри одной надписи рендерятся",
               s_rich == 200 and isinstance(d_rich, bytes) and len(d_rich) > 2500,
               f"код {s_rich}, байт={len(d_rich) if isinstance(d_rich, bytes) else 0}")
+
+        # Проверка уменьшения высоты пустой строки через textSpans
+        import asyncio as _asyncio, re as _re
+        from app.models import ComposeClip as _RTClip, TextSpan as _TextSpan
+        from app.core import binaries as _bin, compose as _comp
+
+        async def _measure_empty_gap():
+            c_big = _RTClip(
+                id="gap_big", source="", kind="text", start=0.0, duration=1.0,
+                text="ВЕРХ\n\nНИЗ", x=0.5, y=0.5, font_size=0.10, text_color="#ffffff",
+                text_spans=[_TextSpan(start=0, end=4, color="#ff0000")],
+            )
+            c_small = _RTClip(
+                id="gap_small", source="", kind="text", start=0.0, duration=1.0,
+                text="ВЕРХ\n\nНИЗ", x=0.5, y=0.5, font_size=0.10, text_color="#ffffff",
+                text_spans=[_TextSpan(start=5, end=6, font_size=0.015)],
+            )
+            heights = []
+            for clp in (c_big, c_small):
+                chain = await _comp._rich_text_chain(clp, 640, 360)
+                proc = await _asyncio.create_subprocess_exec(
+                    _bin.ffmpeg(), "-v", "info", "-f", "lavfi", "-i",
+                    f"color=c=black:s=640x360:d=0.04,{chain},bbox=min_val=20",
+                    "-frames:v", "1", "-f", "null", "-",
+                    stdout=_asyncio.subprocess.DEVNULL, stderr=_asyncio.subprocess.PIPE,
+                    creationflags=_bin.CREATE_NO_WINDOW, env=_bin.subprocess_env(),
+                )
+                _, err = await proc.communicate()
+                m_box = _re.findall(r"y1:(\d+) y2:(\d+)", err.decode("utf-8", "replace"))
+                heights.append(int(m_box[-1][1]) - int(m_box[-1][0]) if m_box else 0)
+            return heights
+
+        gap_heights = _asyncio.run(_measure_empty_gap())
+        check("уменьшение размера пустой строки (textSpans) реально сжимает интервал в кадре",
+              len(gap_heights) == 2 and gap_heights[0] > 0 and gap_heights[1] > 0 and gap_heights[1] < gap_heights[0] - 12,
+              f"высота без сжатия={gap_heights[0]}px, со сжатой пустой строкой={gap_heights[1]}px")
 
         print("\n== Очередь после вылета")
         survive_crash(server, media)

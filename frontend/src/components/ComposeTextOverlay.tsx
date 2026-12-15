@@ -7,6 +7,7 @@ import { useHandles } from '../lib/handles'
 import { BoxOutline } from './BoxOutline'
 import { moveAxis } from '../lib/moveAxis'
 import { highlightRects, OVAL_LINE, plateTransform, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
+import { buildStyledLines } from '../lib/textSpans'
 import { shownAt as valuesAt } from '../composeAnim'
 
 /**
@@ -210,35 +211,53 @@ function fieldHighlights(
   })
 }
 
-/**
- * Надпись по кускам: выделенные — своим цветом. Номера знаков у выделения
- * те же, что в тексте, поэтому куски режутся прямо по ним.
- */
-function styledRuns(
-  text: string,
-  list: TextHighlight[],
-  base: string,
-): { text: string; colour: string; size: number }[] {
-  const colours = Array.from({ length: text.length }, () => base)
-  const sizes = Array.from({ length: text.length }, () => 1)
-  for (const item of list) {
-    const start = Math.max(0, item.start)
-    const end = Math.min(text.length, item.end)
-    for (let spot = start; spot < end; spot += 1) {
-      if (item.color) colours[spot] = item.color
-      if (item.size != null && Math.abs(item.size - 1) > 1e-4) sizes[spot] = item.size
-    }
+/** Считает диапазон знаков текущего выделения внутри `contentEditable` (учитывая `<br>`). */
+function domOffset(root: HTMLElement, target: Node, targetOffset: number): number {
+  let count = 0
+  let found = false
+  const walkCountAll = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) count += (node.textContent ?? '').length
+    else if (node.nodeName === 'BR') count += 1
+    else node.childNodes.forEach(walkCountAll)
   }
-  const parts: { text: string; colour: string; size: number }[] = []
-  for (let spot = 0; spot < text.length; spot += 1) {
-    const last = parts[parts.length - 1]
-    if (last && last.colour === colours[spot] && Math.abs(last.size - sizes[spot]) <= 1e-4) {
-      last.text += text[spot]
+  const walk = (node: Node) => {
+    if (found) return
+    if (node === target) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        count += targetOffset
+        found = true
+        return
+      }
+      const children = node.childNodes
+      for (let i = 0; i < Math.min(targetOffset, children.length); i += 1) {
+        walkCountAll(children[i])
+      }
+      found = true
+      return
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      count += (node.textContent ?? '').length
+    } else if (node.nodeName === 'BR') {
+      count += 1
     } else {
-      parts.push({ text: text[spot], colour: colours[spot], size: sizes[spot] })
+      for (const child of Array.from(node.childNodes)) {
+        walk(child)
+        if (found) return
+      }
     }
   }
-  return parts
+  walk(root)
+  return count
+}
+
+function readEditableSelection(root: HTMLElement, textLength: number): [number, number] | null {
+  const sel = window.getSelection()
+  if (!sel || sel.rangeCount === 0) return null
+  const range = sel.getRangeAt(0)
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null
+  const start = Math.max(0, Math.min(textLength, domOffset(root, range.startContainer, range.startOffset)))
+  const end = Math.max(0, Math.min(textLength, domOffset(root, range.endContainer, range.endOffset)))
+  return end > start ? [start, end] : null
 }
 
 export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: GridKind }) {
@@ -259,13 +278,26 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   const v = { ...TEXT_DEFAULTS, ...clip }
   const face = useFace(v.font, v.bold, v.italic)
 
-  // Сдвиг до середины букв — меряем после каждой отрисовки: он зависит от
-  // текста, шрифта и размера, а шрифт приходит не сразу.
-  const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
-  const lift = ink.shift
   // Видны только выделения, которые видны под иглой: слово за словом.
   const playhead = useCompose((state) => state.playhead)
   const highlights = shownAt(v.highlights ?? [], playhead - clip.start)
+  // Сдвиг до середины букв — меряем после каждой отрисовки: он зависит от
+  // текста, шрифта и размера, а шрифт приходит не сразу.
+  const spans = v.textSpans ?? []
+  const hasSizeSpans =
+    spans.some((s) => (s.fontSize ?? 0) > 1e-6) ||
+    highlights.some((item) => item.size != null && Math.abs(item.size - 1) > 1e-4)
+  const textSelection = useCompose((state) => state.textSelection)
+  const activeSel =
+    textSelection &&
+    textSelection.clipId === clip.id &&
+    textSelection.end > textSelection.start &&
+    textSelection.start < v.text.length
+      ? ([textSelection.start, Math.min(v.text.length, textSelection.end)] as [number, number])
+      : null
+  const showSelection = Boolean(activeSel && !focused)
+  const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
+  const lift = hasSizeSpans && !focused ? 0 : ink.shift
   // Видимость — сразу в окне, с ключами. Надпись рисует окно, а не кадр
   // программы, поэтому без этого ползунок «Видимость» откликался только
   // после следующего кадра — с задержкой или после нажатия по таймлайну.
@@ -394,12 +426,28 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
 
   const stroke = v.strokeOn && v.stroke > 0
   const shadow = v.shadowOn && v.shadowAlpha > 0
-  // Есть выделенные цветом слова — буквы рисует слой с кусками разного
-  // цвета, а само поле остаётся прозрачным: в нём только курсор и
-  // выделение мышью. Иначе под перекрашенным словом просвечивали бы края
-  // его белых букв.
-  const sized = highlights.some((item) => item.size != null && Math.abs(item.size - 1) > 1e-4)
-  const painted = sized || highlights.some((item) => Boolean(item.color))
+  const hasAnyRich = spans.length > 0 || highlights.some((item) => Boolean(item.color))
+  // Если в тексте разные размеры букв/строк и человек сейчас печатает прямо
+  // в кадре (`focused`), временно отдаём ему ровное поле с точным курсором;
+  // как только кликнет по цвету/размеру — превью сразу перерисуется с разными
+  // размерами. Когда размер единый — цвета видны и во время набора.
+  const painted = hasSizeSpans ? !focused : hasAnyRich || showSelection
+  const sized = hasSizeSpans && !focused
+
+  // Следим за выделением мышью/клавиатурой прямо на превью.
+  useEffect(() => {
+    if (!focused) return
+    const sync = () => {
+      const node = field.current
+      if (!node || document.activeElement !== node) return
+      const range = readEditableSelection(node, v.text.length)
+      useCompose
+        .getState()
+        .setTextSelection(range ? { clipId: clip.id, start: range[0], end: range[1] } : null)
+    }
+    document.addEventListener('selectionchange', sync)
+    return () => document.removeEventListener('selectionchange', sync)
+  }, [clip.id, focused, v.text.length])
   // Пока файл шрифта не пришёл — по имени, как получится. Пришёл — ровно
   // им. Жирность и наклон тогда уже в самом файле: добавлять их поверх
   // значило бы нарисовать жирнее, чем в готовом видео.
@@ -501,23 +549,55 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       {painted && (
         <div
           aria-hidden
-          className={`pointer-events-none whitespace-pre ${sized && !focused ? 'relative select-none' : 'absolute'}`}
+          className={`pointer-events-none whitespace-pre ${sized ? 'relative select-none' : 'absolute'}`}
           style={{
             ...fontStyle,
-            ...(sized && !focused ? {} : { left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD }),
+            ...(sized ? {} : { left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD }),
             textShadow,
           }}
         >
-          {styledRuns(v.text, highlights, v.textColor).map((part, number) => (
-            <span
-              key={number}
+          {buildStyledLines(
+            v.text,
+            spans,
+            highlights,
+            v.textColor,
+            v.fontSize,
+            showSelection ? activeSel : null,
+          ).map((line, lineIndex) => (
+            <div
+              key={lineIndex}
               style={{
-                color: part.colour,
-                fontSize: Math.abs(part.size - 1) > 1e-4 ? `${part.size}em` : undefined,
+                fontSize: share(line.lineFontSize),
+                lineHeight: face?.lineHeight ?? 1.2,
+                minHeight: `calc(${share(line.lineFontSize)} * ${face?.lineHeight ?? 1.2})`,
               }}
             >
-              {part.text}
-            </span>
+              {line.empty ? (
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: line.selectedEmpty ? '0.45em' : '1px',
+                    background: line.selectedEmpty ? 'rgba(59, 130, 246, 0.5)' : undefined,
+                  }}
+                >
+                  {'\u200B'}
+                </span>
+              ) : (
+                line.runs.map((run, number) => (
+                  <span
+                    key={number}
+                    style={{
+                      color: run.colour,
+                      fontSize:
+                        Math.abs(run.fontSize - line.lineFontSize) > 1e-5 ? share(run.fontSize) : undefined,
+                      background: run.selected ? 'rgba(59, 130, 246, 0.35)' : undefined,
+                    }}
+                  >
+                    {run.text}
+                  </span>
+                ))
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -527,11 +607,11 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         suppressContentEditableWarning
         spellCheck={false}
         className={`min-w-[1ch] select-text whitespace-pre outline-none ${
-          sized && !focused ? 'absolute inset-0' : 'relative'
+          sized ? 'absolute inset-0' : 'relative'
         } ${focused ? 'cursor-text' : 'cursor-move'}`}
         style={{
           ...fontStyle,
-          ...(sized && !focused ? { padding: FRAME_PAD } : {}),
+          ...(sized ? { padding: FRAME_PAD } : {}),
           color: painted ? 'transparent' : v.textColor,
           caretColor: v.textColor,
           textShadow: painted ? undefined : textShadow,

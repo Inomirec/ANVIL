@@ -4,6 +4,7 @@ import { useStore } from './store'
 import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
 import { restyled, shiftHighlights, styleOf, wordByWord, type TextHighlight } from './lib/highlights'
+import { shiftTextSpans, type TextSpan } from './lib/textSpans'
 import { effectKind } from './composeEffects'
 import {
   CROP_FIELDS,
@@ -204,6 +205,8 @@ export interface ComposeClip {
   align?: 'left' | 'center' | 'right'
   /** Выделенные слова: свой цвет букв или подложка (`lib/highlights.ts`). */
   highlights?: TextHighlight[]
+  /** Произвольное оформление кусков текста: цвет и размер шрифта любого участка. */
+  textSpans?: TextSpan[]
   /** Время выделений расставлено по речи («Время по речи»), а не по буквам. */
   speechTimed?: boolean
 
@@ -241,6 +244,11 @@ export const EFFECT_PIXELS = {
 function withHighlightsMoved(clip: ComposeClip, patch: Partial<ComposeClip>): Partial<ComposeClip> {
   if (patch.text === undefined || patch.highlights !== undefined || !clip.highlights?.length) return patch
   return { ...patch, highlights: shiftHighlights(clip.text ?? '', patch.text, clip.highlights) }
+}
+
+function withSpansMoved(clip: ComposeClip, patch: Partial<ComposeClip>): Partial<ComposeClip> {
+  if (patch.text === undefined || patch.textSpans !== undefined || !clip.textSpans?.length) return patch
+  return { ...patch, textSpans: shiftTextSpans(clip.text ?? '', patch.text, clip.textSpans) }
 }
 
 function withStrokeScaled(clip: ComposeClip, patch: Partial<ComposeClip>): ComposeClip {
@@ -750,6 +758,9 @@ interface State extends Saved {
    *  досчиталась ровная копия после стабилизатора. */
   refresh: number
   bumpRefresh: () => void
+  /** Выделенный участок текста внутри редактируемой надписи (для цвета/размера). */
+  textSelection: { clipId: string; start: number; end: number } | null
+  setTextSelection: (selection: { clipId: string; start: number; end: number } | null) => void
   /** Клип, у которого сейчас двигают маску в окне просмотра, или ``null``. */
   masking: string | null
   setMasking: (id: string | null) => void
@@ -1425,6 +1436,8 @@ export const useCompose = create<State>((set, get) => ({
   })(),
   headWidth: recall('sgh.composeHead', 150),
   refresh: 0,
+  textSelection: null,
+  setTextSelection: (selection) => set({ textSelection: selection }),
   masking: null,
   setMasking: (id) => {
     if (id) {
@@ -1615,7 +1628,10 @@ export const useCompose = create<State>((set, get) => ({
     //
     // Заодно помним, что человек выбрал сам: без этого после разрыва группы
     // не понять, какой клип брали в руки, а какой приехал за компанию.
-    set({ picked: ids, selected: withGroups(get().tracks, ids) })
+    const nextSelected = withGroups(get().tracks, ids)
+    const curSel = get().textSelection
+    const keepTextSel = curSel && nextSelected.includes(curSel.clipId) ? curSel : null
+    set({ picked: ids, selected: nextSelected, textSelection: keepTextSel })
     // Выбрали клип — колонка показывает его, а не эффекты дорожки.
     if (ids.length && get().trackFx) set({ trackFx: null })
   },
@@ -2047,7 +2063,7 @@ export const useCompose = create<State>((set, get) => ({
     set((state) => ({
       tracks: state.tracks.map((track) => ({
         ...track,
-        clips: track.clips.map((clip) => (clip.id === id ? withStrokeScaled(clip, withHighlightsMoved(clip, patch)) : clip)),
+        clips: track.clips.map((clip) => (clip.id === id ? withStrokeScaled(clip, withSpansMoved(clip, withHighlightsMoved(clip, patch))) : clip)),
       })),
     }))
     save(get())

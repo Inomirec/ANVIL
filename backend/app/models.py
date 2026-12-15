@@ -511,6 +511,20 @@ class TextHighlight(ComposeModel):
     shown_to: float | None = Field(default=None, ge=0.0)
 
 
+class TextSpan(ComposeModel):
+    """Оформление выделенного участка текста: свой цвет и/или размер букв.
+
+    ``start``/``end`` — номера знаков в тексте надписи (конец не входит, могут
+    охватывать и переводы строк — чтобы сжимать или раздвигать пустые строки).
+    ``font_size == 0`` означает базовый размер клипа.
+    """
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
+    font_size: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class HighlightMark(ComposeModel):
     """Где на кадре лежит кусок выделения — считает сервер (`compose`).
 
@@ -679,6 +693,8 @@ class ComposeClip(ComposeModel):
     align: Literal["left", "center", "right"] = "center"
     #: Выделенные слова: свой цвет букв или подложка под словом.
     highlights: list[TextHighlight] = Field(default_factory=list, max_length=200)
+    #: Произвольное оформление кусков текста (цвет и размер шрифта любого участка).
+    text_spans: list[TextSpan] = Field(default_factory=list, max_length=500)
     #: Время выделений расставлено по речи («Время по речи»). Сборке не нужно —
     #: хранится, чтобы «Вставить вид надписи» расставлял время так же.
     speech_timed: bool = False
