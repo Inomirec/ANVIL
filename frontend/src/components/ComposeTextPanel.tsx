@@ -1019,12 +1019,6 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
       : null
   const baseStyle = { color: v.textColor, fontSize: v.fontSize }
   const selStyle = activeSel ? selectionStyle(v.text, v.textSpans ?? [], activeSel, baseStyle) : null
-  const selSnippet = activeSel ? v.text.slice(activeSel[0], activeSel[1]) : ''
-  const selLabel = activeSel
-    ? /\S/.test(selSnippet)
-      ? `Выделено: «${selSnippet.replace(/\n/g, ' ↵ ').slice(0, 26)}${selSnippet.length > 26 ? '…' : ''}»`
-      : 'Выделено: пустая строка'
-    : null
 
   return (
     <div className="space-y-3.5">
@@ -1040,34 +1034,19 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
         onPick={setPicked}
         onSelectRange={(range) => setTextSelection(range ? { clipId: clip.id, start: range[0], end: range[1] } : null)}
       />
-      {(selLabel || (v.textSpans?.length ?? 0) > 0) && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          {selLabel && (
-            <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-accent/15 px-1.5 py-0.5 text-accent-soft">
-              <span className="truncate">{selLabel}</span>
-              <button
-                type="button"
-                title="Снять выделение — менять цвет и размер всей надписи"
-                onClick={() => setTextSelection(null)}
-                className="shrink-0 opacity-75 hover:opacity-100"
-              >
-                <X size={11} />
-              </button>
-            </span>
-          )}
-          {(v.textSpans?.length ?? 0) > 0 && (
-            <button
-              type="button"
-              title="Вернуть всем кускам общий цвет и размер надписи"
-              onClick={() => {
-                mark()
-                put({ textSpans: [] })
-              }}
-              className="ml-auto text-ink-faint hover:text-ink"
-            >
-              Сбросить стили
-            </button>
-          )}
+      {(v.textSpans?.length ?? 0) > 0 && (
+        <div className="flex justify-end text-[11px]">
+          <button
+            type="button"
+            title="Вернуть всем кускам общий цвет и размер надписи"
+            onClick={() => {
+              mark()
+              put({ textSpans: [] })
+            }}
+            className="text-ink-faint hover:text-ink"
+          >
+            Сбросить стили
+          </button>
         </div>
       )}
       <MissingGlyphs font={v.font} bold={v.bold} italic={v.italic} text={v.text} />

@@ -145,7 +145,7 @@ export function Toggle({
         }`}
       >
         <span
-          className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white transition-all ${
+          className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white transition-[left] ${
             checked ? 'left-[16px]' : 'left-[2px]'
           }`}
         />

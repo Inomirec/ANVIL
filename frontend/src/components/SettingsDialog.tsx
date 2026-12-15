@@ -101,7 +101,8 @@ export function SettingsDialog({
   tab?: SettingsTab | null
 }) {
   const [tab, setTab] = useState<SettingsTab>(savedTab)
-  const panel = (name: SettingsTab) => (tab === name ? '' : 'invisible pointer-events-none')
+  const panel = (name: SettingsTab) =>
+    tab === name ? '' : 'invisible opacity-0 pointer-events-none [&_*]:!transition-none'
   useEffect(() => {
     if (open && asked) setTab(asked)
   }, [open, asked])
@@ -547,7 +548,7 @@ export function SettingsDialog({
             </div>
           </div>
           <div className={`max-w-xl space-y-7 ${panel('neural')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'neural'}>
-            <Section title="Распознавание речи · Whisper">
+            <Section title="Распознавание речи">
               <SpeechPicker onPatch={patch} />
             </Section>
             <Section title="Текст в кадре · OCR">

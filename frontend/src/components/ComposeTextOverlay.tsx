@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
-import { fitGlyphsInPlace } from '../lib/glyphs'
+import { fitGlyphs } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { useHandles } from '../lib/handles'
 import { BoxOutline } from './BoxOutline'
 import { moveAxis } from '../lib/moveAxis'
 import { highlightRects, OVAL_LINE, plateTransform, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
-import { buildStyledLines } from '../lib/textSpans'
+import { buildStyledLines, type StyledLine } from '../lib/textSpans'
 import { shownAt as valuesAt } from '../composeAnim'
 
 /**
@@ -211,53 +211,206 @@ function fieldHighlights(
   })
 }
 
-/** Считает диапазон знаков текущего выделения внутри `contentEditable` (учитывая `<br>`). */
+/** Собирает текст построчно из DOM `contentEditable` (один `<div>` = одна строка). */
+function extractEditableText(root: HTMLElement): string {
+  const lines: string[] = []
+  let inline = ''
+  const pushInline = () => {
+    lines.push(inline)
+    inline = ''
+  }
+  const readInline = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      inline += (node.textContent ?? '').replace(/\r/g, '').replace(/\n/g, '')
+    } else if (node.nodeName === 'BR') {
+      pushInline()
+    } else {
+      node.childNodes.forEach(readInline)
+    }
+  }
+  const children = Array.from(root.childNodes)
+  if (!children.length) return ''
+  for (const child of children) {
+    if (child.nodeName === 'DIV' || child.nodeName === 'P') {
+      if (inline) pushInline()
+      const inner = Array.from(child.childNodes)
+      if (inner.length === 1 && inner[0].nodeName === 'BR') {
+        lines.push('')
+      } else {
+        inner.forEach((n, idx) => {
+          // Игнорируем замыкающий <br>, который браузер иногда подкладывает в конец непустого блока.
+          if (n.nodeName === 'BR' && idx === inner.length - 1) return
+          readInline(n)
+        })
+        lines.push(inline)
+        inline = ''
+      }
+    } else if (child.nodeName === 'BR') {
+      pushInline()
+    } else {
+      readInline(child)
+    }
+  }
+  if (inline) pushInline()
+  return lines.join('\n')
+}
+
+/** Считает смещение знака внутри `contentEditable` для сохранения/чтения выделения и курсора. */
 function domOffset(root: HTMLElement, target: Node, targetOffset: number): number {
   let count = 0
   let found = false
-  const walkCountAll = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) count += (node.textContent ?? '').length
-    else if (node.nodeName === 'BR') count += 1
-    else node.childNodes.forEach(walkCountAll)
+  const countBlockText = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) count += (node.textContent ?? '').replace(/\r|\n/g, '').length
+    else node.childNodes.forEach(countBlockText)
   }
-  const walk = (node: Node) => {
+  const walkBlock = (node: Node) => {
     if (found) return
     if (node === target) {
       if (node.nodeType === Node.TEXT_NODE) {
-        count += targetOffset
+        count += Math.min(targetOffset, (node.textContent ?? '').replace(/\r|\n/g, '').length)
         found = true
         return
       }
       const children = node.childNodes
       for (let i = 0; i < Math.min(targetOffset, children.length); i += 1) {
-        walkCountAll(children[i])
+        countBlockText(children[i])
       }
       found = true
       return
     }
     if (node.nodeType === Node.TEXT_NODE) {
-      count += (node.textContent ?? '').length
-    } else if (node.nodeName === 'BR') {
-      count += 1
+      count += (node.textContent ?? '').replace(/\r|\n/g, '').length
     } else {
       for (const child of Array.from(node.childNodes)) {
-        walk(child)
+        walkBlock(child)
         if (found) return
       }
     }
   }
-  walk(root)
+
+  if (target === root) {
+    const blocks = Array.from(root.childNodes)
+    for (let i = 0; i < Math.min(targetOffset, blocks.length); i += 1) {
+      if (i > 0) count += 1
+      countBlockText(blocks[i])
+    }
+    return count
+  }
+
+  const blocks = Array.from(root.childNodes)
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (i > 0) count += 1
+    walkBlock(blocks[i])
+    if (found) return count
+  }
   return count
 }
 
-function readEditableSelection(root: HTMLElement, textLength: number): [number, number] | null {
+function readEditableRange(root: HTMLElement, textLength: number): [number, number] | null {
   const sel = window.getSelection()
   if (!sel || sel.rangeCount === 0) return null
   const range = sel.getRangeAt(0)
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null
   const start = Math.max(0, Math.min(textLength, domOffset(root, range.startContainer, range.startOffset)))
   const end = Math.max(0, Math.min(textLength, domOffset(root, range.endContainer, range.endOffset)))
-  return end > start ? [start, end] : null
+  return [Math.min(start, end), Math.max(start, end)]
+}
+
+/** Восстанавливает курсор или выделение по позициям знаков в каноническом DOM. */
+function restoreEditableRange(root: HTMLElement, start: number, end: number): void {
+  const locate = (targetPos: number): [Node, number] => {
+    const blocks = Array.from(root.childNodes)
+    if (!blocks.length) return [root, 0]
+    let pos = 0
+    for (let i = 0; i < blocks.length; i += 1) {
+      if (i > 0) {
+        if (targetPos <= pos) return [blocks[i - 1], blocks[i - 1].childNodes.length]
+        pos += 1
+      }
+      const block = blocks[i]
+      let blockLen = 0
+      const measure = (n: Node) => {
+        if (n.nodeType === Node.TEXT_NODE) blockLen += (n.textContent ?? '').length
+        else n.childNodes.forEach(measure)
+      }
+      measure(block)
+      if (targetPos <= pos + blockLen || i === blocks.length - 1) {
+        if (blockLen === 0) return [block, 0]
+        let innerPos = pos
+        let result: [Node, number] | null = null
+        const findText = (n: Node) => {
+          if (result) return
+          if (n.nodeType === Node.TEXT_NODE) {
+            const len = (n.textContent ?? '').length
+            if (targetPos <= innerPos + len) {
+              result = [n, Math.max(0, targetPos - innerPos)]
+              return
+            }
+            innerPos += len
+          } else {
+            n.childNodes.forEach(findText)
+          }
+        }
+        findText(block)
+        return result ?? [block, block.childNodes.length]
+      }
+      pos += blockLen
+    }
+    return [root, root.childNodes.length]
+  }
+
+  const sel = window.getSelection()
+  if (!sel) return
+  const [n0, o0] = locate(start)
+  const [n1, o1] = locate(end)
+  const range = document.createRange()
+  range.setStart(n0, o0)
+  range.setEnd(n1, o1)
+  sel.removeAllRanges()
+  sel.addRange(range)
+}
+
+/** Перестраивает содержимое `contentEditable` так, чтобы размеры и цвета никогда не скакали при клике. */
+function renderEditableDOM(
+  root: HTMLElement,
+  lines: StyledLine[],
+  lineHeight: number,
+  align: 'left' | 'center' | 'right',
+  share: (fraction: number) => string,
+): void {
+  const frag = document.createDocumentFragment()
+  for (const line of lines) {
+    const div = document.createElement('div')
+    div.style.fontSize = share(line.lineFontSize)
+    div.style.lineHeight = String(lineHeight)
+    div.style.minHeight = `calc(${share(line.lineFontSize)} * ${lineHeight})`
+    if (line.empty) {
+      if (line.selectedEmpty) {
+        div.style.background =
+          align === 'left'
+            ? 'linear-gradient(90deg, rgba(59, 130, 246, 0.45) 0 0.45em, transparent 0.45em)'
+            : align === 'right'
+              ? 'linear-gradient(270deg, rgba(59, 130, 246, 0.45) 0 0.45em, transparent 0.45em)'
+              : 'linear-gradient(90deg, transparent calc(50% - 0.22em), rgba(59, 130, 246, 0.45) calc(50% - 0.22em) calc(50% + 0.22em), transparent calc(50% + 0.22em))'
+      }
+      div.appendChild(document.createElement('br'))
+    } else {
+      for (const run of line.runs) {
+        const span = document.createElement('span')
+        span.style.color = run.colour
+        if (Math.abs(run.fontSize - line.lineFontSize) > 1e-5) {
+          span.style.fontSize = share(run.fontSize)
+        }
+        if (run.selected) {
+          span.style.backgroundColor = 'rgba(59, 130, 246, 0.35)'
+        }
+        span.textContent = run.text
+        div.appendChild(span)
+      }
+    }
+    frag.appendChild(div)
+  }
+  root.replaceChildren(frag)
 }
 
 export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: GridKind }) {
@@ -265,6 +418,8 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   const fit = useHandles(box)
   const field = useRef<HTMLDivElement>(null)
   const [focused, setFocused] = useState(false)
+  const lastRenderKey = useRef('')
+  const pendingCaret = useRef<[number, number] | null>(null)
   // Нажатие по ещё не редактируемой надписи: станет перетаскиванием, если
   // мышь поедет, и началом правки, если отпустят на месте.
   const press = useRef<{
@@ -297,7 +452,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       : null
   const showSelection = Boolean(activeSel && !focused)
   const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
-  const lift = hasSizeSpans && !focused ? 0 : ink.shift
+  const lift = hasSizeSpans ? 0 : ink.shift
   // Видимость — сразу в окне, с ключами. Надпись рисует окно, а не кадр
   // программы, поэтому без этого ползунок «Видимость» откликался только
   // после следующего кадра — с задержкой или после нажатия по таймлайну.
@@ -306,9 +461,41 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     cuts: [],
     boxes: [],
   })
+  const lineHeight = face?.lineHeight ?? 1.2
+  const renderKey = JSON.stringify([
+    clip.id,
+    v.text,
+    spans,
+    highlights.map((h) => [h.start, h.end, h.color, h.size]),
+    v.textColor,
+    v.fontSize,
+    v.align,
+    lineHeight,
+    showSelection ? activeSel : null,
+  ])
+
   useLayoutEffect(() => {
-    if (!field.current) return
-    const next = inkBounds(field.current, v.text)
+    const node = field.current
+    if (!node) return
+    if (lastRenderKey.current !== renderKey) {
+      const wasActive = document.activeElement === node
+      const caret = pendingCaret.current ?? (wasActive ? readEditableRange(node, v.text.length) : null)
+      pendingCaret.current = null
+      const lines = buildStyledLines(
+        v.text,
+        spans,
+        highlights,
+        v.textColor,
+        v.fontSize,
+        showSelection ? activeSel : null,
+      )
+      renderEditableDOM(node, lines, lineHeight, v.align, share)
+      lastRenderKey.current = renderKey
+      if (wasActive && caret) {
+        restoreEditableRange(node, caret[0], caret[1])
+      }
+    }
+    const next = inkBounds(node, v.text)
     if (
       Math.abs(next.shift - ink.shift) > 0.05 ||
       Math.abs(next.top - ink.top) > 0.05 ||
@@ -317,19 +504,9 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     ) {
       setInk(next)
     }
-    const placed = fieldHighlights(field.current, v.text, highlights, v.align, next)
+    const placed = fieldHighlights(node, v.text, highlights, v.align, next)
     if (JSON.stringify(placed.boxes) !== JSON.stringify(marks.boxes)) setMarks(placed)
   })
-
-  // Текст в поле ставим сами и только когда он пришёл снаружи: сменили клип,
-  // отменили правку. Перезаписывать поле на каждую набранную букву нельзя —
-  // курсор прыгал бы в начало строки.
-  useEffect(() => {
-    const node = field.current
-    if (!node) return
-    if (document.activeElement === node) return
-    if (node.innerText !== v.text) node.innerText = v.text
-  }, [clip.id, v.text])
 
   // Обработчики висят на окне, поэтому клип берут из хранилища сами: иначе
   // они запомнили бы снимок из прошлой отрисовки, и надпись прыгала бы.
@@ -426,13 +603,6 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
 
   const stroke = v.strokeOn && v.stroke > 0
   const shadow = v.shadowOn && v.shadowAlpha > 0
-  const hasAnyRich = spans.length > 0 || highlights.some((item) => Boolean(item.color))
-  // Если в тексте разные размеры букв/строк и человек сейчас печатает прямо
-  // в кадре (`focused`), временно отдаём ему ровное поле с точным курсором;
-  // как только кликнет по цвету/размеру — превью сразу перерисуется с разными
-  // размерами. Когда размер единый — цвета видны и во время набора.
-  const painted = hasSizeSpans ? !focused : hasAnyRich || showSelection
-  const sized = hasSizeSpans && !focused
 
   // Следим за выделением мышью/клавиатурой прямо на превью.
   useEffect(() => {
@@ -440,10 +610,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     const sync = () => {
       const node = field.current
       if (!node || document.activeElement !== node) return
-      const range = readEditableSelection(node, v.text.length)
+      const range = readEditableRange(node, v.text.length)
       useCompose
         .getState()
-        .setTextSelection(range ? { clipId: clip.id, start: range[0], end: range[1] } : null)
+        .setTextSelection(range && range[1] > range[0] ? { clipId: clip.id, start: range[0], end: range[1] } : null)
     }
     document.addEventListener('selectionchange', sync)
     return () => document.removeEventListener('selectionchange', sync)
@@ -506,14 +676,22 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         <div
           aria-hidden
           className="pointer-events-none absolute"
-          style={{
-            left: FRAME_PAD + ink.side,
-            right: FRAME_PAD - ink.side,
-            top: FRAME_PAD + ink.top,
-            height: `calc(${Math.max(0, ink.bottom - ink.top)}px + 2 * ${share(v.boxPad)})`,
-            background: withAlpha(v.boxColor, v.boxAlpha),
-            borderRadius: v.boxRadius ? share(v.boxRadius) : undefined,
-          }}
+          style={
+            hasSizeSpans
+              ? {
+                  inset: FRAME_PAD,
+                  background: withAlpha(v.boxColor, v.boxAlpha),
+                  borderRadius: v.boxRadius ? share(v.boxRadius) : undefined,
+                }
+              : {
+                  left: FRAME_PAD + ink.side,
+                  right: FRAME_PAD - ink.side,
+                  top: FRAME_PAD + ink.top,
+                  height: `calc(${Math.max(0, ink.bottom - ink.top)}px + 2 * ${share(v.boxPad)})`,
+                  background: withAlpha(v.boxColor, v.boxAlpha),
+                  borderRadius: v.boxRadius ? share(v.boxRadius) : undefined,
+                }
+          }
         />
       )}
       {/* Подложки под выделенными словами — под буквами. */}
@@ -546,75 +724,19 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
           />
         )
       })}
-      {painted && (
-        <div
-          aria-hidden
-          className={`pointer-events-none whitespace-pre ${sized ? 'relative select-none' : 'absolute'}`}
-          style={{
-            ...fontStyle,
-            ...(sized ? {} : { left: FRAME_PAD, right: FRAME_PAD, top: FRAME_PAD }),
-            textShadow,
-          }}
-        >
-          {buildStyledLines(
-            v.text,
-            spans,
-            highlights,
-            v.textColor,
-            v.fontSize,
-            showSelection ? activeSel : null,
-          ).map((line, lineIndex) => (
-            <div
-              key={lineIndex}
-              style={{
-                fontSize: share(line.lineFontSize),
-                lineHeight: face?.lineHeight ?? 1.2,
-                minHeight: `calc(${share(line.lineFontSize)} * ${face?.lineHeight ?? 1.2})`,
-              }}
-            >
-              {line.empty ? (
-                <span
-                  style={{
-                    display: 'inline-block',
-                    width: line.selectedEmpty ? '0.45em' : '1px',
-                    background: line.selectedEmpty ? 'rgba(59, 130, 246, 0.5)' : undefined,
-                  }}
-                >
-                  {'\u200B'}
-                </span>
-              ) : (
-                line.runs.map((run, number) => (
-                  <span
-                    key={number}
-                    style={{
-                      color: run.colour,
-                      fontSize:
-                        Math.abs(run.fontSize - line.lineFontSize) > 1e-5 ? share(run.fontSize) : undefined,
-                      background: run.selected ? 'rgba(59, 130, 246, 0.35)' : undefined,
-                    }}
-                  >
-                    {run.text}
-                  </span>
-                ))
-              )}
-            </div>
-          ))}
-        </div>
-      )}
       <div
         ref={field}
-        contentEditable="plaintext-only"
+        contentEditable
         suppressContentEditableWarning
         spellCheck={false}
-        className={`min-w-[1ch] select-text whitespace-pre outline-none ${
-          sized ? 'absolute inset-0' : 'relative'
-        } ${focused ? 'cursor-text' : 'cursor-move'}`}
+        className={`relative min-w-[1ch] select-text whitespace-pre outline-none ${
+          focused ? 'cursor-text' : 'cursor-move'
+        }`}
         style={{
           ...fontStyle,
-          ...(sized ? { padding: FRAME_PAD } : {}),
-          color: painted ? 'transparent' : v.textColor,
+          color: v.textColor,
           caretColor: v.textColor,
-          textShadow: painted ? undefined : textShadow,
+          textShadow,
         }}
         onMouseDown={(event) => {
           // В редактируемой надписи нажатие ставит курсор и выделяет слова,
@@ -631,11 +753,20 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         onKeyDown={(event) => {
           if (event.key === 'Escape') (event.target as HTMLElement).blur()
         }}
+        onPaste={(event) => {
+          event.preventDefault()
+          const plain = event.clipboardData.getData('text/plain')
+          document.execCommand('insertText', false, plain)
+        }}
         onInput={(event) => {
+          const node = event.currentTarget as HTMLDivElement
+          const caret = readEditableRange(node, 1_000_000)
+          const raw = extractEditableText(node)
           // Кавычки, которых нет в шрифте, — сразу парными: иначе в окне они
           // видны чужим шрифтом, а в готовом кадре пропадают.
-          fitGlyphsInPlace(event.currentTarget as HTMLDivElement, face?.swaps)
-          const text = (event.currentTarget as HTMLDivElement).innerText
+          const text = fitGlyphs(raw, face?.swaps)
+          pendingCaret.current = caret
+          lastRenderKey.current = ''
           useCompose.getState().updateClip(clip.id, {
             text,
             // Подпись на таймлайне — первая строка надписи.
