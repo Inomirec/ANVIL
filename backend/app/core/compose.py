@@ -330,16 +330,16 @@ def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float
             base_w = max(clip.size, 1e-3)
             base_h = max(clip.size_y if clip.size_y > 0 else clip.size, 1e-3)
             return (
-                f"format=rgba,scale=w='max(2,trunc(iw*({size})/{base_w:.5f}/2)*2)'"
-                f":h='max(2,trunc(ih*({tall})/{base_h:.5f}/2)*2)':eval=frame{rot},setsar=1,fps={rate(fps)}"
+                f"format=rgba,scale=w='max(2,round(iw*({size})/{base_w:.5f}))'"
+                f":h='max(2,round(ih*({tall})/{base_h:.5f}))':eval=frame{rot},setsar=1,fps={rate(fps)}"
             )
         # У сплошного цвета формы нет — он занимает место целиком.
         return (
-            f"scale=w='max(2,trunc({width}*({size})/2)*2)':h='max(2,trunc({height}*({tall})/2)*2)'"
+            f"format=rgba,scale=w='max(2,round({width}*({size})))':h='max(2,round({height}*({tall})))'"
             f":eval=frame{rot},setsar=1,fps={rate(fps)}"
         )
     return (
-        f"scale=w='max(2,trunc({width}*({size})/2)*2)':h='max(2,trunc({height}*({tall})/2)*2)'"
+        f"format=gbrap,scale=w='max(2,round({width}*({size})))':h='max(2,round({height}*({tall})))'"
         f":force_original_aspect_ratio=decrease:eval=frame:flags=bicubic,setsar=1,fps={rate(fps)}"
     )
 
@@ -3038,10 +3038,10 @@ async def prepare(
             clip.source = str(path)
             steady = effects.stabilizer(clip)
             if steady:
-                # Для окна просмотра — что есть: копия готова — берём её, нет —
-                # показываем исходник, а копия тем временем считается в фоне.
+                # Для окна просмотра — что есть: берём только уже готовую копию,
+                # не запуская тяжёлый обсчёт при каждом движении ползунка.
                 # Готовому файлу ждать приходится: см. ``stabilize_all``.
-                ready = stabilize.ready(str(path), steady)
+                ready = stabilize.ready(str(path), steady, start=False)
                 clip.stable_source = str(ready) if ready else ""
             # Размер файла нужен и маскам, и уменьшению для просмотра —
             # узнаём у всех роликов и картинок (ответ ffprobe в кэше).

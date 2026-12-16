@@ -811,6 +811,54 @@ def _mask_rotate_filter(clip: ComposeClip, moment: str) -> str:
     return f",rotate=a='({expr})*PI/180':ow='ceil(hypot(iw,ih))':oh='ceil(hypot(iw,ih))':c=black"
 
 
+def _matte_overlay_filters(
+    clip: ComposeClip,
+    bg_in: str,
+    shape: str,
+    tag: str,
+    w: int,
+    h: int,
+    moment: str,
+) -> list[str]:
+    """Собирает одноканальную маску ``[{tag}m]``; при анимации — с субпиксельным сглаживанием."""
+    px, py = mask_margin(clip)
+    wide = anim.expression(clip, "mask.w", moment)
+    tall = anim.expression(clip, "mask.h", moment)
+    mx = anim.expression(clip, "mask.x", moment)
+    my = anim.expression(clip, "mask.y", moment)
+    rot = _mask_rotate_filter(clip, moment)
+
+    if anim.animated_prefix(clip, "mask."):
+        # 4x на небольших кадрах и 2x на HD: без суперсэмплинга и format=yuv444
+        # движение и масштаб маски дёргаются шагами по 2 пикселя («лесенкой»).
+        ss = 4 if max(w, h) <= 720 else 2
+        sw, sh = w * ss, h * ss
+        return [
+            f"{bg_in}format=gray,lut=c0=0,scale={sw}:{sh}:flags=neighbor[{tag}mb]",
+            (
+                f"{shape}format=gray,scale=w='max(2,round({sw}*({wide})*{1 + 2 * px:.5f}))'"
+                f":h='max(2,round({sh}*({tall})*{1 + 2 * py:.5f}))':eval=frame{rot}[{tag}ms]"
+            ),
+            (
+                f"[{tag}mb][{tag}ms]overlay=x='round(W*({mx})-w/2)'"
+                f":y='round(H*({my})-h/2)':eval=frame:format=yuv444,"
+                f"scale={w}:{h}:flags=area,format=gray[{tag}m]"
+            ),
+        ]
+
+    return [
+        f"{bg_in}format=gray,lut=c0=0[{tag}mb]",
+        (
+            f"{shape}format=gray,scale=w='max(2,round({w}*({wide})*{1 + 2 * px:.5f}))'"
+            f":h='max(2,round({h}*({tall})*{1 + 2 * py:.5f}))':eval=frame{rot}[{tag}ms]"
+        ),
+        (
+            f"[{tag}mb][{tag}ms]overlay=x='round(W*({mx})-w/2)'"
+            f":y='round(H*({my})-h/2)':eval=frame:format=yuv444,format=gray[{tag}m]"
+        ),
+    ]
+
+
 def patch_mask_filters(
     clip: ComposeClip,
     source: str,
@@ -838,20 +886,9 @@ def patch_mask_filters(
         )
         cur = source
     else:
-        px, py = mask_margin(clip)
-        wide = anim.expression(clip, "mask.w", moment)
-        tall = anim.expression(clip, "mask.h", moment)
         parts.append(f"{source}split[{tag}s][{tag}mc]")
         cur = f"[{tag}s]"
-        parts.append(f"[{tag}mc]format=gray,lut=c0=0[{tag}mb]")
-        parts.append(
-            f"{shape}format=gray,scale=w='max(2,{pw}*({wide})*{1 + 2 * px:.5f})'"
-            f":h='max(2,{ph}*({tall})*{1 + 2 * py:.5f})':eval=frame{_mask_rotate_filter(clip, moment)}[{tag}ms]"
-        )
-        parts.append(
-            f"[{tag}mb][{tag}ms]overlay=x='W*({anim.expression(clip, 'mask.x', moment)})-w/2'"
-            f":y='H*({anim.expression(clip, 'mask.y', moment)})-h/2':eval=frame,format=gray[{tag}m]"
-        )
+        parts.extend(_matte_overlay_filters(clip, f"[{tag}mc]", shape, tag, pw, ph, moment))
 
     if feather_animated(clip):
         lines: list[tuple[float, str]] = []
@@ -997,7 +1034,7 @@ def points_animated(clip: ComposeClip) -> bool:
 #: Длинная сторона кадров маски со своей формой, меняющейся по ключам. Их
 #: рисует сама программа, кадр за кадром, — крупнее незачем: край потом
 #: всё равно размывается и растягивается до размера клипа.
-SEQUENCE_SIDE = 480
+SEQUENCE_SIDE = 640
 
 
 def sequence_size(clip: ComposeClip) -> tuple[int, int]:
@@ -1007,7 +1044,7 @@ def sequence_size(clip: ComposeClip) -> tuple[int, int]:
 
 
 def sequence_frame(clip: ComposeClip, local: float, size: tuple[int, int]) -> bytes:
-    """Один кадр маски своей формы: белый многоугольник на чёрном, байты gray."""
+    """Один кадр маски своей формы: сглаженный белый многоугольник на чёрном, байты gray."""
     assert clip.mask is not None
     width, height = size
     x = anim.value_at(clip, "mask.x", local)
@@ -1031,28 +1068,48 @@ def sequence_frame(clip: ComposeClip, local: float, size: tuple[int, int]) -> by
     if len(points) < 3:
         return bytes(canvas)
     edges = list(zip(points, points[1:] + points[:1]))
+    row_cov = [0.0] * width
+    fwidth = float(width)
     for row in range(height):
-        middle = row + 0.5
-        crossings: list[tuple[float, int]] = []
-        for (x1, y1), (x2, y2) in edges:
-            if (y1 <= middle < y2) or (y2 <= middle < y1):
-                cx_ = x1 + (middle - y1) * (x2 - x1) / (y2 - y1)
-                delta = 1 if y2 > y1 else -1
-                crossings.append((cx_, delta))
-        crossings.sort(key=lambda item: item[0])
+        for col in range(width):
+            row_cov[col] = 0.0
+        for sub_y in (row + 0.25, row + 0.75):
+            crossings: list[tuple[float, int]] = []
+            for (x1, y1), (x2, y2) in edges:
+                if (y1 <= sub_y < y2) or (y2 <= sub_y < y1):
+                    cx_ = x1 + (sub_y - y1) * (x2 - x1) / (y2 - y1)
+                    delta = 1 if y2 > y1 else -1
+                    crossings.append((cx_, delta))
+            crossings.sort(key=lambda item: item[0])
+            winding = 0
+            start_x = 0.0
+            for cx_, delta in crossings:
+                prev = winding
+                winding += delta
+                if prev == 0 and winding != 0:
+                    start_x = cx_
+                elif prev != 0 and winding == 0:
+                    x0 = max(0.0, min(fwidth, start_x))
+                    x1 = max(0.0, min(fwidth, cx_))
+                    if x1 <= x0:
+                        continue
+                    ix0 = int(x0)
+                    ix1 = int(x1)
+                    if ix0 == ix1:
+                        if 0 <= ix0 < width:
+                            row_cov[ix0] += 0.5 * (x1 - x0)
+                    else:
+                        if 0 <= ix0 < width:
+                            row_cov[ix0] += 0.5 * (ix0 + 1 - x0)
+                        for col in range(max(0, ix0 + 1), min(width, ix1)):
+                            row_cov[col] += 0.5
+                        if 0 <= ix1 < width and x1 > ix1:
+                            row_cov[ix1] += 0.5 * (x1 - ix1)
         base = row * width
-        winding = 0
-        start_x = 0.0
-        for cx_, delta in crossings:
-            prev = winding
-            winding += delta
-            if prev == 0 and winding != 0:
-                start_x = cx_
-            elif prev != 0 and winding == 0:
-                left = max(0, int(start_x + 0.5))
-                right = min(width, int(cx_ + 0.5))
-                if right > left:
-                    canvas[base + left:base + right] = b"\xff" * (right - left)
+        for col in range(width):
+            cov = row_cov[col]
+            if cov > 0.0:
+                canvas[base + col] = 255 if cov >= 1.0 else int(round(cov * 255.0))
     return bytes(canvas)
 
 
@@ -1171,20 +1228,9 @@ def clip_graph(
                 f"{shape}setpts=PTS-STARTPTS,format=gray,scale={width}:{height}:flags=bilinear{soft}[{tag}m]"
             )
         else:
-            px, py = mask_margin(clip)
-            wide = anim.expression(clip, "mask.w", moment)
-            tall = anim.expression(clip, "mask.h", moment)
             parts.append(f"{current}split[{tag}1][{tag}mc]")
             current = f"[{tag}1]"
-            parts.append(f"[{tag}mc]format=gray,lut=c0=0[{tag}mb]")
-            parts.append(
-                f"{shape}format=gray,scale=w='max(2,{width}*({wide})*{1 + 2 * px:.5f})'"
-                f":h='max(2,{height}*({tall})*{1 + 2 * py:.5f})':eval=frame{_mask_rotate_filter(clip, moment)}[{tag}ms]"
-            )
-            parts.append(
-                f"[{tag}mb][{tag}ms]overlay=x='W*({anim.expression(clip, 'mask.x', moment)})-w/2'"
-                f":y='H*({anim.expression(clip, 'mask.y', moment)})-h/2':eval=frame,format=gray[{tag}m]"
-            )
+            parts.extend(_matte_overlay_filters(clip, f"[{tag}mc]", shape, tag, width, height, moment))
         if feather_animated(clip):
             # Мягкий край по ключам: размываем уже собранную маску, силу
             # размытия шлёт sendcmd на каждый кадр. Удвоенная яркость

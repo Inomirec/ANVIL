@@ -132,11 +132,11 @@ export const api = {
       directory,
       file_types: fileTypes ?? [],
     }),
-  /** Готова ли ровная копия ролика после стабилизатора. */
-  stabilizeStatus: (source: string, params: Record<string, number | string>) =>
+  /** Готова ли ровная копия ролика после стабилизатора; ``start=true`` запускает просчёт. */
+  stabilizeStatus: (source: string, params: Record<string, number | string>, start = false) =>
     post<{ state: 'ready' | 'working' | 'error' | 'idle' | 'missing'; progress?: number; error?: string }>(
       '/api/compose/stabilize',
-      { source, params },
+      { source, params, start },
     ),
   /** Какие файлы монтажа пропали и какие лежат вне рабочих папок. */
   /** Запись с микрофона (WAV) — сервер кладёт её в папку и отдаёт путь. */

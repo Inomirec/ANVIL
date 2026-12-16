@@ -110,7 +110,7 @@ async def frame(request: ComposeFrameRequest) -> Response:
 _DRAFT_KEEP = 80
 #: Версия сборки черновиков. Меняется, когда меняется то, как собирается
 #: кусок, — иначе просмотр брал бы из запаса куски, собранные по-старому.
-_DRAFT_VERSION = "20"
+_DRAFT_VERSION = "21"
 #: Пока собирается один кусок, следующий ждёт: иначе десяток ffmpeg разом
 #: положит машину, ради которой всё это и затевалось.
 _draft_lock = asyncio.Lock()
@@ -1068,8 +1068,8 @@ async def font_file(name: str, bold: bool = False, italic: bool = False) -> File
 async def stabilize_status(request: StabilizeRequest) -> dict[str, object]:
     """Готова ли ровная копия ролика — для карточки стабилизатора.
 
-    Если копии нет и она не считается, начинает считать: карточка спрашивает
-    сразу, как только эффект добавили, не дожидаясь кадра.
+    Только проверяет статус; фоновый просчёт запускается лишь по явному
+    нажатию кнопки «Применить эффект» (``request.start=True``).
     """
     from ..core import stabilize
 
@@ -1079,8 +1079,8 @@ async def stabilize_status(request: StabilizeRequest) -> dict[str, object]:
         raise HTTPException(404, str(exc)) from exc
     settings = stabilize.Settings.from_params(request.params)
     answer = stabilize.status(str(path), settings)
-    if answer["state"] == "idle":
-        stabilize.ready(str(path), settings)
+    if request.start and answer["state"] in {"idle", "error"}:
+        stabilize.ready(str(path), settings, start=True)
         answer = stabilize.status(str(path), settings)
     return answer
 

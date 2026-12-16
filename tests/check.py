@@ -1441,6 +1441,108 @@ def text_and_rotation_checks() -> None:
     check("Нулевые настройки аудиоэффектов и стабилизатора не меняют звук и не запускают обсчёт", neutrals_ok == 1)
 
 
+def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
+    print("\n── Маски (субпиксельное сглаживание) и стабилизатор ──")
+    import asyncio
+    import inspect
+    from app.core import compose, effects, jobs, stabilize
+    from app.models import AnimKey, ClipMask, ComposeClip, ComposeProject, ComposeTrack
+
+    # 1. Анимированная маска использует format=yuv444 и flags=area (4x на малом кадре) и рендерится FFmpeg без ошибок.
+    m_clip = ComposeClip(
+        id="am1",
+        source=str(media["video"]),
+        kind="video",
+        start=0.0,
+        duration=0.6,
+        source_width=640,
+        source_height=360,
+        mask=ClipMask(on=True, shape="rect", x=0.3, y=0.3, w=0.3, h=0.3, feather=0.0),
+        anim={
+            "mask.x": [AnimKey(t=0.0, v=0.25), AnimKey(t=0.6, v=0.75)],
+            "mask.y": [AnimKey(t=0.0, v=0.25), AnimKey(t=0.6, v=0.75)],
+        },
+    )
+    proj = ComposeProject(
+        width=640,
+        height=360,
+        fps=30,
+        tracks=[ComposeTrack(id="v1", kind="video", clips=[m_clip])],
+    )
+
+    async def _render_anim_mask() -> tuple[bool, bool, int, int]:
+        await compose.prepare_fills(proj, 640, 360, at=0.0, span=0.4)
+        out = WORK / "anim_mask.mp4"
+        args = compose.build_segment(proj, out, at=0.0, span=0.4, width=640, height=360)
+        joined = " ".join(args)
+        has_yuv444 = "format=yuv444" in joined
+        has_area = "scale=640:360:flags=area" in joined
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.communicate()
+        sz = out.stat().st_size if out.exists() else 0
+        return has_yuv444, has_area, proc.returncode or 0, sz
+
+    has_yuv444, has_area, rc, sz = asyncio.run(_render_anim_mask())
+    check(
+        "Анимированная маска рендерится с format=yuv444 и суперсэмплингом flags=area",
+        has_yuv444 and has_area and rc == 0 and sz > 500,
+        f"yuv444={has_yuv444}, area={has_area}, rc={rc}, size={sz}",
+    )
+
+    # 2. Сглаживание диагональных краёв в sequence_frame (промежуточные серые пиксели 0 < v < 255).
+    poly_clip = ComposeClip(
+        id="pm1",
+        source=str(media["video"]),
+        kind="video",
+        start=0.0,
+        duration=1.0,
+        source_width=640,
+        source_height=360,
+        mask=ClipMask(
+            on=True,
+            shape="custom",
+            x=0.5,
+            y=0.5,
+            w=0.8,
+            h=0.8,
+            points=[(0.5, 0.05), (0.95, 0.5), (0.5, 0.95), (0.05, 0.5)],
+        ),
+        anim={
+            "mask.points": [
+                AnimKey(t=0.0, v=0.0, p=[(0.5, 0.05), (0.95, 0.5), (0.5, 0.95), (0.05, 0.5)]),
+                AnimKey(t=1.0, v=1.0, p=[(0.5, 0.15), (0.85, 0.5), (0.5, 0.85), (0.15, 0.5)]),
+            ]
+        },
+    )
+    frame_bytes = effects.sequence_frame(poly_clip, 0.5, effects.sequence_size(poly_clip))
+    aa_pixels = sum(1 for b in frame_bytes if 0 < b < 255)
+    check(
+        "Своя форма маски даёт сглаженные полутона на диагональных рёбрах",
+        aa_pixels > 50,
+        f"aa_pixels={aa_pixels}",
+    )
+
+    # 3. Стабилизатор при start=False не стартует в фоне и _start не лезет в общую очередь.
+    st_settings = stabilize.Settings(shakiness=4, smoothing=15)
+    tasks_before = len(stabilize._tasks)
+    jobs_before = len(jobs.manager.list())
+    res_ready = stabilize.ready(str(media["video"]), st_settings, start=False)
+    tasks_after = len(stabilize._tasks)
+    jobs_after = len(jobs.manager.list())
+    check(
+        "stabilize.ready(start=False) не запускает просчёт и не создаёт задач в очереди",
+        res_ready is None and tasks_after == tasks_before and jobs_after == jobs_before,
+        f"ready={res_ready}, tasks={tasks_before}->{tasks_after}, jobs={jobs_before}->{jobs_after}",
+    )
+    start_src = inspect.getsource(stabilize._start)
+    check(
+        "stabilize._start не вызывает jobs.manager и ctx.note",
+        "jobs.manager" not in start_src and ".note(" not in start_src,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")
     parser.add_argument("--golden", action="store_true", help="только команды монтажа")
@@ -1459,6 +1561,7 @@ def main() -> int:
         ocr_checks()
         speech_checks()
         text_and_rotation_checks()
+        mask_smooth_and_stabilize_checks(media)
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)

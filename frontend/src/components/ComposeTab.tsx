@@ -471,6 +471,8 @@ export function ComposeTab() {
   // всё равно гасим: игла ходит непрерывно, и без этого мы бы отправляли по
   // запросу на каждый пиксель её пути.
   const pending = useRef<AbortController | null>(null)
+  const decodedFrameRef = useRef<HTMLImageElement | null>(null)
+  const decodedRawRef = useRef<HTMLImageElement | null>(null)
   useEffect(() => {
     const liveSwitched = liveTextId !== prevLiveIdRef.current
     prevLiveIdRef.current = liveTextId
@@ -578,15 +580,35 @@ export function ComposeTab() {
             )
           : Promise.resolve(null)
       Promise.all([frameOf(shownTracks), raw])
-        .then(([{ blob, missing }, plain]) => {
+        .then(async ([{ blob, missing }, plain]) => {
+          const nextUrl = URL.createObjectURL(blob)
+          const nextRawUrl = plain ? URL.createObjectURL(plain.blob) : null
+          const predecode = (url: string) =>
+            new Promise<HTMLImageElement | null>((resolve) => {
+              const img = new Image()
+              img.decoding = 'sync'
+              img.src = url
+              img.decode().then(() => resolve(img)).catch(() => resolve(null))
+            })
+          const [decodedMain, decodedPlain] = await Promise.all([
+            predecode(nextUrl),
+            nextRawUrl ? predecode(nextRawUrl) : Promise.resolve(null),
+          ])
+          if (control.signal.aborted) {
+            URL.revokeObjectURL(nextUrl)
+            if (nextRawUrl) URL.revokeObjectURL(nextRawUrl)
+            return
+          }
+          decodedFrameRef.current = decodedMain
+          decodedRawRef.current = decodedPlain
           setFrameUrl((old) => {
-            if (old) URL.revokeObjectURL(old)
-            return URL.createObjectURL(blob)
+            if (old) requestAnimationFrame(() => requestAnimationFrame(() => URL.revokeObjectURL(old)))
+            return nextUrl
           })
           setRenderedForLiveId(targetLiveId)
           setRawUrl((old) => {
-            if (old) URL.revokeObjectURL(old)
-            return plain ? URL.createObjectURL(plain.blob) : null
+            if (old) requestAnimationFrame(() => requestAnimationFrame(() => URL.revokeObjectURL(old)))
+            return nextRawUrl
           })
           setFrameError(null)
           // Файл удалили прямо во время работы — кадр собран без него, а
@@ -616,6 +638,8 @@ export function ComposeTab() {
   // проверяем файлы: пропавшие — окно со старыми путями, найденные вне
   // рабочих папок — добавляем папку сами, как при перетаскивании.
   useEffect(() => {
+    decodedFrameRef.current = null
+    decodedRawRef.current = null
     setFrameUrl((old) => {
       if (old) URL.revokeObjectURL(old)
       return null
@@ -1250,7 +1274,7 @@ export function ComposeTab() {
                   // Во весь кадр без полей: размер картинки чётный и чуть
                   // расходится с формой кадра, и при вписывании снизу
                   // оставалась чёрная полоса, которой в файле нет.
-                  <img src={frameUrl} alt="" className="h-full w-full object-fill" />
+                  <img src={frameUrl} alt="" decoding="sync" className="h-full w-full object-fill" />
                 )}
                 {/* Сравнение: левая половина — тот же кадр без эффектов. */}
                 {/* Без эффектов второго кадра нет — и черты с подписями тоже:
@@ -1260,6 +1284,7 @@ export function ComposeTab() {
                     <img
                       src={rawUrl}
                       alt=""
+                      decoding="sync"
                       className="absolute inset-0 h-full w-full object-fill"
                       style={{ clipPath: 'inset(0 50% 0 0)' }}
                     />
@@ -1311,16 +1336,19 @@ export function ComposeTab() {
                     </>
                   )
                 )}
-                {!player.playing && passiveLiveText && (
-                  <ComposeTextOverlay clip={shownAt(passiveLiveText, playhead)} grid={grid} passive />
-                )}
-                {!player.playing && liveText && (
-                  <ComposeTextOverlay
-                    clip={shownAt(liveText, playhead)}
-                    grid={grid}
-                    hideInk={renderedForLiveId !== liveText.id}
-                  />
-                )}
+                {!player.playing &&
+                  [
+                    ...(passiveLiveText ? [{ clip: passiveLiveText, passive: true, hideInk: false }] : []),
+                    ...(liveText ? [{ clip: liveText, passive: false, hideInk: renderedForLiveId !== liveText.id }] : []),
+                  ].map((item) => (
+                    <ComposeTextOverlay
+                      key={item.clip.id}
+                      clip={shownAt(item.clip, playhead)}
+                      grid={grid}
+                      passive={item.passive}
+                      hideInk={item.hideInk}
+                    />
+                  ))}
 
               </div>
 

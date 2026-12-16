@@ -96,6 +96,10 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
     <div className="space-y-3">
       {(picture || sound) && <Transforms clip={(picture ?? sound)!} />}
 
+      {picture && <CropCard clip={picture} />}
+
+      {layered && <MaskCard clip={layered} mask={layered.mask ?? null} />}
+
       {videoPart && (videoEffects.length > 0 || showPicture || showPlace) && (
         <div className="space-y-2">
           {both && hasAudioCards && (
@@ -103,14 +107,6 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
               Картинка
             </h4>
           )}
-          {videoEffects.map((effect) => (
-            <EffectCard
-              key={effect.id}
-              clipId={videoPart.clip.id}
-              effect={effect}
-              ordinal={videoOrdinals.get(effect.id)}
-            />
-          ))}
           {showPicture && layered && (
             <PictureCard
               clip={layered}
@@ -149,12 +145,16 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
               <PlaceFields clip={layered} opacity={false} />
             </Card>
           )}
+          {videoEffects.map((effect) => (
+            <EffectCard
+              key={effect.id}
+              clipId={videoPart.clip.id}
+              effect={effect}
+              ordinal={videoOrdinals.get(effect.id)}
+            />
+          ))}
         </div>
       )}
-
-      {picture && <CropCard clip={picture} />}
-
-      {layered && <MaskCard clip={layered} mask={layered.mask ?? null} />}
 
       {audioPart && (showSound || audioEffects.length > 0) && (
         <div className="space-y-2">
@@ -918,9 +918,6 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
           <X size={13} />
         </button>
       </div>
-      {effect.type === 'stabilize' && effect.on && (
-        <StabilizeState clipId={clipId} effect={effect} />
-      )}
       {!folded && (
         // Выключенный эффект настраивать можно, но видно, что он не действует.
         <div className={`space-y-2.5 border-t border-line-soft px-3 py-2.5 ${effect.on ? '' : 'opacity-50'}`}>
@@ -1135,55 +1132,141 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
               </div>
             )
           })}
+          {effect.type === 'stabilize' && <StabilizeApply clipId={clipId} effect={effect} />}
         </div>
       )}
     </div>
   )
 }
 
+type StabilizeUiStatus = {
+  state: 'idle' | 'working' | 'ready' | 'error' | 'missing'
+  progress?: number
+  error?: string
+}
+
 /**
- * Фоновый наблюдатель стабилизатора: спрашивает статус, пока не сосчитается
- * ровная копия, и обновляет кадр. Прогресс показывается в общей очереди
- * (карточка при этом не прыгает по высоте).
+ * Явная кнопка применения стабилизатора: пока пользователь крутит ползунки,
+ * тяжёлый двухпроходный просчёт не запускается. После нажатия прогресс
+ * показывается прямо на самой кнопке (ничего не отправляется в общую очередь).
  */
-function StabilizeState({ clipId, effect }: { clipId: string; effect: ClipEffect }) {
+function StabilizeApply({ clipId, effect }: { clipId: string; effect: ClipEffect }) {
   const clip = useCompose((state) => state.findClip(clipId)?.clip)
   const bumpRefresh = useCompose((state) => state.bumpRefresh)
   const source = clip?.source ?? ''
-  // Все настройки одной строкой: сменилась любая — это другая копия.
   const settings = JSON.stringify(effect.params)
   const active =
     Number(effect.params.shakiness ?? 0) > 0 ||
     Number(effect.params.smoothing ?? 0) > 0 ||
     Number(effect.params.tripod ?? 0) >= 0.5
 
+  const [status, setStatus] = useState<StabilizeUiStatus>({ state: 'idle' })
+
   useEffect(() => {
-    if (!source || !active) return
+    if (!source || !active) {
+      setStatus({ state: 'idle' })
+      return
+    }
     let alive = true
     let timer: ReturnType<typeof setTimeout> | null = null
-    let last = ''
-    const ask = async () => {
+    let wasWorking = false
+
+    const poll = async () => {
       try {
-        const next = await api.stabilizeStatus(source, JSON.parse(settings))
+        const next = await api.stabilizeStatus(source, JSON.parse(settings), false)
         if (!alive) return
-        // Только что досчиталось — кадр надо собрать по ровной копии.
-        if (next.state === 'ready' && last && last !== 'ready') bumpRefresh()
-        last = next.state
-        if (next.state === 'working') timer = setTimeout(ask, 1000)
-      } catch {
-        if (alive) timer = setTimeout(ask, 3000)
+        setStatus(next)
+        if (next.state === 'working') {
+          wasWorking = true
+          timer = setTimeout(poll, 800)
+        } else if (next.state === 'ready' && wasWorking) {
+          bumpRefresh()
+        }
+      } catch (err) {
+        if (!alive) return
+        setStatus({ state: 'error', error: err instanceof Error ? err.message : 'Ошибка проверки' })
       }
     }
-    // Ползунок двигают — спрашиваем, когда отпустили: каждая настройка —
-    // это новый обсчёт.
-    timer = setTimeout(ask, 600)
+
+    void poll()
     return () => {
       alive = false
       if (timer) clearTimeout(timer)
     }
   }, [source, settings, active, bumpRefresh])
 
-  return null
+  const apply = async () => {
+    if (!source || !active || !effect.on || status.state === 'working') return
+    setStatus({ state: 'working', progress: 0 })
+    try {
+      const next = await api.stabilizeStatus(source, JSON.parse(settings), true)
+      setStatus(next)
+      if (next.state === 'ready') {
+        bumpRefresh()
+        return
+      }
+      if (next.state !== 'working') return
+      const poll = async () => {
+        try {
+          const cur = await api.stabilizeStatus(source, JSON.parse(settings), false)
+          const nowClip = useCompose.getState().findClip(clipId)?.clip
+          const nowFx = nowClip?.effects?.find((item) => item.id === effect.id)
+          if (!nowClip || !nowFx || nowClip.source !== source || JSON.stringify(nowFx.params) !== settings) {
+            return
+          }
+          setStatus(cur)
+          if (cur.state === 'working') {
+            setTimeout(poll, 800)
+          } else if (cur.state === 'ready') {
+            bumpRefresh()
+          }
+        } catch (err) {
+          setStatus({ state: 'error', error: err instanceof Error ? err.message : 'Ошибка стабилизации' })
+        }
+      }
+      setTimeout(poll, 800)
+    } catch (err) {
+      setStatus({ state: 'error', error: err instanceof Error ? err.message : 'Ошибка стабилизации' })
+    }
+  }
+
+  if (status.state === 'working') {
+    return (
+      <Button disabled className="h-8 w-full text-[12px]">
+        Применение… {Math.round((status.progress ?? 0) * 100)}%
+      </Button>
+    )
+  }
+  if (status.state === 'ready') {
+    return (
+      <Button disabled className="h-8 w-full text-[12px]">
+        Применено
+      </Button>
+    )
+  }
+  if (status.state === 'error') {
+    return (
+      <Button
+        tone="primary"
+        disabled={!active || !effect.on || !source}
+        title={status.error}
+        onClick={() => void apply()}
+        className="h-8 w-full text-[12px]"
+      >
+        Применить эффект (повторить)
+      </Button>
+    )
+  }
+  return (
+    <Button
+      tone="primary"
+      disabled={!active || !effect.on || !source}
+      onClick={() => void apply()}
+      className="h-8 w-full text-[12px]"
+    >
+      Применить эффект
+    </Button>
+  )
 }
 
 /**

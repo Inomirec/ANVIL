@@ -338,8 +338,6 @@ async def _make(source: str, settings: Settings) -> None:
 
 
 def _start(source: str, settings: Settings) -> asyncio.Task[None]:
-    from . import jobs
-
     key = str(target_for(source, settings))
     running = _tasks.get(key)
     if running and not running.done():
@@ -357,7 +355,7 @@ def _start(source: str, settings: Settings) -> asyncio.Task[None]:
             await _make(source, settings)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 — причину покажем в очереди
+        except Exception as exc:  # noqa: BLE001 — причину покажем на кнопке в карточке
             _errors[key] = str(exc)
         finally:
             _tasks.pop(key, None)
@@ -366,34 +364,11 @@ def _start(source: str, settings: Settings) -> asyncio.Task[None]:
         _sweep()
     task = asyncio.get_running_loop().create_task(job())
     _tasks[key] = task
-
-    async def _watch(ctx) -> None:
-        ctx.note("Стабилизация видео в фоне")
-        while not task.done():
-            ctx.report(_progress.get(key, 0.0))
-            await asyncio.sleep(0.3)
-        try:
-            await task
-        except asyncio.CancelledError:
-            return
-        if key in _errors:
-            raise RuntimeError(_errors[key])
-        ctx.report(1.0)
-
-    with contextlib.suppress(Exception):
-        jobs.manager.submit(
-            kind="stabilize",
-            title=f"Стабилизация: {Path(source).name}",
-            runner=_watch,
-            pool="download",
-            source=source,
-            meta={"stabilize": True, "ephemeral": True},
-        )
     return task
 
 
-def ready(source: str, settings: Settings) -> Path | None:
-    """Готовая ровная копия или ``None``. Если её нет и стабилизатор активен — начинает считать."""
+def ready(source: str, settings: Settings, *, start: bool = False) -> Path | None:
+    """Готовая ровная копия или ``None``. Фоновый обсчёт запускается только при ``start=True``."""
     if not settings.active():
         return None
     try:
@@ -403,7 +378,8 @@ def ready(source: str, settings: Settings) -> Path | None:
     if target.exists():
         _touch(target)
         return target
-    if str(target) not in _errors:
+    if start:
+        _errors.pop(str(target), None)
         _start(source, settings)
     return None
 

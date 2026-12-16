@@ -1850,7 +1850,13 @@ export function ComposeTimeline({
               }}
             />
             {/* Головки игл — на линейке, сами иглы — по дорожкам ниже. */}
-            <PlayheadLine scale={scale} head />
+            <PlayheadLine
+              scale={scale}
+              head
+              onGrab={() => {
+                drag.current = { kind: 'playhead' }
+              }}
+            />
             {cue !== null && (
               <div
                 className="pointer-events-none absolute top-0 z-20 h-full w-px bg-white/85"
@@ -2396,6 +2402,16 @@ function PlayheadLine({
   onContextMenu?: (event: React.MouseEvent) => void
 }) {
   const playhead = useCompose((state) => state.playhead)
+  const [overKey, setOverKey] = useState(false)
+
+  const keyDiamondAt = (x: number, y: number): HTMLElement | null => {
+    const hits = document.elementsFromPoint(x, y)
+    for (const el of hits) {
+      if (el instanceof HTMLElement && el.dataset.keyDiamond === '1') return el
+    }
+    return null
+  }
+
   return (
     <div
       className="pointer-events-none absolute top-0 z-20 h-full w-px bg-danger"
@@ -2404,20 +2420,73 @@ function PlayheadLine({
       {head && <div className="-ml-[5px] h-2.5 w-2.5 rounded-b-sm bg-danger" />}
       {onGrab && (
         <div
+          onMouseMove={(event) => {
+            if (head) return
+            const hit = Boolean(keyDiamondAt(event.clientX, event.clientY))
+            setOverKey((was) => (was === hit ? was : hit))
+          }}
+          onMouseLeave={() => {
+            if (!head && overKey) setOverKey(false)
+          }}
           onMouseDown={(event) => {
             if (event.button !== 0) return
+            if (!head) {
+              const diamond = keyDiamondAt(event.clientX, event.clientY)
+              if (diamond) {
+                event.preventDefault()
+                event.stopPropagation()
+                diamond.dispatchEvent(
+                  new MouseEvent('mousedown', {
+                    bubbles: true,
+                    cancelable: true,
+                    button: event.button,
+                    buttons: event.buttons,
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                    shiftKey: event.shiftKey,
+                    ctrlKey: event.ctrlKey,
+                    metaKey: event.metaKey,
+                    altKey: event.altKey,
+                  }),
+                )
+                return
+              }
+            }
             event.preventDefault()
             event.stopPropagation()
             onGrab(event)
           }}
           onContextMenu={(event) => {
+            if (!head) {
+              const diamond = keyDiamondAt(event.clientX, event.clientY)
+              if (diamond) {
+                event.preventDefault()
+                event.stopPropagation()
+                diamond.dispatchEvent(
+                  new MouseEvent('contextmenu', {
+                    bubbles: true,
+                    cancelable: true,
+                    button: 2,
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                  }),
+                )
+                return
+              }
+            }
             if (!onContextMenu) return
             event.preventDefault()
             event.stopPropagation()
             onContextMenu(event)
           }}
-          title="Нажмите — выбрать клип под иглой · потяните — сдвинуть иглу"
-          className="pointer-events-auto absolute inset-y-0 -left-[5px] w-[11px] cursor-ew-resize"
+          title={
+            head
+              ? 'Потяните — сдвинуть иглу без сброса выделения'
+              : 'Нажмите — выбрать клип под иглой · потяните — сдвинуть иглу'
+          }
+          className={`pointer-events-auto absolute inset-y-0 -left-[5px] w-[11px] ${
+            !head && overKey ? 'cursor-pointer' : 'cursor-ew-resize'
+          }`}
         />
       )}
     </div>

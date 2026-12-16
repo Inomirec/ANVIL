@@ -4,6 +4,7 @@ import {
   groupOf,
   isKeyed,
   KEY_NEAR,
+  keyPlayhead,
   keyTimes,
   shownAt,
   type AnimGroup,
@@ -199,7 +200,7 @@ export function KeyButtons({ clip }: { clip: ComposeClip }) {
         type="button"
         className={button}
         disabled={before === undefined}
-        onClick={() => before !== undefined && setPlayhead(clip.start + before)}
+        onClick={() => before !== undefined && setPlayhead(keyPlayhead(clip, before))}
         title={`${group.label}: к предыдущему ключу`}
       >
         <ChevronLeft size={14} />
@@ -226,7 +227,7 @@ export function KeyButtons({ clip }: { clip: ComposeClip }) {
         type="button"
         className={button}
         disabled={after === undefined}
-        onClick={() => after !== undefined && setPlayhead(clip.start + after)}
+        onClick={() => after !== undefined && setPlayhead(keyPlayhead(clip, after))}
         title={`${group.label}: к следующему ключу`}
       >
         <ChevronRight size={14} />

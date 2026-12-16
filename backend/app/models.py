@@ -793,6 +793,7 @@ class StabilizeRequest(BaseModel):
 
     source: str
     params: dict[str, float | str] = Field(default_factory=dict)
+    start: bool = False
 
 
 class ComposeFrameRequest(ComposeModel):

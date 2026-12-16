@@ -71,6 +71,16 @@ export type Anim = Record<string, AnimKey[]>
  */
 export const KEY_NEAR = 0.008
 
+/**
+ * Позиция иглы для перехода на ключ клипа: если ключ стоит прямо на правом
+ * краю (``t == duration``), отступаем внутрь клипа на 2 мс, чтобы сам клип и
+ * его маска оставались в кадре, при этом ключ всё ещё попадает в ``KEY_NEAR``.
+ */
+export function keyPlayhead(clip: { start: number; duration: number }, t: number): number {
+  const maxT = Math.max(0, clip.duration - 0.002)
+  return clip.start + Math.min(Math.max(0, t), maxT)
+}
+
 export interface AnimGroup {
   id: string
   label: string

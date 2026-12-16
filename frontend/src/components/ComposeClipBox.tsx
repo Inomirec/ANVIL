@@ -7,7 +7,7 @@ import { Link2, Music2, Type, VolumeX } from 'lucide-react'
 import { api } from '../lib/api'
 import { plural, timecode } from '../lib/format'
 import { useFrames } from '../lib/scenes'
-import { groupOf, hasKeys, KEY_NEAR, keyTimes, valueAt } from '../composeAnim'
+import { groupOf, hasKeys, KEY_NEAR, keyPlayhead, keyTimes, valueAt } from '../composeAnim'
 import { SceneStrip } from './SceneStrip'
 import {
   type ComposeClip,
@@ -207,7 +207,7 @@ export function ClipBox({
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       // Не сдвинули — это было нажатие: игла встаёт на ключ.
-      if (!applied && !event.shiftKey) useCompose.getState().setPlayhead(clip.start + t)
+      if (!applied && !event.shiftKey) useCompose.getState().setPlayhead(keyPlayhead(clip, t))
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -319,6 +319,7 @@ export function ClipBox({
               <button
                 key={t}
                 type="button"
+                data-key-diamond="1"
                 title={`${focusGroup.label}: ключ на ${t.toFixed(2)} с. Нажатие — выбрать и поставить иглу, Shift — добавить к выбранным, протяжка — сдвинуть. Delete — удалить, Ctrl+C / Ctrl+V — скопировать и вставить от иглы`}
                 onMouseDown={(event) => grabKey(event, t)}
                 onContextMenu={(event) => {
@@ -330,11 +331,15 @@ export function ClipBox({
                   }
                   setKeyMenu({ x: event.clientX, y: event.clientY })
                 }}
-                className={`absolute bottom-0.5 z-10 h-3 w-3 -translate-x-1/2 rotate-45 border hover:bg-white ${
-                  chosen ? 'border-accent bg-white ring-2 ring-accent/60' : 'border-base bg-accent-soft'
-                }`}
+                className="group/key absolute bottom-0 z-[15] flex h-4 w-4 -translate-x-1/2 cursor-pointer items-end justify-center pb-0.5"
                 style={{ left: Math.min(Math.max(t * scale, 6), box - 6) }}
-              />
+              >
+                <span
+                  className={`pointer-events-none block h-2.5 w-2.5 rotate-45 border group-hover/key:bg-white ${
+                    chosen ? 'border-accent bg-white ring-2 ring-accent/60' : 'border-base bg-accent-soft'
+                  }`}
+                />
+              </button>
             )
           })}
       {keyMenu && createPortal(<KeyMenu at={keyMenu} onClose={() => setKeyMenu(null)} />, document.body)}
