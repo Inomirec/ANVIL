@@ -124,6 +124,8 @@ export interface ComposeClip {
   flipV?: boolean
   /** Поворот по часовой стрелке: 0, 90, 180, 270. */
   rotate?: number
+  /** Произвольный поворот по своей оси (для надписей и заливок), в градусах. */
+  angle?: number
   /** Играть задом наперёд. */
   reverse?: boolean
   /** Маска — прямоугольник или овал. */
@@ -300,6 +302,7 @@ export const TEXT_DEFAULTS = {
   boxPad: 0.02,
   boxRadius: 0,
   align: 'center' as const,
+  angle: 0,
 }
 
 export interface TimelineMarker {
@@ -1017,6 +1020,7 @@ function normalize(input: unknown): Saved {
         size: clip.size ?? 1,
         x: clip.x ?? 0.5,
         y: clip.y ?? 0.5,
+        angle: clip.angle ?? 0,
         color: clip.color ?? '#000000',
         sizeY: clip.sizeY ?? 0,
         ratio: clip.ratio ?? 0,
@@ -2952,7 +2956,8 @@ export const useCompose = create<State>((set, get) => ({
       y: 0.5,
       size: 1,
       sizeY: 0,
-      anim: withoutGroup(clip.anim, ['x', 'y', 'size', 'sizeY']),
+      angle: 0,
+      anim: withoutGroup(clip.anim, ['x', 'y', 'size', 'sizeY', 'angle']),
     })
   },
 

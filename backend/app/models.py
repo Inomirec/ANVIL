@@ -613,6 +613,8 @@ class ComposeClip(ComposeModel):
     flip_v: bool = False
     #: Повернуть по часовой стрелке: 0, 90, 180 или 270 градусов.
     rotate: int = Field(default=0, ge=0, le=270)
+    #: Произвольный поворот по своей оси (для надписей и заливок), в градусах.
+    angle: float = Field(default=0.0, ge=-3600.0, le=3600.0)
     #: Играть задом наперёд — и картинку, и звук.
     reverse: bool = False
     #: Ключи анимации по показателям: ``{"x": [...], "cropLeft": [...]}``.

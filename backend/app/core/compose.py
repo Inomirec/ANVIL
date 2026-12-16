@@ -292,6 +292,27 @@ def animated(clip: ComposeClip) -> bool:
     return clip.kind in {"video", "image", "color"} and anim.animated(clip, *PLACE_FIELDS)
 
 
+def _rotate_fill_filter(clip: ComposeClip, width: int, height: int, skip: float) -> str:
+    """Поворот заливки по своей оси (статичный или по ключам) с прозрачными полями."""
+    if clip.kind != "color":
+        return ""
+    if not anim.animated(clip, "angle") and abs(clip.angle) <= 1e-4:
+        return ""
+    pad = ",format=rgba,pad=iw+2:ih+2:1:1:color=black@0"
+    if anim.animated(clip, "angle"):
+        moment = f"(t+{skip:.4f})"
+        a_expr = f"({anim.expression(clip, 'angle', moment)})*PI/180"
+        if anim.animated(clip, "size", "sizeY"):
+            max_w = max([clip.size, *(k.v for k in clip.anim.get("size", []))])
+            base_h = clip.size_y if clip.size_y > 0 else clip.size
+            max_h = max([base_h, *(k.v for k in clip.anim.get("sizeY", []))])
+            diag = _even(int(math.ceil(math.hypot(width * max_w, height * max_h))) + 6)
+            return f"{pad},rotate='{a_expr}':ow={diag}:oh={diag}:c=black@0:bilinear=1"
+        return f"{pad},rotate='{a_expr}':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=black@0:bilinear=1"
+    rad = math.radians(clip.angle)
+    return f"{pad},rotate={rad:.6f}:ow='rotw({rad:.6f})':oh='roth({rad:.6f})':c=black@0:bilinear=1"
+
+
 def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: float) -> str:
     """Размер по ключам, кадр за кадром.
 
@@ -302,6 +323,7 @@ def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float
     size = anim.expression(clip, "size", moment)
     tall = anim.expression(clip, "sizeY", moment)
     if clip.kind == "color":
+        rot = _rotate_fill_filter(clip, width, height, skip)
         if clip.fill_image:
             # Картинка заливки нарисована под размер без ключей — вместе с
             # запасом под тень растягиваем её в той же пропорции.
@@ -309,12 +331,12 @@ def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float
             base_h = max(clip.size_y if clip.size_y > 0 else clip.size, 1e-3)
             return (
                 f"format=rgba,scale=w='max(2,trunc(iw*({size})/{base_w:.5f}/2)*2)'"
-                f":h='max(2,trunc(ih*({tall})/{base_h:.5f}/2)*2)':eval=frame,setsar=1,fps={rate(fps)}"
+                f":h='max(2,trunc(ih*({tall})/{base_h:.5f}/2)*2)':eval=frame{rot},setsar=1,fps={rate(fps)}"
             )
         # У сплошного цвета формы нет — он занимает место целиком.
         return (
             f"scale=w='max(2,trunc({width}*({size})/2)*2)':h='max(2,trunc({height}*({tall})/2)*2)'"
-            f":eval=frame,setsar=1,fps={rate(fps)}"
+            f":eval=frame{rot},setsar=1,fps={rate(fps)}"
         )
     return (
         f"scale=w='max(2,trunc({width}*({size})/2)*2)':h='max(2,trunc({height}*({tall})/2)*2)'"
@@ -330,6 +352,8 @@ def is_placed(clip: ComposeClip) -> bool:
         # У надписи двигается сам текст внутри слоя, а слой всегда во весь
         # кадр: иначе буквы пришлось бы масштабировать вместе с ним.
         return False
+    if clip.kind == "color" and (abs(clip.angle) > 1e-4 or anim.animated(clip, "angle")):
+        return True
     if is_decorated_fill(clip):
         # Украшенная заливка — готовая картинка своего размера. Вписывать её
         # в кадр с полями нельзя: рамка и тень оказались бы не на месте.
@@ -390,6 +414,34 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
             )
         if clip.text_image:
             return f"format=gbrap,setsar=1,fps={rate(fps)}"
+        if abs(clip.angle) > 1e-4 or anim.animated(clip, "angle"):
+            moment = f"(t+{skip:.4f})"
+            x_expr = anim.expression(clip, "x", moment) if anim.animated(clip, "x") else f"{clip.x:.5f}"
+            y_expr = anim.expression(clip, "y", moment) if anim.animated(clip, "y") else f"{clip.y:.5f}"
+            a_expr = (
+                f"({anim.expression(clip, 'angle', moment)})*PI/180"
+                if anim.animated(clip, "angle")
+                else f"{math.radians(clip.angle):.6f}"
+            )
+            centered_anim = {k: v for k, v in clip.anim.items() if k not in ("x", "y", "angle")}
+            centered = clip.model_copy(update={"x": 0.5, "y": 0.5, "angle": 0.0, "anim": centered_anim})
+            inner = (
+                text_layers(centered, width, height, skip).removesuffix(",format=yuva420p")
+                if text_layered(centered)
+                else text_filter(centered, width, height, skip)
+            )
+            size_s = _even(int(math.ceil(math.hypot(width, height))) + 4)
+            pad_x = round((size_s - width) / 2.0)
+            pad_y = round((size_s - height) / 2.0)
+            rtag = "trot" + hashlib.sha1(clip.id.encode("utf-8")).hexdigest()[:8]
+            return (
+                f"split=2[{rtag}bg][{rtag}fg];"
+                f"[{rtag}fg]{inner},format=rgba,pad={size_s}:{size_s}:{pad_x}:{pad_y}:color=black@0,"
+                f"rotate='{a_expr}':c=black@0:bilinear=1[{rtag}rot];"
+                f"[{rtag}bg][{rtag}rot]overlay=x='round({width}*({x_expr})-{size_s / 2:.1f})'"
+                f":y='round({height}*({y_expr})-{size_s / 2:.1f})':eval=frame:format=auto,"
+                f"setsar=1,fps={rate(fps)}"
+            )
         if text_layered(clip):
             return f"{text_layers(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
         return f"{text_filter(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
@@ -398,7 +450,7 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
         return fit_filter(width, height, fps) + zoom_filter(clip, width, height)
 
     if clip.kind == "color" and clip.fill_image:
-        return f"format=rgba,setsar=1,fps={rate(fps)}"
+        return f"format=rgba{_rotate_fill_filter(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
 
     box_w, box_h = clip_box(clip, width, height)
     parts: list[str] = []
@@ -408,7 +460,7 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
     # вписывать его с полями бессмысленно. Картинка и ролик форму сохраняют —
     # растянутое лицо человек точно не заказывал.
     fit = "" if clip.kind == "color" else ":force_original_aspect_ratio=decrease"
-    parts.append(f"scale={box_w}:{box_h}{fit}:flags=lanczos")
+    parts.append(f"scale={box_w}:{box_h}{fit}:flags=lanczos" + _rotate_fill_filter(clip, width, height, skip))
     parts.append("setsar=1")
     parts.append(f"fps={rate(fps)}")
     return ",".join(parts)
@@ -811,7 +863,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
 
     base_px = max(1.0, height * clip.font_size)
     step = fonts.line_height(where)
-    ascent_r = fonts.ascent_ratio(where)
+    baseline_r = fonts.baseline_ratio(where)
     line_steps: list[float] = []
     line_widths: list[float] = []
     for runs, max_frac in zip(line_runs, line_max_sizes):
@@ -832,7 +884,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
 
     for line_no, (runs, lw, lh, max_frac) in enumerate(zip(line_runs, line_widths, line_steps, line_max_sizes)):
         tallest_px = max(1.0, height * max_frac)
-        baseline_y = cur_y + (lh - tallest_px) / 2.0 + tallest_px * ascent_r
+        baseline_y = cur_y + tallest_px * baseline_r
         cur_y += lh
         cursor_x = (
             center_x
@@ -847,7 +899,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             if piece.strip():
                 placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sz_frac, b_idx))
                 block_xs.extend((cursor_x, cursor_x + run_w))
-                block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, 1.0 - ascent_r)))
+                block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, step - baseline_r)))
                 if b_idx is not None:
                     line_boxes.setdefault((line_no, b_idx), []).append((cursor_x, run_w, px_r, piece, baseline_y))
             cursor_x += run_w
@@ -1811,7 +1863,7 @@ def text_still(clip: ComposeClip) -> bool:
     Непрозрачность и затухания не в счёт: они ложатся на готовый слой.
     """
     return bool(clip.text.strip()) and not any(
-        anim.animated(clip, field) for field in ("x", "y", "fontSize")
+        anim.animated(clip, field) for field in ("x", "y", "fontSize", "angle")
     )
 
 
@@ -1828,10 +1880,106 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v3", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v4", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
+
+
+async def _text_width_px(clip: ComposeClip, height: int) -> float:
+    """Максимальная ширина строки надписи в пикселях кадра (для центра поворота при left/right)."""
+    where = fonts.path_for(clip.font, clip.bold, clip.italic)
+    raw = clip.text.replace(CARRIAGE_RETURN + LINE_FEED, LINE_FEED).replace(CARRIAGE_RETURN, LINE_FEED)
+    text = fonts.fit_glyphs(raw, fonts.glyph_swaps(where)) if where else raw
+    if not where or not text.strip():
+        return 0.0
+    if has_rich_text(clip):
+        char_sizes = [clip.font_size] * len(text)
+        for span in clip.text_spans:
+            for pos in range(max(0, span.start), min(len(text), span.end)):
+                if span.font_size > 1e-6:
+                    char_sizes[pos] = span.font_size
+        for item in clip.highlights:
+            if abs(item.size - 1.0) > 1e-4:
+                for pos in range(max(0, item.start), min(len(text), item.end)):
+                    char_sizes[pos] = char_sizes[pos] * item.size
+        pieces: list[str] = []
+        seen: set[str] = set()
+        line_runs: list[list[tuple[str, float]]] = []
+        offset = 0
+        for line in text.split(LINE_FEED):
+            runs: list[tuple[str, float]] = []
+            if line:
+                start = 0
+                cur = round(char_sizes[offset], 6)
+                for i in range(1, len(line) + 1):
+                    nxt = round(char_sizes[offset + i], 6) if i < len(line) else None
+                    if nxt != cur:
+                        piece = line[start:i]
+                        runs.append((piece, cur))
+                        if piece not in seen:
+                            seen.add(piece)
+                            pieces.append(piece)
+                        if nxt is not None:
+                            start = i
+                            cur = nxt
+            line_runs.append(runs)
+            offset += len(line) + 1
+        widths = await _advances(where, pieces) if pieces else []
+        if widths is None:
+            return 0.0
+        adv = dict(zip(pieces, widths))
+        return max(
+            (sum(adv.get(p, 0.0) * max(4.0, height * sz) for p, sz in runs) for runs in line_runs),
+            default=0.0,
+        )
+    lines = [line for line in text.split(LINE_FEED) if line]
+    if not lines:
+        return 0.0
+    widths = await _advances(where, lines)
+    if widths is None:
+        return 0.0
+    px = max(4.0, height * clip.font_size)
+    return max(w * px for w in widths)
+
+
+async def _text_chain_for(clip: ComposeClip, width: int, height: int) -> str:
+    """Фильтр неподвижной надписи (с поддержкой поворота ``clip.angle`` вокруг её середины)."""
+    async def _unrotated(item: ComposeClip) -> str:
+        if has_rich_text(item):
+            return await _rich_text_chain(item, width, height)
+        if text_layered(item):
+            return text_layers(item, width, height).removesuffix(",format=yuva420p")
+        return text_filter(item, width, height)
+
+    if abs(clip.angle) <= 1e-4:
+        return await _unrotated(clip)
+
+    px = clip.x * width
+    py = clip.y * height
+    draw_x = 0.5
+    if clip.align != "center":
+        tw = await _text_width_px(clip, height)
+        if clip.align == "left":
+            px = clip.x * width + tw / 2.0
+            draw_x = 0.5 - (tw / 2.0) / width
+        else:
+            px = clip.x * width - tw / 2.0
+            draw_x = 0.5 + (tw / 2.0) / width
+
+    centered = clip.model_copy(update={"x": draw_x, "y": 0.5, "angle": 0.0})
+    inner = await _unrotated(centered)
+    size_s = _even(int(math.ceil(math.hypot(width, height))) + 4)
+    pad_x = round((size_s - width) / 2.0)
+    pad_y = round((size_s - height) / 2.0)
+    rad = math.radians(clip.angle)
+    rtag = "trot" + hashlib.sha1(clip.id.encode("utf-8")).hexdigest()[:8]
+    return (
+        f"split=2[{rtag}bg][{rtag}fg];"
+        f"[{rtag}fg]{inner},format=rgba,pad={size_s}:{size_s}:{pad_x}:{pad_y}:color=black@0,"
+        f"rotate={rad:.6f}:c=black@0:bilinear=1[{rtag}rot];"
+        f"[{rtag}bg][{rtag}rot]overlay=x={round(px - size_s / 2.0)}:y={round(py - size_s / 2.0)}:format=auto"
+    )
 
 
 #: Сколько картинок надписей рисовать одним запуском ffmpeg.
@@ -1860,16 +2008,7 @@ async def _render_texts(clips: list[ComposeClip], width: int, height: int) -> No
         ]
         outputs: list[str] = []
         written: list[tuple[Path, Path]] = []
-        chains = await asyncio.gather(*(
-            _rich_text_chain(clip, width, height)
-            if has_rich_text(clip)
-            else asyncio.sleep(0, result=(
-                text_layers(clip, width, height).removesuffix(",format=yuva420p")
-                if text_layered(clip)
-                else text_filter(clip, width, height)
-            ))
-            for _, clip in part
-        ))
+        chains = await asyncio.gather(*(_text_chain_for(clip, width, height) for _, clip in part))
         for number, ((target, clip), chain) in enumerate(zip(part, chains)):
             graph.append(f"[i{number}]{chain},format=rgba[o{number}]")
             # Своё временное имя: тот же файл мог рисовать и соседний запрос.
@@ -1920,15 +2059,7 @@ async def _render_text(clip: ComposeClip, width: int, height: int) -> Path:
     async with _lock_for(target):
         if target.exists():
             return target
-        chain = (
-            await _rich_text_chain(clip, width, height)
-            if has_rich_text(clip)
-            else (
-                text_layers(clip, width, height).removesuffix(",format=yuva420p")
-                if text_layered(clip)
-                else text_filter(clip, width, height)
-            )
-        )
+        chain = await _text_chain_for(clip, width, height)
         process = await asyncio.create_subprocess_exec(
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"color=c=black@0:s={width}x{height}:d=0.04,format=yuva420p",

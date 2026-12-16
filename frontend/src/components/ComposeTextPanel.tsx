@@ -1024,8 +1024,32 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
     <div className="space-y-3.5">
       <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-faint">Надпись</h3>
 
-      {/* Положение числами, с часиками: надпись можно вести по кадру. */}
+      {/* Положение и поворот числами, с часиками: надпись можно вести и крутить по кадру. */}
       <PlaceFields clip={clip} size={false} />
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <SliderNumber
+            label="Поворот"
+            value={Math.round((shownAt(v, playhead).angle ?? 0) * 10) / 10}
+            min={-180}
+            max={180}
+            step={1}
+            unit="°"
+            entryLimits={[-3600, 3600]}
+            reset={0}
+            marks={[
+              { value: -90, label: '-90°', hint: 'влево на 90°' },
+              { value: 0, label: '0°', hint: 'ровно' },
+              { value: 90, label: '90°', hint: 'вправо на 90°' },
+            ]}
+            onChange={(next) => {
+              mark()
+              applyValues(clip.id, { angle: next })
+            }}
+          />
+        </div>
+        <AnimClock clip={clip} group="angle" />
+      </div>
 
       <TextBox
         value={v.text}

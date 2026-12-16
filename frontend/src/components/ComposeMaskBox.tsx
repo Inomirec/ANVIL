@@ -3,7 +3,7 @@ import { clipRect, useCompose, type ClipMask, type ComposeClip } from '../compos
 import { POINTS } from '../composeAnim'
 import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
-import { BoxHandle, BoxOutline, VertexDot } from './BoxOutline'
+import { BoxHandle, BoxOutline, RotateHandle, VertexDot } from './BoxOutline'
 
 /**
  * Маска клипа в окне просмотра: её двигают, тянут и крутят прямо по кадру.
@@ -380,17 +380,10 @@ export function ComposeMaskBox({ clip }: { clip: ComposeClip }) {
   ) : null
 
   const rotateHandle = (
-    <div
-      className="pointer-events-auto absolute z-10 cursor-grab active:cursor-grabbing"
+    <RotateHandle
+      color="var(--color-warn)"
+      unit={unit}
       title="Потяните — повернуть маску (Shift — шаг 15°, двойной клик — сбросить)"
-      style={{
-        left: '50%',
-        top: 0,
-        width: 16,
-        height: 26,
-        transform: `translate(-50%, -100%) scale(${unit})`,
-        transformOrigin: 'bottom center',
-      }}
       onDoubleClick={(event) => {
         event.stopPropagation()
         useCompose.getState().mark()
@@ -406,14 +399,7 @@ export function ComposeMaskBox({ clip }: { clip: ComposeClip }) {
           centerY: area.top + mask.y * area.height,
         }
       }}
-    >
-      <svg className="pointer-events-none block" width={16} height={26} viewBox="0 0 16 26">
-        <line x1="8" y1="11" x2="8" y2="26" stroke="rgba(0,0,0,0.65)" strokeWidth="2" />
-        <line x1="8" y1="11" x2="8" y2="26" stroke="var(--color-warn)" strokeWidth="1" />
-        <circle cx="8" cy="7" r="4" fill="none" stroke="rgba(0,0,0,0.75)" strokeWidth="2" />
-        <circle cx="8" cy="7" r="4" fill="none" stroke="var(--color-warn)" strokeWidth="1.25" />
-      </svg>
-    </div>
+    />
   )
 
   const maskBoxStyle = {

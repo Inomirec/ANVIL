@@ -34,6 +34,7 @@ _PLAIN = {
     "cropBottom": "crop_bottom",
     "opacity": "opacity",
     "fontSize": "font_size",
+    "angle": "angle",
 }
 
 

@@ -3,7 +3,7 @@ import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
 import { moveAxis } from '../lib/moveAxis'
 import { shownAt } from '../composeAnim'
-import { BoxHandle, BoxOutline } from './BoxOutline'
+import { BoxHandle, BoxOutline, RotateHandle } from './BoxOutline'
 import {
   clampPlace,
   clipRect,
@@ -173,6 +173,13 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         anchorX: number
         anchorY: number
         ratio: number
+        startX: number
+        startY: number
+        startW: number
+        startH: number
+        signX: number
+        signY: number
+        rad: number
       }
     | {
         kind: 'edge'
@@ -180,6 +187,17 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         frameH: number
         side: 'x' | 'y'
         anchor: number
+        startX: number
+        startY: number
+        startW: number
+        startH: number
+        sign: number
+        rad: number
+      }
+    | {
+        kind: 'rotate'
+        centerX: number
+        centerY: number
       }
     | null
   >(null)
@@ -204,6 +222,8 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
   // отрезано меньше.
   const middleX = clip.x + (imageW * (cl - cr)) / 2
   const middleY = clip.y + (imageH * (ct - cb)) / 2
+  const angle = clip.kind === 'color' ? (clip.angle ?? 0) : 0
+  const rad = (angle * Math.PI) / 180
 
   useEffect(() => {
     const move = (event: MouseEvent) => {
@@ -217,6 +237,15 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
       const guidesY = [...guides, ...others.y]
       const area = box.current?.parentElement?.getBoundingClientRect()
       if (!area) return
+
+      if (current.kind === 'rotate') {
+        let deg = (Math.atan2(event.clientY - current.centerY, event.clientX - current.centerX) * 180) / Math.PI + 90
+        deg = ((((deg + 180) % 360) + 360) % 360) - 180
+        if (event.shiftKey) deg = Math.round(deg / 15) * 15
+        else deg = Math.round(deg * 2) / 2
+        state.applyValues(clip.id, { angle: deg })
+        return
+      }
 
       if (current.kind === 'move') {
         // Прилипают и края клипа, и его середина: выравнивают то по краю
@@ -245,6 +274,41 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
       const atY = (event.clientY - area.top) / current.frameH
 
       if (current.kind === 'corner') {
+        if (Math.abs(current.rad) > 1e-4) {
+          const dx = event.clientX - (area.left + current.startX * area.width)
+          const dy = event.clientY - (area.top + current.startY * area.height)
+          const cos = Math.cos(current.rad)
+          const sin = Math.sin(current.rad)
+          const lx = dx * cos + dy * sin
+          const ly = -dx * sin + dy * cos
+          const anchorLx = -current.signX * ((current.startW * current.frameW) / 2)
+          const anchorLy = -current.signY * ((current.startH * current.frameH) / 2)
+          const ratioPx = (current.startH * current.frameH) / Math.max(1, current.startW * current.frameW)
+          const newWpx = Math.max(
+            MIN_SIZE * current.frameW,
+            Math.max(Math.abs(lx - anchorLx), Math.abs(ly - anchorLy) / (ratioPx || 1)),
+          )
+          const newHpx = newWpx * (ratioPx || 1)
+          const dirX = lx >= anchorLx ? 1 : -1
+          const dirY = ly >= anchorLy ? 1 : -1
+          const dLx = anchorLx + (dirX * newWpx) / 2
+          const dLy = anchorLy + (dirY * newHpx) / 2
+          const dFx = dLx * cos - dLy * sin
+          const dFy = dLx * sin + dLy * cos
+          const fullW = newWpx / current.frameW
+          const fullH = newHpx / current.frameH
+          const free = clip.sizeY && clip.sizeY > 0
+          state.placeClip(
+            clip.id,
+            clampPlace({
+              size: free ? fullW : rectToSize(fullW, fullH),
+              sizeY: free ? fullH : 0,
+              x: current.startX + dFx / current.frameW,
+              y: current.startY + dFy / current.frameH,
+            }),
+          )
+          return
+        }
         // Уголок тянет обе стороны и сохраняет форму рамки. Противоположный
         // уголок при этом стоит на месте. Тянущийся угол прилипает к сетке:
         // попасть в её линию на глаз почти невозможно, а подогнать размер под
@@ -279,6 +343,47 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
 
       // Край тянет одну сторону: с этого мгновения у клипа своя форма, и
       // высоту надо хранить отдельно. Противоположный край не двигается.
+      if (Math.abs(current.rad) > 1e-4) {
+        const dx = event.clientX - (area.left + current.startX * area.width)
+        const dy = event.clientY - (area.top + current.startY * area.height)
+        const cos = Math.cos(current.rad)
+        const sin = Math.sin(current.rad)
+        const lx = dx * cos + dy * sin
+        const ly = -dx * sin + dy * cos
+        if (current.side === 'x') {
+          const anchorL = -current.sign * ((current.startW * current.frameW) / 2)
+          const newWpx = Math.max(MIN_SIZE * current.frameW, Math.abs(lx - anchorL))
+          const dir = lx >= anchorL ? 1 : -1
+          const dLx = anchorL + (dir * newWpx) / 2
+          const dFx = dLx * cos
+          const dFy = dLx * sin
+          state.placeClip(
+            clip.id,
+            clampPlace({
+              size: newWpx / current.frameW,
+              sizeY: current.startH,
+              x: current.startX + dFx / current.frameW,
+              y: current.startY + dFy / current.frameH,
+            }),
+          )
+        } else {
+          const anchorL = -current.sign * ((current.startH * current.frameH) / 2)
+          const newHpx = Math.max(MIN_SIZE * current.frameH, Math.abs(ly - anchorL))
+          const dir = ly >= anchorL ? 1 : -1
+          const dLy = anchorL + (dir * newHpx) / 2
+          const dFx = -dLy * sin
+          const dFy = dLy * cos
+          state.placeClip(
+            clip.id,
+            clampPlace({
+              sizeY: newHpx / current.frameH,
+              x: current.startX + dFx / current.frameW,
+              y: current.startY + dFy / current.frameH,
+            }),
+          )
+        }
+        return
+      }
       if (current.side === 'x') {
         const edge = atX + stick([atX], 0, guidesX)
         const size = Math.max(MIN_SIZE, Math.abs(edge - current.anchor))
@@ -364,6 +469,8 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         top: `${(middleY - tall / 2) * 100}%`,
         width: `${wide * 100}%`,
         height: `${tall * 100}%`,
+        transform: angle ? `rotate(${angle}deg)` : undefined,
+        transformOrigin: 'center center',
       }}
       onDoubleClick={reset}
       onMouseDown={(event) => {
@@ -387,6 +494,31 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
         }
       }}
     >
+      {clip.kind === 'color' && (
+        <RotateHandle
+          color="var(--color-accent-soft)"
+          unit={fit.unit}
+          title="Потяните — повернуть заливку (Shift — шаг 15°, двойной клик — сбросить)"
+          onDoubleClick={(event) => {
+            event.stopPropagation()
+            useCompose.getState().mark()
+            useCompose.getState().applyValues(clip.id, { angle: 0 })
+          }}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            event.preventDefault()
+            event.stopPropagation()
+            const rect = box.current?.getBoundingClientRect()
+            if (!rect) return
+            useCompose.getState().mark()
+            drag.current = {
+              kind: 'rotate',
+              centerX: rect.left + rect.width / 2,
+              centerY: rect.top + rect.height / 2,
+            }
+          }}
+        />
+      )}
       {/* Линия рамки — 1px на экране при любом приближении, как и полые ручки. */}
       <BoxOutline
         color="var(--color-accent-soft)"
@@ -408,6 +540,13 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
               anchorX: middleX + (corner.x === 0 ? wide / 2 : -wide / 2),
               anchorY: middleY + (corner.y === 0 ? tall / 2 : -tall / 2),
               ratio: tall / wide,
+              startX: middleX,
+              startY: middleY,
+              startW: wide,
+              startH: tall,
+              signX: corner.x === 0 ? -1 : 1,
+              signY: corner.y === 0 ? -1 : 1,
+              rad,
             }
           },
           'Тяните — клип станет крупнее или мельче, противоположный угол останется на месте',
@@ -433,6 +572,12 @@ export function ComposeFrameBox({ clip, grid }: { clip: ComposeClip; grid: GridK
                 edge.side === 'x'
                   ? clip.x + (edge.x === 0 ? wide / 2 : -wide / 2)
                   : clip.y + (edge.y === 0 ? tall / 2 : -tall / 2),
+              startX: clip.x,
+              startY: clip.y,
+              startW: wide,
+              startH: tall,
+              sign: edge.side === 'x' ? (edge.x === 0 ? -1 : 1) : (edge.y === 0 ? -1 : 1),
+              rad,
             }
           },
           'Тяните — двигается только эта сторона, противоположная стоит на месте',

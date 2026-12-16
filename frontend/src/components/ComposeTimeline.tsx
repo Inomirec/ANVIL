@@ -106,7 +106,15 @@ type Drag =
       stretch?: boolean
     }
   | { kind: 'fade'; id: string; side: 'in' | 'out'; clip: ComposeClip }
-  | { kind: 'playhead' }
+  | {
+      kind: 'playhead'
+      fromX?: number
+      clientX?: number
+      clientY?: number
+      shift?: boolean
+      ctrl?: boolean
+      started?: boolean
+    }
   | {
       kind: 'marker'
       id: string
@@ -473,6 +481,10 @@ export function ComposeTimeline({
       const at = secondsAt(event.clientX)
 
       if (current.kind === 'playhead') {
+        if (current.fromX !== undefined && !current.started) {
+          if (Math.abs(event.clientX - current.fromX) < DRAG_START) return
+          current.started = true
+        }
         // Лёгкое прилипание к краям клипов: метки I и O чаще всего ставят
         // ровно по границе куска, а попасть в неё на глаз невозможно.
         state.setPlayhead(snap(at, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale))
@@ -831,6 +843,31 @@ export function ComposeTimeline({
           state.selectKeys(null)
           setSelectedMarkerId(current.id)
           state.setPlayhead(current.part === 'end' ? (marker.end ?? marker.at) : marker.at)
+        }
+      }
+      if (current?.kind === 'playhead' && current.fromX !== undefined && !current.started) {
+        const state = useCompose.getState()
+        const at = secondsAt(current.clientX!)
+        const row = rowAt(current.clientY!)
+        const track = state.tracks[row]
+        if (track) {
+          const hits = track.clips.filter((clip) => at >= clip.start && at <= clip.start + clip.duration)
+          const hit =
+            hits.find((clip) => state.selected.includes(clip.id)) ??
+            [...hits].sort((a, b) => b.start - a.start)[0]
+          if (hit) {
+            ;(document.activeElement as HTMLElement | null)?.blur?.()
+            if (current.ctrl && state.selected.includes(hit.id)) {
+              const family = withGroups(state.tracks, [hit.id])
+              state.select(state.selected.filter((id) => !family.includes(id)))
+            } else if (current.ctrl || current.shift) {
+              state.select([...new Set([...state.selected, hit.id])])
+            } else {
+              state.select([hit.id])
+            }
+            state.selectKeys(null)
+            setSelectedMarkerId(null)
+          }
         }
       }
       if (current?.kind === 'edge') {
@@ -2150,11 +2187,19 @@ export function ComposeTimeline({
             ) : null
           })()}
 
-          {/* Игла поверх всего: на дорожках за неё можно взяться прямо по красной линии */}
+          {/* Игла поверх всего: короткое нажатие по красной линии выбирает клип под ней, протяжка — двигает иглу */}
           <PlayheadLine
             scale={scale}
-            onGrab={() => {
-              drag.current = { kind: 'playhead' }
+            onGrab={(event) => {
+              drag.current = {
+                kind: 'playhead',
+                fromX: event.clientX,
+                clientX: event.clientX,
+                clientY: event.clientY,
+                shift: event.shiftKey,
+                ctrl: event.ctrlKey || event.metaKey,
+                started: false,
+              }
             }}
             onContextMenu={(event) => {
               const state = useCompose.getState()
@@ -2371,7 +2416,7 @@ function PlayheadLine({
             event.stopPropagation()
             onContextMenu(event)
           }}
-          title="Перетащить иглу"
+          title="Нажмите — выбрать клип под иглой · потяните — сдвинуть иглу"
           className="pointer-events-auto absolute inset-y-0 -left-[5px] w-[11px] cursor-ew-resize"
         />
       )}

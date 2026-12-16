@@ -201,12 +201,21 @@ def path_for(name: str, bold: bool = False, italic: bool = False) -> str:
 
 _line_heights: dict[str, float] = {}
 _ascent_ratios: dict[str, float] = {}
+_baseline_ratios: dict[str, float] = {}
 
 
-def _hhea_metrics(path: str) -> tuple[float, float]:
-    """Возвращает ``(line_height_ratio, ascent_in_line_ratio)`` из таблиц ``head``/``hhea``."""
+def _hhea_metrics(path: str) -> tuple[float, float, float]:
+    """Возвращает ``(line_height_ratio, ascent_in_line_ratio, css_baseline_ratio)`` из таблиц шрифта.
+
+    ``css_baseline_ratio`` повторяет расчёт Windows/Chromium (DirectWrite):
+    если в ``OS/2`` выключен флаг ``USE_TYPO_METRICS`` (бит 7 ``fsSelection``),
+    берутся ``usWinAscent``/``usWinDescent``, иначе ``sTypoAscender``/``-sTypoDescender``
+    (с откатом на ``hhea``). Положение базовой линии в строке:
+    ``(line_height + A - D) / 2``.
+    """
     ratio = 1.2
     asc_share = 0.8
+    baseline_r = 0.95
     try:
         data = Path(path).read_bytes()
         base = struct.unpack(">I", data[12:16])[0] if data[:4] == b"ttcf" else 0
@@ -223,23 +232,46 @@ def _hhea_metrics(path: str) -> tuple[float, float]:
             ratio = total / units
             if total > 0:
                 asc_share = ascent / total
+            win_a = ascent / units
+            win_d = -descent / units
+            os2 = tables.get(b"OS/2")
+            if os2 is not None and os2 + 78 <= len(data):
+                fs_sel = struct.unpack_from(">H", data, os2 + 62)[0]
+                if fs_sel & 0x80:
+                    t_asc, t_desc = struct.unpack_from(">hh", data, os2 + 68)
+                    if t_asc - t_desc > 0:
+                        win_a = t_asc / units
+                        win_d = -t_desc / units
+                else:
+                    w_asc, w_desc = struct.unpack_from(">HH", data, os2 + 74)
+                    if w_asc + w_desc > 0:
+                        win_a = w_asc / units
+                        win_d = w_desc / units
+            baseline_r = (ratio + win_a - win_d) / 2.0
     except (OSError, KeyError, struct.error, IndexError):
         pass
-    return ratio, asc_share
+    return ratio, asc_share, baseline_r
 
 
 def line_height(path: str) -> float:
     """Шаг между строками в долях размера букв — ровно как у ffmpeg."""
     if path not in _line_heights:
-        _line_heights[path], _ascent_ratios[path] = _hhea_metrics(path)
+        _line_heights[path], _ascent_ratios[path], _baseline_ratios[path] = _hhea_metrics(path)
     return _line_heights[path]
 
 
 def ascent_ratio(path: str) -> float:
     """Доля высоты строки, приходящаяся на ``ascent`` (от верха строки до базовой линии)."""
     if path not in _ascent_ratios:
-        _line_heights[path], _ascent_ratios[path] = _hhea_metrics(path)
+        _line_heights[path], _ascent_ratios[path], _baseline_ratios[path] = _hhea_metrics(path)
     return _ascent_ratios[path]
+
+
+def baseline_ratio(path: str) -> float:
+    """Положение базовой линии в долях кегля от верха CSS-строки (как в окне просмотра)."""
+    if path not in _baseline_ratios:
+        _line_heights[path], _ascent_ratios[path], _baseline_ratios[path] = _hhea_metrics(path)
+    return _baseline_ratios[path]
 
 
 _cmaps: dict[str, frozenset[int]] = {}

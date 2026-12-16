@@ -1369,6 +1369,55 @@ def speech_checks() -> None:
     )
 
 
+def text_and_rotation_checks() -> None:
+    """Метрики базовой линии шрифта (CSS 1:1) и поворот текста и заливки по оси."""
+    print("Проверка базовой линии шрифтов и поворота текста/заливки...")
+    import asyncio
+    from app.core import compose, fonts
+    from app.models import ComposeClip, ComposeProject, ComposeTrack, TextSpan
+
+    arial = fonts.path_for("Arial")
+    arial_base = fonts.baseline_ratio(arial)
+    check("Arial baseline_ratio совпадает с CSS/DirectWrite (>0.90)", arial_base > 0.90, f"{arial_base:.4f}")
+    prib = fonts.path_for("Pribambas")
+    if "Pribambas" in prib:
+        prib_base = fonts.baseline_ratio(prib)
+        check("Pribambas baseline_ratio учитывает OS/2 usWinAscent (>0.99)", prib_base > 0.99, f"{prib_base:.4f}")
+
+    async def _render_rotated() -> tuple[int, int, int]:
+        t_clip = ComposeClip(
+            id="rot_t1", source="", kind="text", start=0.0, duration=2.0,
+            text="Большой текст\nмаленький", font="Arial", font_size=0.09,
+            x=0.5, y=0.5, angle=25.0,
+            text_spans=[TextSpan(start=14, end=23, color="#ff4444", font_size=0.045)],
+        )
+        c_clip = ComposeClip(
+            id="rot_c1", source="", kind="color", start=0.0, duration=2.0,
+            color="#3366cc", size=0.4, size_y=0.2, x=0.5, y=0.5, angle=-20.0,
+        )
+        proj = ComposeProject(width=640, height=360, fps=30, tracks=[
+            ComposeTrack(id="v1", kind="video", clips=[c_clip]),
+            ComposeTrack(id="v2", kind="video", clips=[t_clip]),
+        ])
+        await compose.prepare_fills(proj, 640, 360, at=0.5, span=0.05)
+        png_bytes = Path(t_clip.text_image).stat().st_size if t_clip.text_image and Path(t_clip.text_image).exists() else 0
+        out = WORK / "rotated_frame.jpg"
+        args = compose.build_frame(proj, out, 0.5, 640)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.communicate()
+        jpg_bytes = out.stat().st_size if out.exists() else 0
+        return png_bytes, proc.returncode or 0, jpg_bytes
+
+    png_bytes, rc, jpg_bytes = asyncio.run(_render_rotated())
+    check(
+        "Повёрнутая разноразмерная надпись и повёрнутая заливка рендерятся без ошибок",
+        png_bytes > 500 and rc == 0 and jpg_bytes > 1000,
+        f"png={png_bytes}, rc={rc}, jpg={jpg_bytes}",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")
     parser.add_argument("--golden", action="store_true", help="только команды монтажа")
@@ -1386,6 +1435,7 @@ def main() -> int:
         subtitle_download_checks()
         ocr_checks()
         speech_checks()
+        text_and_rotation_checks()
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)

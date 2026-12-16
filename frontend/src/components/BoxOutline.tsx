@@ -171,3 +171,45 @@ export function VertexDot({
     </div>
   )
 }
+
+/**
+ * Круглая ручка поворота на «ножке» сверху рамки (как в редакторах): потянуть
+ * по кругу — повернуть объект, двойной клик — вернуть в 0°.
+ */
+export function RotateHandle({
+  color = 'var(--color-accent-soft)',
+  unit,
+  title,
+  onMouseDown,
+  onDoubleClick,
+}: {
+  color?: string
+  unit: number
+  title?: string
+  onMouseDown?: React.MouseEventHandler<HTMLDivElement>
+  onDoubleClick?: React.MouseEventHandler<HTMLDivElement>
+}) {
+  return (
+    <div
+      className="pointer-events-auto absolute z-10 cursor-grab active:cursor-grabbing"
+      title={title}
+      style={{
+        left: '50%',
+        top: 0,
+        width: 16,
+        height: 26,
+        transform: `translate(-50%, -100%) scale(${unit})`,
+        transformOrigin: 'bottom center',
+      }}
+      onDoubleClick={onDoubleClick}
+      onMouseDown={onMouseDown}
+    >
+      <svg className="pointer-events-none block" width={16} height={26} viewBox="0 0 16 26">
+        <line x1="8" y1="11" x2="8" y2="26" stroke="rgba(0,0,0,0.65)" strokeWidth="2" />
+        <line x1="8" y1="11" x2="8" y2="26" stroke={color} strokeWidth="1" />
+        <circle cx="8" cy="7" r="4" fill="none" stroke="rgba(0,0,0,0.75)" strokeWidth="2" />
+        <circle cx="8" cy="7" r="4" fill="none" stroke={color} strokeWidth="1.25" />
+      </svg>
+    </div>
+  )
+}

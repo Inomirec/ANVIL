@@ -4,7 +4,7 @@ import { fitGlyphs } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
 import { clipGuides, guidesOf, stick, type GridKind } from './ComposeFrameBox'
 import { useHandles } from '../lib/handles'
-import { BoxOutline } from './BoxOutline'
+import { BoxOutline, RotateHandle } from './BoxOutline'
 import { moveAxis } from '../lib/moveAxis'
 import { highlightRects, OVAL_LINE, plateTransform, shownAt, type HighlightRect, type TextHighlight } from '../lib/highlights'
 import { buildStyledLines, type StyledLine } from '../lib/textSpans'
@@ -429,6 +429,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     y: number
     moving: boolean
   } | null>(null)
+  const rotateDrag = useRef<{ centerX: number; centerY: number } | null>(null)
 
   const v = { ...TEXT_DEFAULTS, ...clip }
   const face = useFace(v.font, v.bold, v.italic)
@@ -442,6 +443,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   const hasSizeSpans =
     spans.some((s) => (s.fontSize ?? 0) > 1e-6) ||
     highlights.some((item) => item.size != null && Math.abs(item.size - 1) > 1e-4)
+  const hasRichSpans = spans.length > 0 || hasSizeSpans
   const textSelection = useCompose((state) => state.textSelection)
   const activeSel =
     textSelection &&
@@ -452,7 +454,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       : null
   const showSelection = Boolean(activeSel && !focused)
   const [ink, setInk] = useState({ shift: 0, top: 0, bottom: 0, side: 0 })
-  const lift = hasSizeSpans ? 0 : ink.shift
+  const lift = hasRichSpans ? 0 : ink.shift
   // Видимость — сразу в окне, с ключами. Надпись рисует окно, а не кадр
   // программы, поэтому без этого ползунок «Видимость» откликался только
   // после следующего кадра — с задержкой или после нажатия по таймлайну.
@@ -512,6 +514,15 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // они запомнили бы снимок из прошлой отрисовки, и надпись прыгала бы.
   useEffect(() => {
     const move = (event: MouseEvent) => {
+      if (rotateDrag.current) {
+        const { centerX, centerY } = rotateDrag.current
+        let deg = (Math.atan2(event.clientY - centerY, event.clientX - centerX) * 180) / Math.PI + 90
+        deg = ((((deg + 180) % 360) + 360) % 360) - 180
+        if (event.shiftKey) deg = Math.round(deg / 15) * 15
+        else deg = Math.round(deg * 2) / 2
+        useCompose.getState().applyValues(clip.id, { angle: deg })
+        return
+      }
       const held = press.current
       const node = box.current
       const frame = node?.parentElement
@@ -554,6 +565,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       })
     }
     const drop = (event: MouseEvent) => {
+      if (rotateDrag.current) {
+        rotateDrag.current = null
+        return
+      }
       const held = press.current
       press.current = null
       if (!held || held.moving) return
@@ -646,6 +661,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // Где начинаются строки поля в рамке: отступ рамки и, с подложкой, её отступ.
   const inside = `calc(${FRAME_PAD}px + ${v.box ? v.boxPad : 0} * 100cqh)`
   const sizePx = field.current ? parseFloat(getComputedStyle(field.current).fontSize) || 0 : 0
+  const angle = v.angle ?? 0
 
   return (
     <div
@@ -655,7 +671,8 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         left: `calc(${v.x * 100}% + ${nudge})`,
         top: `${v.y * 100}%`,
         marginTop: lift,
-        transform: `translate(${shiftX}, -50%)`,
+        transform: `translate(${shiftX}, -50%)${angle ? ` rotate(${angle}deg)` : ''}`,
+        transformOrigin: 'center center',
         opacity,
         // Рамка чуть шире букв: за неё надпись и таскают, когда в неё уже
         // пишут и нажатие внутри ставит курсор.
@@ -665,6 +682,28 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         if (event.target === box.current) begin(event)
       }}
     >
+      <RotateHandle
+        color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
+        unit={fit.unit}
+        title="Потяните — повернуть текст (Shift — шаг 15°, двойной клик — сбросить)"
+        onDoubleClick={(event) => {
+          event.stopPropagation()
+          useCompose.getState().mark()
+          useCompose.getState().applyValues(clip.id, { angle: 0 })
+        }}
+        onMouseDown={(event) => {
+          if (event.button !== 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          const rect = box.current?.getBoundingClientRect()
+          if (!rect) return
+          useCompose.getState().mark()
+          rotateDrag.current = {
+            centerX: rect.left + rect.width / 2,
+            centerY: rect.top + rect.height / 2,
+          }
+        }}
+      />
       <BoxOutline
         color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
         dashed
@@ -677,7 +716,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
           aria-hidden
           className="pointer-events-none absolute"
           style={
-            hasSizeSpans
+            hasRichSpans
               ? {
                   inset: FRAME_PAD,
                   background: withAlpha(v.boxColor, v.boxAlpha),

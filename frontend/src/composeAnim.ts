@@ -95,6 +95,9 @@ export function groupsOf(clip: ComposeClip): AnimGroup[] {
     groups.push({ id: 'size', label: 'Размер', fields: ['size', 'sizeY'] })
   }
   if (clip.kind === 'text') groups.push({ id: 'fontSize', label: 'Размер текста', fields: ['fontSize'] })
+  if (clip.kind === 'text' || clip.kind === 'color') {
+    groups.push({ id: 'angle', label: 'Поворот', fields: ['angle'] })
+  }
   if (clip.kind !== 'audio') groups.push({ id: 'opacity', label: 'Непрозрачность', fields: ['opacity'] })
   if (visual) groups.push({ id: 'crop', label: 'Обрезка', fields: CROP_FIELDS, auto: true })
   // Маска — у видео, картинок, заливки и корректирующего клипа.

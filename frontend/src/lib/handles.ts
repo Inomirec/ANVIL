@@ -15,8 +15,12 @@ export function useHandles(ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const element = ref.current
     if (!element || !element.offsetWidth) return
+    const host = element.parentElement
+    const hostRect = host?.getBoundingClientRect()
     const rect = element.getBoundingClientRect()
-    const next = { scale: rect.width / element.offsetWidth, w: rect.width, h: rect.height }
+    const scale =
+      host && host.offsetWidth && hostRect ? hostRect.width / host.offsetWidth : rect.width / element.offsetWidth
+    const next = { scale, w: element.offsetWidth * scale, h: element.offsetHeight * scale }
     if (
       Math.abs(next.scale - fit.scale) > 1e-3 ||
       Math.abs(next.w - fit.w) > 0.5 ||
