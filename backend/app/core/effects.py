@@ -439,31 +439,31 @@ def _video_effect(
 def _audio_effect(effect: ClipEffect) -> str:
     kind = effect.type
     if kind == "voice_denoise":
-        # Насколько приглушать шум, в децибелах.
-        amount = _number(effect, "strength", 12, 1, 40)
-        return f"afftdn=nr={amount:.1f}:nf=-30"
+        # Насколько приглушать шум, в децибелах (0 — выключено).
+        amount = _number(effect, "strength", 0, 0, 40)
+        return f"afftdn=nr={amount:.1f}:nf=-30" if amount >= 0.5 else ""
     if kind == "leveler":
-        # Насколько можно подтянуть тихое место. Больше — ровнее, но и шум
-        # в паузах подтягивается вместе с голосом.
-        gain = _number(effect, "strength", 10, 1, 30)
-        return f"dynaudnorm=f=250:g=15:p=0.95:m={gain:.1f}"
+        # Насколько можно подтянуть тихое место (0 — выключено).
+        gain = _number(effect, "strength", 0, 0, 30)
+        return f"dynaudnorm=f=250:g=15:p=0.95:m={gain:.1f}" if gain >= 0.5 else ""
     if kind == "gain":
-        # Усиление одного клипа. Шторка на клипе только приглушает, а
-        # поднимать громкость можно было лишь всей дорожке.
-        db = _number(effect, "db", 6, 0, 20)
-        return f"volume={db:.1f}dB"
+        # Усиление одного клипа (0 — без изменений).
+        db = _number(effect, "db", 0, 0, 20)
+        return f"volume={db:.1f}dB" if db > 0.01 else ""
     if kind == "echo":
         delay = _number(effect, "delay", 300, 20, 1500)
         decay = _number(effect, "decay", 40, 5, 90) / 100
         return f"aecho=0.8:0.9:{delay:.0f}:{decay:.2f}"
     if kind == "compressor":
         # Всё, что громче порога, сжимается в `ratio` раз, а затем весь звук
-        # поднимается на `makeup` — громкие места ближе к тихим.
-        threshold = _number(effect, "threshold", -18, -40, 0)
-        ratio = _number(effect, "ratio", 4, 1, 10)
-        makeup = _number(effect, "makeup", 4, 0, 20)
+        # поднимается на `makeup` (0/0/0 — выключено).
+        threshold = _number(effect, "threshold", 0, -40, 0)
+        ratio = _number(effect, "ratio", 0, 0, 10)
+        makeup = _number(effect, "makeup", 0, 0, 20)
+        if ratio <= 0.01 and makeup <= 0.01:
+            return ""
         return (
-            f"acompressor=threshold={10 ** (threshold / 20):.6f}:ratio={ratio:.1f}"
+            f"acompressor=threshold={10 ** (threshold / 20):.6f}:ratio={max(1.0, ratio):.1f}"
             f":attack=10:release=150:makeup={10 ** (makeup / 20):.4f}"
         )
     if kind == "gate":
@@ -592,7 +592,8 @@ def stabilizer(clip: ComposeClip) -> "stabilize.Settings | None":
         return None
     for effect in clip.effects:
         if effect.on and effect.type == "stabilize":
-            return stabilize.Settings.from_params(effect.params)
+            settings = stabilize.Settings.from_params(effect.params)
+            return settings if settings.active() else None
     return None
 
 

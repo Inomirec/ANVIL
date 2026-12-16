@@ -446,8 +446,8 @@ export function SliderNumber({
   // ползунка число стоит в строке названия, где места хватает.
   const entry = (
     <label
-      className={`flex shrink-0 items-center rounded-md border border-line-soft bg-surface-2 px-1.5 ${
-        stacked ? '' : 'w-[56px]'
+      className={`flex shrink-0 items-center rounded-md border border-line-soft bg-surface-2 ${
+        stacked ? 'px-1' : 'w-[56px] px-1.5'
       }`}
     >
       <input
@@ -457,7 +457,9 @@ export function SliderNumber({
         onKeyDown={(event) => {
           if (event.key === 'Enter') apply()
         }}
-        className={`${stacked ? 'w-[52px]' : 'w-full'} min-w-0 bg-transparent py-1 text-right font-mono text-[11.5px] tabular-nums outline-none`}
+        className={`${
+          stacked ? (unit.length >= 2 ? 'w-[30px]' : 'w-[26px]') : 'w-full'
+        } min-w-0 bg-transparent py-1 text-right font-mono text-[11.5px] tabular-nums outline-none`}
       />
       <span className="ml-0.5 whitespace-nowrap text-[10px] text-ink-faint">{unit}</span>
     </label>
@@ -473,7 +475,7 @@ export function SliderNumber({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-1">
-        <span className="block min-w-0 flex-1 text-[11.5px] text-ink-dim">{label}</span>
+        <span className="block min-w-0 flex-1 whitespace-nowrap text-[11.5px] text-ink-dim">{label}</span>
         {readout ?? entry}
         {aside}
       </div>
@@ -1017,39 +1019,15 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
     textSelection.start < v.text.length
       ? ([textSelection.start, Math.min(v.text.length, textSelection.end)] as [number, number])
       : null
-  const baseStyle = { color: v.textColor, fontSize: v.fontSize }
+  const baseStyle = { color: v.textColor, fontSize: v.fontSize, font: v.font }
   const selStyle = activeSel ? selectionStyle(v.text, v.textSpans ?? [], activeSel, baseStyle) : null
 
   return (
     <div className="space-y-3.5">
       <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-faint">Надпись</h3>
 
-      {/* Положение и поворот числами, с часиками: надпись можно вести и крутить по кадру. */}
+      {/* Положение числами, с часиками: надпись можно вести по кадру. */}
       <PlaceFields clip={clip} size={false} />
-      <div className="flex items-center gap-1.5">
-        <div className="min-w-0 flex-1">
-          <SliderNumber
-            label="Поворот"
-            value={Math.round((shownAt(v, playhead).angle ?? 0) * 10) / 10}
-            min={-180}
-            max={180}
-            step={1}
-            unit="°"
-            entryLimits={[-3600, 3600]}
-            reset={0}
-            marks={[
-              { value: -90, label: '-90°', hint: 'влево на 90°' },
-              { value: 0, label: '0°', hint: 'ровно' },
-              { value: 90, label: '90°', hint: 'вправо на 90°' },
-            ]}
-            onChange={(next) => {
-              mark()
-              applyValues(clip.id, { angle: next })
-            }}
-          />
-        </div>
-        <AnimClock clip={clip} group="angle" />
-      </div>
 
       <TextBox
         value={v.text}
@@ -1062,7 +1040,7 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
         <div className="flex justify-end text-[11px]">
           <button
             type="button"
-            title="Вернуть всем кускам общий цвет и размер надписи"
+            title="Вернуть всем кускам общий цвет, шрифт и размер надписи"
             onClick={() => {
               mark()
               put({ textSpans: [] })
@@ -1077,7 +1055,25 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
 
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <FontPicker value={v.font} fonts={fonts} onChange={(name) => put({ font: name })} />
+          <FontPicker
+            value={selStyle ? selStyle.font : v.font}
+            fonts={fonts}
+            onChange={(name) => {
+              mark()
+              if (activeSel) {
+                if (activeSel[0] === 0 && activeSel[1] >= v.text.length) {
+                  const rest = (v.textSpans ?? [])
+                    .map(({ font: _fn, ...other }) => other)
+                    .filter((s) => Boolean(s.color || s.fontSize))
+                  put({ font: name, textSpans: rest })
+                } else {
+                  put({ textSpans: applySpanPatch(v.text, v.textSpans ?? [], activeSel, { font: name }, baseStyle) })
+                }
+              } else {
+                put({ font: name })
+              }
+            }}
+          />
         </div>
         {/* Размер букв: если в тексте выделен кусок — меняет только его (включая пустые строки). */}
         <SizeField
@@ -1088,7 +1084,9 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
             const frac = fraction(value)
             if (activeSel) {
               if (activeSel[0] === 0 && activeSel[1] >= v.text.length) {
-                const rest = (v.textSpans ?? []).map(({ fontSize: _f, ...other }) => other).filter((s) => Boolean(s.color))
+                const rest = (v.textSpans ?? [])
+                  .map(({ fontSize: _f, ...other }) => other)
+                  .filter((s) => Boolean(s.color || s.font))
                 put({ fontSize: frac, textSpans: rest })
               } else {
                 put({ textSpans: applySpanPatch(v.text, v.textSpans ?? [], activeSel, { fontSize: frac }, baseStyle) })
@@ -1109,7 +1107,9 @@ export function ComposeTextPanel({ clip }: { clip: ComposeClip }) {
           onChange={(value) => {
             if (activeSel) {
               if (activeSel[0] === 0 && activeSel[1] >= v.text.length) {
-                const rest = (v.textSpans ?? []).map(({ color: _c, ...other }) => other).filter((s) => Boolean(s.fontSize))
+                const rest = (v.textSpans ?? [])
+                  .map(({ color: _c, ...other }) => other)
+                  .filter((s) => Boolean(s.fontSize || s.font))
                 put({ textColor: value, textSpans: rest })
               } else {
                 put({ textSpans: applySpanPatch(v.text, v.textSpans ?? [], activeSel, { color: value }, baseStyle) })

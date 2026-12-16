@@ -254,6 +254,8 @@ export function ComposeTab() {
   const settings = useStore((state) => state.settings)
 
   const [frameUrl, setFrameUrl] = useState<string | null>(null)
+  const [renderedForLiveId, setRenderedForLiveId] = useState<string | null>(null)
+  const prevLiveIdRef = useRef<string | null>(null)
   // Сравнение: левая половина кадра — без эффектов, правая — с ними. Тот же
   // кадр под иглой, собранный второй раз без эффектов клипов и дорожек.
   const [compare, setCompare] = useState(() => localStorage.getItem('sgh.composeCompare') === '1')
@@ -470,10 +472,16 @@ export function ComposeTab() {
   // запросу на каждый пиксель её пути.
   const pending = useRef<AbortController | null>(null)
   useEffect(() => {
+    const liveSwitched = liveTextId !== prevLiveIdRef.current
+    prevLiveIdRef.current = liveTextId
     if (!clips || player.playing) {
-      if (!clips) setFrameUrl(null)
+      if (!clips) {
+        setFrameUrl(null)
+        setRenderedForLiveId(null)
+      }
       return
     }
+    const targetLiveId = liveTextId
     let slow: ReturnType<typeof setTimeout> | null = null
     const timer = setTimeout(() => {
       pending.current?.abort()
@@ -530,6 +538,7 @@ export function ComposeTab() {
           if (old) URL.revokeObjectURL(old)
           return null
         })
+        setRenderedForLiveId(targetLiveId)
         setFrameError(null)
         return
       }
@@ -574,6 +583,7 @@ export function ComposeTab() {
             if (old) URL.revokeObjectURL(old)
             return URL.createObjectURL(blob)
           })
+          setRenderedForLiveId(targetLiveId)
           setRawUrl((old) => {
             if (old) URL.revokeObjectURL(old)
             return plain ? URL.createObjectURL(plain.blob) : null
@@ -591,7 +601,7 @@ export function ComposeTab() {
           if (slow) clearTimeout(slow)
           setSlowFrame(false)
         })
-    }, 80)
+    }, liveSwitched ? 0 : 80)
     return () => {
       clearTimeout(timer)
       if (slow) clearTimeout(slow)
@@ -610,6 +620,7 @@ export function ComposeTab() {
       if (old) URL.revokeObjectURL(old)
       return null
     })
+    setRenderedForLiveId(null)
     setFrameError(null)
     if (opened) player.stop()
     const sources = [
@@ -928,6 +939,18 @@ export function ComposeTab() {
   // окно, поэтому из собранного программой кадра она убирается — иначе на
   // экране было бы две одинаковые надписи.
   const liveText = placing?.kind === 'text' ? placing : undefined
+  const passiveLiveText =
+    !player.playing && renderedForLiveId && renderedForLiveId !== liveText?.id
+      ? tracks
+          .flatMap((track) => track.clips)
+          .find(
+            (clip) =>
+              clip.id === renderedForLiveId &&
+              clip.kind === 'text' &&
+              clip.start <= playhead &&
+              clip.start + clip.duration > playhead,
+          )
+      : undefined
 
   // Выделили надпись, а игла стоит вне её — переводим иглу на надпись. Иначе
   // справа открылись бы её настройки, а в кадре её нет: ни написать, ни
@@ -1155,7 +1178,7 @@ export function ComposeTab() {
                 увеличенный кадр. */}
             <div
               className={`flex min-h-0 min-w-0 flex-1 items-center justify-center ${
-                clips > 0 ? 'pt-[26px]' : ''
+                clips > 0 ? 'pt-[34px]' : ''
               }`}
               style={{ containerType: 'size' }}
             >
@@ -1288,8 +1311,15 @@ export function ComposeTab() {
                     </>
                   )
                 )}
+                {!player.playing && passiveLiveText && (
+                  <ComposeTextOverlay clip={shownAt(passiveLiveText, playhead)} grid={grid} passive />
+                )}
                 {!player.playing && liveText && (
-                  <ComposeTextOverlay clip={shownAt(liveText, playhead)} grid={grid} />
+                  <ComposeTextOverlay
+                    clip={shownAt(liveText, playhead)}
+                    grid={grid}
+                    hideInk={renderedForLiveId !== liveText.id}
+                  />
                 )}
 
               </div>

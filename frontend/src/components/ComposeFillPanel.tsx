@@ -1,6 +1,5 @@
-import { AnimClock, PlaceFields } from './ComposeAnimUi'
+import { PlaceFields } from './ComposeAnimUi'
 import { useState } from 'react'
-import { shownAt } from '../composeAnim'
 import { EFFECT_PIXELS, effectDefaults, useCompose, type ComposeClip } from '../composeStore'
 import { ColorSquare, EffectSection, SliderNumber } from './ComposeTextPanel'
 import { MaskCard } from './ComposeClipPanel'
@@ -42,9 +41,6 @@ function HexField({ value, onChange }: { value: string; onChange: (value: string
 
 export function ComposeFillPanel({ clip }: { clip: ComposeClip }) {
   const updateClip = useCompose((state) => state.updateClip)
-  const applyValues = useCompose((state) => state.applyValues)
-  const mark = useCompose((state) => state.mark)
-  const playhead = useCompose((state) => state.playhead)
   const height = useCompose((state) => state.height)
   const put = (patch: Partial<ComposeClip>) => updateClip(clip.id, patch)
   const px = (share: number) => Math.round(share * height * 10) / 10
@@ -62,31 +58,6 @@ export function ComposeFillPanel({ clip }: { clip: ComposeClip }) {
       {/* Место и размер числами, с часиками: заливку можно двигать и
           растягивать по ходу видео. */}
       <PlaceFields clip={clip} />
-
-      <div className="flex items-center gap-1.5">
-        <div className="min-w-0 flex-1">
-          <SliderNumber
-            label="Поворот"
-            value={Math.round((shownAt(clip, playhead).angle ?? 0) * 10) / 10}
-            min={-180}
-            max={180}
-            step={1}
-            unit="°"
-            entryLimits={[-3600, 3600]}
-            reset={0}
-            marks={[
-              { value: -90, label: '-90°', hint: 'влево на 90°' },
-              { value: 0, label: '0°', hint: 'ровно' },
-              { value: 90, label: '90°', hint: 'вправо на 90°' },
-            ]}
-            onChange={(next) => {
-              mark()
-              applyValues(clip.id, { angle: next })
-            }}
-          />
-        </div>
-        <AnimClock clip={clip} group="angle" />
-      </div>
 
       <div className="flex items-center gap-2">
         <ColorSquare value={colour} title="Цвет заливки" onChange={(value) => put({ color: value })} />

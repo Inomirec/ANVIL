@@ -786,6 +786,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
 
     char_colours = [clip.text_color] * len(text)
     char_sizes = [clip.font_size] * len(text)
+    char_fonts = [clip.font] * len(text)
     char_boxes: list[int | None] = [None] * len(text)
     for span in clip.text_spans:
         a = max(0, span.start)
@@ -795,6 +796,8 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
                 char_colours[pos] = span.color
             if span.font_size > 1e-6:
                 char_sizes[pos] = span.font_size
+            if span.font:
+                char_fonts[pos] = span.font
     for idx, item in enumerate(clip.highlights):
         a = max(0, item.start)
         b = min(len(text), item.end)
@@ -808,33 +811,52 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             for pos in range(ta, tb):
                 char_boxes[pos] = idx
 
+    font_paths: dict[str, str] = {clip.font: where}
+    for fname in set(char_fonts):
+        if fname not in font_paths:
+            font_paths[fname] = (fonts.path_for(fname, clip.bold, clip.italic) if fname else where) or where
+
     lines = text.split(LINE_FEED)
-    line_runs: list[list[tuple[int, int, str, str, float, int | None]]] = []
-    line_max_sizes: list[float] = []
-    unique_pieces: list[str] = []
-    seen_pieces: set[str] = set()
+    line_runs: list[list[tuple[int, int, str, str, float, int | None, str]]] = []
+    line_max_info: list[tuple[float, str]] = []
+    pieces_by_font: dict[str, list[str]] = {}
+    seen_pieces: dict[str, set[str]] = {}
     unique_words: list[str] = []
     seen_words: set[str] = set()
     offset = 0
     for line in lines:
-        runs: list[tuple[int, int, str, str, float, int | None]] = []
+        runs: list[tuple[int, int, str, str, float, int | None, str]] = []
         if line:
-            line_max = max(char_sizes[offset + i] for i in range(len(line)))
+            tall_idx = max(range(len(line)), key=lambda idx: char_sizes[offset + idx])
+            line_max = char_sizes[offset + tall_idx]
+            line_where = font_paths[char_fonts[offset + tall_idx]]
             run_start = 0
-            cur_key = (char_colours[offset], round(char_sizes[offset], 6), char_boxes[offset])
+            cur_key = (
+                char_colours[offset],
+                round(char_sizes[offset], 6),
+                char_boxes[offset],
+                char_fonts[offset],
+            )
             for i in range(1, len(line) + 1):
                 nxt_key = (
-                    (char_colours[offset + i], round(char_sizes[offset + i], 6), char_boxes[offset + i])
+                    (
+                        char_colours[offset + i],
+                        round(char_sizes[offset + i], 6),
+                        char_boxes[offset + i],
+                        char_fonts[offset + i],
+                    )
                     if i < len(line)
                     else None
                 )
                 if nxt_key != cur_key:
-                    piece = line[run_start:i]
-                    col, sz_frac, b_idx = cur_key
-                    runs.append((run_start, i, piece, col, sz_frac, b_idx))
-                    if piece not in seen_pieces:
-                        seen_pieces.add(piece)
-                        unique_pieces.append(piece)
+                    col, sz_frac, b_idx, fname = cur_key
+                    run_where = font_paths[fname]
+                    piece = fonts.fit_glyphs(line[run_start:i], fonts.glyph_swaps(run_where))
+                    runs.append((run_start, i, piece, col, sz_frac, b_idx, run_where))
+                    bucket = seen_pieces.setdefault(run_where, set())
+                    if piece not in bucket:
+                        bucket.add(piece)
+                        pieces_by_font.setdefault(run_where, []).append(piece)
                     if b_idx is not None and piece.strip() and piece not in seen_words:
                         seen_words.add(piece)
                         unique_words.append(piece)
@@ -844,32 +866,39 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
         else:
             nl_idx = offset if offset < len(text) else max(0, offset - 1)
             line_max = char_sizes[nl_idx] if text else clip.font_size
+            line_where = font_paths[char_fonts[nl_idx]] if text else where
         line_runs.append(runs)
-        line_max_sizes.append(max(1e-4, line_max))
+        line_max_info.append((max(1e-4, line_max), line_where))
         offset += len(line) + 1
 
     async def _empty_list() -> list:
         return []
 
-    widths, band, edges = await asyncio.gather(
-        _advances(where, unique_pieces) if unique_pieces else _empty_list(),
+    font_batches = list(pieces_by_font.items())
+    results = await asyncio.gather(
         _glyph_band(where, text),
         _ink_edges(where, unique_words) if unique_words else _empty_list(),
+        *(_advances(fw, plist) for fw, plist in font_batches),
     )
-    if widths is None or band is None or edges is None:
+    band, edges = results[0], results[1]
+    adv_lists = results[2:]
+    if band is None or edges is None or any(w is None for w in adv_lists):
         return text_filter(clip, width, height)
-    adv_map = dict(zip(unique_pieces, widths))
+    adv_map: dict[tuple[str, str], float] = {}
+    for (fw, plist), wlist in zip(font_batches, adv_lists):
+        assert wlist is not None
+        for p, w in zip(plist, wlist):
+            adv_map[(fw, p)] = w
     ink_map = dict(zip(unique_words, edges))
 
     base_px = max(1.0, height * clip.font_size)
-    step = fonts.line_height(where)
-    baseline_r = fonts.baseline_ratio(where)
     line_steps: list[float] = []
     line_widths: list[float] = []
-    for runs, max_frac in zip(line_runs, line_max_sizes):
+    for runs, (max_frac, line_where) in zip(line_runs, line_max_info):
+        step = fonts.line_height(line_where)
         line_steps.append(max(1.0, height * max_frac) * step)
         line_widths.append(
-            sum(adv_map.get(piece, 0.0) * max(4.0, height * sz_frac) for _, _, piece, _, sz_frac, _ in runs)
+            sum(adv_map.get((rw, piece), 0.0) * max(4.0, height * sz_frac) for _, _, piece, _, sz_frac, _, rw in runs)
         )
 
     total_h = sum(line_steps)
@@ -877,13 +906,15 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
     center_y = clip.y * height
     cur_y = center_y - total_h / 2.0
 
-    placed_runs: list[tuple[int, float, float, float, int, str, str, float, int | None]] = []
+    placed_runs: list[tuple[int, float, float, float, int, str, str, float, int | None, str]] = []
     block_xs: list[float] = []
     block_ys: list[float] = []
     line_boxes: dict[tuple[int, int], list[tuple[float, float, int, str, float]]] = {}
 
-    for line_no, (runs, lw, lh, max_frac) in enumerate(zip(line_runs, line_widths, line_steps, line_max_sizes)):
+    for line_no, (runs, lw, lh, (max_frac, line_where)) in enumerate(zip(line_runs, line_widths, line_steps, line_max_info)):
         tallest_px = max(1.0, height * max_frac)
+        line_step = fonts.line_height(line_where)
+        baseline_r = fonts.baseline_ratio(line_where)
         baseline_y = cur_y + tallest_px * baseline_r
         cur_y += lh
         cursor_x = (
@@ -893,13 +924,13 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             if clip.align == "right"
             else center_x - lw / 2.0
         )
-        for _, _, piece, col, sz_frac, b_idx in runs:
+        for _, _, piece, col, sz_frac, b_idx, run_where in runs:
             px_r = max(4, round(height * sz_frac))
-            run_w = adv_map.get(piece, 0.0) * max(4.0, height * sz_frac)
+            run_w = adv_map.get((run_where, piece), 0.0) * max(4.0, height * sz_frac)
             if piece.strip():
-                placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sz_frac, b_idx))
+                placed_runs.append((line_no, cursor_x, cursor_x + run_w, baseline_y, px_r, piece, col, sz_frac, b_idx, run_where))
                 block_xs.extend((cursor_x, cursor_x + run_w))
-                block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, step - baseline_r)))
+                block_ys.extend((baseline_y - px_r * 0.75, baseline_y + px_r * max(0.15, line_step - baseline_r)))
                 if b_idx is not None:
                     line_boxes.setdefault((line_no, b_idx), []).append((cursor_x, run_w, px_r, piece, baseline_y))
             cursor_x += run_w
@@ -946,10 +977,10 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
             if shadow_mode
             else ""
         )
-        for _, rx, _, baseline_y, px_r, piece, col, _, _ in placed_runs:
+        for _, rx, _, baseline_y, px_r, piece, col, _, _, run_where in placed_runs:
             parts = [
                 f"textfile={_escaped(str(text_file(piece)))}",
-                f"fontfile={_escaped(where)}",
+                f"fontfile={_escaped(run_where)}",
                 f"fontsize={px_r}",
                 f"fontcolor={sh_col if shadow_mode else _colour(col)}",
             ]
@@ -1880,7 +1911,7 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v4", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v5", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
@@ -1895,42 +1926,57 @@ async def _text_width_px(clip: ComposeClip, height: int) -> float:
         return 0.0
     if has_rich_text(clip):
         char_sizes = [clip.font_size] * len(text)
+        char_fonts = [clip.font] * len(text)
         for span in clip.text_spans:
             for pos in range(max(0, span.start), min(len(text), span.end)):
                 if span.font_size > 1e-6:
                     char_sizes[pos] = span.font_size
+                if span.font:
+                    char_fonts[pos] = span.font
         for item in clip.highlights:
             if abs(item.size - 1.0) > 1e-4:
                 for pos in range(max(0, item.start), min(len(text), item.end)):
                     char_sizes[pos] = char_sizes[pos] * item.size
-        pieces: list[str] = []
-        seen: set[str] = set()
-        line_runs: list[list[tuple[str, float]]] = []
+        font_paths: dict[str, str] = {clip.font: where}
+        for fname in set(char_fonts):
+            if fname not in font_paths:
+                font_paths[fname] = (fonts.path_for(fname, clip.bold, clip.italic) if fname else where) or where
+        pieces_by_font: dict[str, list[str]] = {}
+        seen: dict[str, set[str]] = {}
+        line_runs: list[list[tuple[str, str, float]]] = []
         offset = 0
         for line in text.split(LINE_FEED):
-            runs: list[tuple[str, float]] = []
+            runs: list[tuple[str, str, float]] = []
             if line:
                 start = 0
-                cur = round(char_sizes[offset], 6)
+                cur = (round(char_sizes[offset], 6), char_fonts[offset])
                 for i in range(1, len(line) + 1):
-                    nxt = round(char_sizes[offset + i], 6) if i < len(line) else None
+                    nxt = (round(char_sizes[offset + i], 6), char_fonts[offset + i]) if i < len(line) else None
                     if nxt != cur:
-                        piece = line[start:i]
-                        runs.append((piece, cur))
-                        if piece not in seen:
-                            seen.add(piece)
-                            pieces.append(piece)
+                        sz_val, fname = cur
+                        rw = font_paths[fname]
+                        piece = fonts.fit_glyphs(line[start:i], fonts.glyph_swaps(rw))
+                        runs.append((rw, piece, sz_val))
+                        bucket = seen.setdefault(rw, set())
+                        if piece not in bucket:
+                            bucket.add(piece)
+                            pieces_by_font.setdefault(rw, []).append(piece)
                         if nxt is not None:
                             start = i
                             cur = nxt
             line_runs.append(runs)
             offset += len(line) + 1
-        widths = await _advances(where, pieces) if pieces else []
-        if widths is None:
+        batches = list(pieces_by_font.items())
+        adv_lists = await asyncio.gather(*(_advances(fw, plist) for fw, plist in batches)) if batches else []
+        if any(w is None for w in adv_lists):
             return 0.0
-        adv = dict(zip(pieces, widths))
+        adv: dict[tuple[str, str], float] = {}
+        for (fw, plist), wlist in zip(batches, adv_lists):
+            assert wlist is not None
+            for p, w in zip(plist, wlist):
+                adv[(fw, p)] = w
         return max(
-            (sum(adv.get(p, 0.0) * max(4.0, height * sz) for p, sz in runs) for runs in line_runs),
+            (sum(adv.get((rw, p), 0.0) * max(4.0, height * sz) for rw, p, sz in runs) for runs in line_runs),
             default=0.0,
         )
     lines = [line for line in text.split(LINE_FEED) if line]

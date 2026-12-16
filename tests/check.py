@@ -852,7 +852,7 @@ async def audio_effect_checks() -> None:
         run(base + ["-f", "lavfi", "-i", source, "-af", shape, "-ar", "48000", str(MEDIA / f"fx-{name}.wav")])
     cases = [
         ("eq", "bass", {"low": 9}, lambda before, after: after > before + 4, "низы +9 дБ — громче"),
-        ("compressor", "loud", {}, lambda before, after: after < before - 3, "громкое — тише"),
+        ("compressor", "loud", {"threshold": -18, "ratio": 4, "makeup": 4}, lambda before, after: after < before - 3, "громкое — тише"),
         ("gate", "hush", {"threshold": -45}, lambda before, after: after < before - 10, "тихий шум — глушится"),
         ("deesser", "hiss", {"strength": 60}, lambda before, after: after < before - 3, "шипение — тише"),
     ]
@@ -1384,12 +1384,18 @@ def text_and_rotation_checks() -> None:
         prib_base = fonts.baseline_ratio(prib)
         check("Pribambas baseline_ratio учитывает OS/2 usWinAscent (>0.99)", prib_base > 0.99, f"{prib_base:.4f}")
 
-    async def _render_rotated() -> tuple[int, int, int]:
+    async def _render_rotated() -> tuple[int, int, int, int]:
+        from app.core import effects
+        from app.models import ClipEffect
+
         t_clip = ComposeClip(
             id="rot_t1", source="", kind="text", start=0.0, duration=2.0,
             text="Большой текст\nмаленький", font="Arial", font_size=0.09,
             x=0.5, y=0.5, angle=25.0,
-            text_spans=[TextSpan(start=14, end=23, color="#ff4444", font_size=0.045)],
+            text_spans=[
+                TextSpan(start=0, end=7, font="Impact"),
+                TextSpan(start=14, end=23, color="#ff4444", font_size=0.045),
+            ],
         )
         c_clip = ComposeClip(
             id="rot_c1", source="", kind="color", start=0.0, duration=2.0,
@@ -1408,14 +1414,31 @@ def text_and_rotation_checks() -> None:
         )
         await proc.communicate()
         jpg_bytes = out.stat().st_size if out.exists() else 0
-        return png_bytes, proc.returncode or 0, jpg_bytes
 
-    png_bytes, rc, jpg_bytes = asyncio.run(_render_rotated())
+        neutral_audio = all(
+            effects._audio_effect(ClipEffect(id=f"n{i}", type=t, params=p)) == ""
+            for i, (t, p) in enumerate([
+                ("gain", {"db": 0}),
+                ("voice_denoise", {"strength": 0}),
+                ("leveler", {"strength": 0}),
+                ("compressor", {"threshold": 0, "ratio": 0, "makeup": 0}),
+            ])
+        )
+        idle_stab = effects.stabilizer(
+            ComposeClip(
+                id="vs1", source="", kind="video", start=0, duration=1,
+                effects=[ClipEffect(id="st1", type="stabilize", params={"shakiness": 0, "smoothing": 0, "tripod": 0})],
+            )
+        ) is None
+        return png_bytes, proc.returncode or 0, jpg_bytes, int(neutral_audio and idle_stab)
+
+    png_bytes, rc, jpg_bytes, neutrals_ok = asyncio.run(_render_rotated())
     check(
-        "Повёрнутая разноразмерная надпись и повёрнутая заливка рендерятся без ошибок",
+        "Повёрнутая надпись (с разными шрифтами/размерами) и повёрнутая заливка рендерятся",
         png_bytes > 500 and rc == 0 and jpg_bytes > 1000,
         f"png={png_bytes}, rc={rc}, jpg={jpg_bytes}",
     )
+    check("Нулевые настройки аудиоэффектов и стабилизатора не меняют звук и не запускают обсчёт", neutrals_ok == 1)
 
 
 def main() -> int:

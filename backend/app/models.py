@@ -523,6 +523,7 @@ class TextSpan(ComposeModel):
     end: int = Field(ge=0)
     color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
     font_size: float = Field(default=0.0, ge=0.0, le=1.0)
+    font: str = ""
 
 
 class HighlightMark(ComposeModel):

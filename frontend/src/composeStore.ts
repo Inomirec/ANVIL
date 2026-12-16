@@ -215,6 +215,8 @@ export interface ComposeClip {
   /* --- заливка: только у клипов вида color ---------------------------- */
   /** Скругление углов в долях высоты кадра. Рамка и тень — те же поля, что у надписи. */
   radius?: number
+  /** Какие скрытые карточки («Видимость», «Место в кадре», «Звук») раскрыты в правой колонке. */
+  panels?: ('picture' | 'place' | 'sound')[]
 }
 
 /**
@@ -2694,7 +2696,7 @@ export const useCompose = create<State>((set, get) => ({
     const touched = new Map<string, Record<string, AnimValue>>()
     for (const [field, value] of Object.entries(values)) {
       const groupId =
-        field === 'opacity' || field === 'fontSize'
+        field === 'opacity' || field === 'fontSize' || field === 'angle'
           ? field
           : field === 'x' || field === 'y'
           ? 'position'
@@ -2736,6 +2738,7 @@ export const useCompose = create<State>((set, get) => ({
       cropBottom: next.cropBottom,
       opacity: next.opacity,
       ...(next.kind === 'text' ? { fontSize: next.fontSize } : {}),
+      ...(next.kind === 'text' || next.kind === 'color' ? { angle: next.angle } : {}),
       mask: next.mask,
       effects: next.effects,
       anim: next.anim,

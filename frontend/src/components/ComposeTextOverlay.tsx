@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { fitGlyphs } from '../lib/glyphs'
 import { TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
@@ -117,6 +117,37 @@ export function useFace(name: string, bold: boolean, italic: boolean): LoadedFac
     }
   }, [name, bold, italic])
   return face
+}
+
+function useFaces(names: string[], bold: boolean, italic: boolean): Record<string, LoadedFace> {
+  const [loaded, setLoaded] = useState<Record<string, LoadedFace>>({})
+  const key = [...new Set(names.filter(Boolean))].sort().join('|')
+  useEffect(() => {
+    const unique = key ? key.split('|') : []
+    if (!unique.length) {
+      setLoaded({})
+      return
+    }
+    let alive = true
+    Promise.all(
+      unique.map((name) =>
+        loadFace(name, bold, italic)
+          .then((face) => [name, face] as const)
+          .catch(() => null),
+      ),
+    ).then((pairs) => {
+      if (!alive) return
+      const map: Record<string, LoadedFace> = {}
+      for (const item of pairs) {
+        if (item) map[item[0]] = item[1]
+      }
+      setLoaded(map)
+    })
+    return () => {
+      alive = false
+    }
+  }, [key, bold, italic])
+  return loaded
 }
 
 /** Холст для замеров букв — один на всё окно. */
@@ -377,13 +408,20 @@ function renderEditableDOM(
   lineHeight: number,
   align: 'left' | 'center' | 'right',
   share: (fraction: number) => string,
+  baseFont: string,
+  facesMap: Record<string, LoadedFace>,
 ): void {
   const frag = document.createDocumentFragment()
   for (const line of lines) {
     const div = document.createElement('div')
+    const lineFace = line.lineFont ? facesMap[line.lineFont] : undefined
+    const lh = lineFace?.lineHeight ?? lineHeight
     div.style.fontSize = share(line.lineFontSize)
-    div.style.lineHeight = String(lineHeight)
-    div.style.minHeight = `calc(${share(line.lineFontSize)} * ${lineHeight})`
+    div.style.lineHeight = String(lh)
+    div.style.minHeight = `calc(${share(line.lineFontSize)} * ${lh})`
+    if (line.lineFont && line.lineFont !== baseFont) {
+      div.style.fontFamily = lineFace ? `"${lineFace.family}"` : `"${line.lineFont}", Arial, sans-serif`
+    }
     if (line.empty) {
       if (line.selectedEmpty) {
         div.style.background =
@@ -401,6 +439,10 @@ function renderEditableDOM(
         if (Math.abs(run.fontSize - line.lineFontSize) > 1e-5) {
           span.style.fontSize = share(run.fontSize)
         }
+        if (run.font && run.font !== baseFont) {
+          const rf = facesMap[run.font]
+          span.style.fontFamily = rf ? `"${rf.family}"` : `"${run.font}", Arial, sans-serif`
+        }
         if (run.selected) {
           span.style.backgroundColor = 'rgba(59, 130, 246, 0.35)'
         }
@@ -413,7 +455,17 @@ function renderEditableDOM(
   root.replaceChildren(frag)
 }
 
-export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: GridKind }) {
+export function ComposeTextOverlay({
+  clip,
+  grid,
+  hideInk = false,
+  passive = false,
+}: {
+  clip: ComposeClip
+  grid: GridKind
+  hideInk?: boolean
+  passive?: boolean
+}) {
   const box = useRef<HTMLDivElement>(null)
   const fit = useHandles(box)
   const field = useRef<HTMLDivElement>(null)
@@ -440,6 +492,9 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   // Сдвиг до середины букв — меряем после каждой отрисовки: он зависит от
   // текста, шрифта и размера, а шрифт приходит не сразу.
   const spans = v.textSpans ?? []
+  const spanFonts = useMemo(() => spans.map((s) => s.font ?? '').filter(Boolean), [spans])
+  const extraFaces = useFaces(spanFonts, v.bold, v.italic)
+  const allFaces = face ? { ...extraFaces, [v.font]: face } : extraFaces
   const hasSizeSpans =
     spans.some((s) => (s.fontSize ?? 0) > 1e-6) ||
     highlights.some((item) => item.size != null && Math.abs(item.size - 1) > 1e-4)
@@ -464,6 +519,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     boxes: [],
   })
   const lineHeight = face?.lineHeight ?? 1.2
+  const loadedFontKey = Object.entries(allFaces)
+    .map(([k, item]) => `${k}:${item.family}`)
+    .sort()
+    .join(',')
   const renderKey = JSON.stringify([
     clip.id,
     v.text,
@@ -471,8 +530,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
     highlights.map((h) => [h.start, h.end, h.color, h.size]),
     v.textColor,
     v.fontSize,
+    v.font,
     v.align,
     lineHeight,
+    loadedFontKey,
     showSelection ? activeSel : null,
   ])
 
@@ -489,9 +550,10 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         highlights,
         v.textColor,
         v.fontSize,
+        v.font,
         showSelection ? activeSel : null,
       )
-      renderEditableDOM(node, lines, lineHeight, v.align, share)
+      renderEditableDOM(node, lines, lineHeight, v.align, share, v.font, allFaces)
       lastRenderKey.current = renderKey
       if (wasActive && caret) {
         restoreEditableRange(node, caret[0], caret[1])
@@ -666,7 +728,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
   return (
     <div
       ref={box}
-      className="absolute z-10 cursor-move"
+      className={`absolute z-10 ${passive ? 'pointer-events-none' : 'cursor-move'}`}
       style={{
         left: `calc(${v.x * 100}% + ${nudge})`,
         top: `${v.y * 100}%`,
@@ -679,36 +741,40 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
         padding: FRAME_PAD,
       }}
       onMouseDown={(event) => {
-        if (event.target === box.current) begin(event)
+        if (!passive && event.target === box.current) begin(event)
       }}
     >
-      <RotateHandle
-        color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
-        unit={fit.unit}
-        title="Потяните — повернуть текст (Shift — шаг 15°, двойной клик — сбросить)"
-        onDoubleClick={(event) => {
-          event.stopPropagation()
-          useCompose.getState().mark()
-          useCompose.getState().applyValues(clip.id, { angle: 0 })
-        }}
-        onMouseDown={(event) => {
-          if (event.button !== 0) return
-          event.preventDefault()
-          event.stopPropagation()
-          const rect = box.current?.getBoundingClientRect()
-          if (!rect) return
-          useCompose.getState().mark()
-          rotateDrag.current = {
-            centerX: rect.left + rect.width / 2,
-            centerY: rect.top + rect.height / 2,
-          }
-        }}
-      />
-      <BoxOutline
-        color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
-        dashed
-        unit={fit.unit}
-      />
+      {!passive && (
+        <>
+          <RotateHandle
+            color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
+            unit={fit.unit}
+            title="Потяните — повернуть текст (Shift — шаг 15°, двойной клик — сбросить)"
+            onDoubleClick={(event) => {
+              event.stopPropagation()
+              useCompose.getState().mark()
+              useCompose.getState().applyValues(clip.id, { angle: 0 })
+            }}
+            onMouseDown={(event) => {
+              if (event.button !== 0) return
+              event.preventDefault()
+              event.stopPropagation()
+              const rect = box.current?.getBoundingClientRect()
+              if (!rect) return
+              useCompose.getState().mark()
+              rotateDrag.current = {
+                centerX: rect.left + rect.width / 2,
+                centerY: rect.top + rect.height / 2,
+              }
+            }}
+          />
+          <BoxOutline
+            color={focused ? 'var(--color-accent)' : 'var(--color-accent-soft)'}
+            dashed
+            unit={fit.unit}
+          />
+        </>
+      )}
       {/* Подложка — вокруг самих букв, как у программы, а не вокруг строк
           шрифта. По бокам — по ширине строки, как и у программы. */}
       {v.box && (
@@ -719,6 +785,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
             hasRichSpans
               ? {
                   inset: FRAME_PAD,
+                  opacity: hideInk ? 0 : undefined,
                   background: withAlpha(v.boxColor, v.boxAlpha),
                   borderRadius: v.boxRadius ? share(v.boxRadius) : undefined,
                 }
@@ -727,6 +794,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
                   right: FRAME_PAD - ink.side,
                   top: FRAME_PAD + ink.top,
                   height: `calc(${Math.max(0, ink.bottom - ink.top)}px + 2 * ${share(v.boxPad)})`,
+                  opacity: hideInk ? 0 : undefined,
                   background: withAlpha(v.boxColor, v.boxAlpha),
                   borderRadius: v.boxRadius ? share(v.boxRadius) : undefined,
                 }
@@ -751,6 +819,7 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
               top: `calc(${inside} + ${rect.top - line / 2}px)`,
               width: rect.width + line,
               height: rect.height + line,
+              opacity: hideInk ? 0 : undefined,
               background: line ? undefined : colour,
               border: line ? `${line}px solid ${colour}` : undefined,
               borderRadius: line
@@ -765,22 +834,23 @@ export function ComposeTextOverlay({ clip, grid }: { clip: ComposeClip; grid: Gr
       })}
       <div
         ref={field}
-        contentEditable
+        contentEditable={!passive}
         suppressContentEditableWarning
         spellCheck={false}
         className={`relative min-w-[1ch] select-text whitespace-pre outline-none ${
-          focused ? 'cursor-text' : 'cursor-move'
+          passive ? '' : focused ? 'cursor-text' : 'cursor-move'
         }`}
         style={{
           ...fontStyle,
           color: v.textColor,
           caretColor: v.textColor,
           textShadow,
+          opacity: hideInk ? 0 : undefined,
         }}
         onMouseDown={(event) => {
           // В редактируемой надписи нажатие ставит курсор и выделяет слова,
           // а в ещё не редактируемой — может оказаться перетаскиванием.
-          if (!focused) begin(event)
+          if (!passive && !focused) begin(event)
         }}
         onFocus={() => {
           setFocused(true)

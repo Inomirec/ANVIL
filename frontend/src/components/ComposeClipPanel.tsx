@@ -30,7 +30,6 @@ import {
 import { POINTS, shownAt, valueAt, withoutGroup } from '../composeAnim'
 import {
   EFFECTS,
-  delogoPointsParams,
   effectKind,
   effectParams,
   parseDelogoPoints,
@@ -41,7 +40,7 @@ import {
 import { api } from '../lib/api'
 import { AnimClock, OpacityRow, PlaceFields } from './ComposeAnimUi'
 import { ColorSquare, SliderNumber } from './ComposeTextPanel'
-import { Button, Modal } from './ui'
+import { Button, Dropdown, Modal } from './ui'
 
 /**
  * Правая колонка, пока выбран один файл на таймлайне: его место в кадре,
@@ -58,6 +57,8 @@ import { Button, Modal } from './ui'
  */
 export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
   const partnerOf = useCompose((state) => state.partnerOf)
+  const updateClip = useCompose((state) => state.updateClip)
+  const mark = useCompose((state) => state.mark)
   // Подписка на дорожки: панель должна перерисоваться, когда у клипа или его
   // половины поменялись эффекты.
   useCompose((state) => state.tracks)
@@ -72,48 +73,121 @@ export function ComposeClipPanel({ clip }: { clip: ComposeClip }) {
   const picture = visual && (visual.kind === 'video' || visual.kind === 'image') ? visual : null
   const layered = visual && (visual.kind === 'video' || visual.kind === 'image' || visual.kind === 'effect') ? visual : null
 
+  const showPicture = Boolean(
+    layered && (layered.panels?.includes('picture') || (layered.anim?.opacity?.length ?? 0) > 0),
+  )
+  const showPlace = Boolean(
+    layered &&
+      (layered.panels?.includes('place') ||
+        ['x', 'y', 'size', 'sizeY'].some((k) => (layered.anim?.[k]?.length ?? 0) > 0)),
+  )
+  const showSound = Boolean(sound && (sound.panels?.includes('sound') || Math.abs(sound.pan ?? 0) > 1e-4))
+
+  const videoPart = parts.find((p) => p.target === 'video')
+  const audioPart = parts.find((p) => p.target === 'audio')
+  const videoEffects = videoPart?.clip.effects ?? []
+  const audioEffects = audioPart?.clip.effects ?? []
+  const videoOrdinals = effectOrdinals(videoEffects)
+  const audioOrdinals = effectOrdinals(audioEffects)
+  const hasVideoCards = Boolean(videoEffects.length || showPicture || showPlace)
+  const hasAudioCards = Boolean(showSound || audioEffects.length)
+
   return (
     <div className="space-y-3">
       {(picture || sound) && <Transforms clip={(picture ?? sound)!} />}
 
-      {layered && <PictureCard clip={layered} />}
-
-      {layered && (
-        <Card id="place" title="Место в кадре" icon={<Move size={13} />} focusGroup="position">
-          <PlaceFields clip={layered} opacity={false} />
-        </Card>
+      {videoPart && (videoEffects.length > 0 || showPicture || showPlace) && (
+        <div className="space-y-2">
+          {both && hasAudioCards && (
+            <h4 className="pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+              Картинка
+            </h4>
+          )}
+          {videoEffects.map((effect) => (
+            <EffectCard
+              key={effect.id}
+              clipId={videoPart.clip.id}
+              effect={effect}
+              ordinal={videoOrdinals.get(effect.id)}
+            />
+          ))}
+          {showPicture && layered && (
+            <PictureCard
+              clip={layered}
+              onRemove={() => {
+                mark()
+                updateClip(layered.id, {
+                  panels: (layered.panels ?? []).filter((p) => p !== 'picture'),
+                  anim: withoutGroup(layered.anim, ['opacity']),
+                })
+              }}
+            />
+          )}
+          {showPlace && layered && (
+            <Card
+              id="place"
+              title="Место в кадре"
+              icon={<Move size={13} />}
+              focusGroup="position"
+              actions={
+                <button
+                  type="button"
+                  onClick={() => {
+                    mark()
+                    updateClip(layered.id, {
+                      panels: (layered.panels ?? []).filter((p) => p !== 'place'),
+                      anim: withoutGroup(layered.anim, ['x', 'y', 'size', 'sizeY']),
+                    })
+                  }}
+                  title="Скрыть карточку и убрать ключи положения/размера"
+                  className="rounded p-1 text-ink-faint hover:bg-surface-3 hover:text-danger"
+                >
+                  <X size={13} />
+                </button>
+              }
+            >
+              <PlaceFields clip={layered} opacity={false} />
+            </Card>
+          )}
+        </div>
       )}
 
       {picture && <CropCard clip={picture} />}
 
       {layered && <MaskCard clip={layered} mask={layered.mask ?? null} />}
 
-      {sound && <SoundCard clip={sound} />}
-
-      {parts.map((part) => {
-        const list = part.clip.effects ?? []
-        const ordinals = effectOrdinals(list)
-        return (
-          <div key={part.clip.id} className="space-y-2">
-            {both && list.length > 0 && (
-              <h4 className="pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
-                {part.title}
-              </h4>
-            )}
-            {list.map((effect) => (
-              <EffectCard
-                key={effect.id}
-                clipId={part.clip.id}
-                effect={effect}
-                ordinal={ordinals.get(effect.id)}
-              />
-            ))}
-          </div>
-        )
-      })}
+      {audioPart && (showSound || audioEffects.length > 0) && (
+        <div className="space-y-2">
+          {both && (hasVideoCards || Boolean(picture || layered)) && (
+            <h4 className="pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+              Звук
+            </h4>
+          )}
+          {showSound && sound && (
+            <SoundCard
+              clip={sound}
+              onRemove={() => {
+                mark()
+                updateClip(sound.id, {
+                  pan: 0,
+                  panels: (sound.panels ?? []).filter((p) => p !== 'sound'),
+                })
+              }}
+            />
+          )}
+          {audioEffects.map((effect) => (
+            <EffectCard
+              key={effect.id}
+              clipId={audioPart.clip.id}
+              effect={effect}
+              ordinal={audioOrdinals.get(effect.id)}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Эффектов пока нет — колонка не должна выглядеть пустой и сломанной. */}
-      {!parts.some((part) => (part.clip.effects ?? []).length) && (
+      {!hasVideoCards && !hasAudioCards && (
         <p className="px-1 pt-1 text-center text-[11.5px] leading-snug text-ink-faint/70">
           Здесь появятся эффекты клипа — их добавляют кнопкой «Добавить эффект» внизу
           колонки.
@@ -220,7 +294,7 @@ const PAN_MARKS = [
  * глаз (шторка и уголки), здесь — ставят точно. Колонка у звукового клипа
  * без этого была совсем пустой.
  */
-function SoundCard({ clip }: { clip: ComposeClip }) {
+function SoundCard({ clip, onRemove }: { clip: ComposeClip; onRemove?: () => void }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
   // Появление и уход вместе — не длиннее клипа: без ухода появление
@@ -228,7 +302,23 @@ function SoundCard({ clip }: { clip: ComposeClip }) {
   const whole = Math.max(0, Math.floor(clip.duration * 100) / 100)
   const put = (patch: Partial<ComposeClip>) => updateClip(clip.id, patch)
   return (
-    <Card id="sound" title="Звук" icon={<Volume2 size={13} />}>
+    <Card
+      id="sound"
+      title="Звук"
+      icon={<Volume2 size={13} />}
+      actions={
+        onRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            title="Скрыть карточку звука"
+            className="rounded p-1 text-ink-faint hover:bg-surface-3 hover:text-danger"
+          >
+            <X size={13} />
+          </button>
+        )
+      }
+    >
       <div className="space-y-2" onMouseDownCapture={() => mark()}>
         <SliderNumber
           label="Громкость"
@@ -281,7 +371,7 @@ function SoundCard({ clip }: { clip: ComposeClip }) {
  * уход — числами, как у звука. На самом клипе их тянут за линию уровня и
  * уголки, здесь ставят точно. Стоит первой: это то, что правят чаще всего.
  */
-function PictureCard({ clip }: { clip: ComposeClip }) {
+function PictureCard({ clip, onRemove }: { clip: ComposeClip; onRemove?: () => void }) {
   const updateClip = useCompose((state) => state.updateClip)
   const mark = useCompose((state) => state.mark)
   // Появление и уход вместе — не длиннее клипа: без ухода появление
@@ -289,7 +379,23 @@ function PictureCard({ clip }: { clip: ComposeClip }) {
   const whole = Math.max(0, Math.floor(clip.duration * 100) / 100)
   const put = (patch: Partial<ComposeClip>) => updateClip(clip.id, patch)
   return (
-    <Card id="picture" title="Видимость" icon={<Blend size={13} />}>
+    <Card
+      id="picture"
+      title="Видимость"
+      icon={<Blend size={13} />}
+      actions={
+        onRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            title="Скрыть карточку видимости и убрать ключи непрозрачности"
+            className="rounded p-1 text-ink-faint hover:bg-surface-3 hover:text-danger"
+          >
+            <X size={13} />
+          </button>
+        )
+      }
+    >
       <div className="mb-2">
         <OpacityRow clip={clip} label="Непрозрачность" wide />
       </div>
@@ -339,6 +445,7 @@ export function ClipAddBar({ clip }: { clip: ComposeClip }) {
     'flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-line-soft px-2 text-[11.5px] transition-colors'
   const idle = 'bg-surface-2 text-ink-dim hover:border-line hover:text-ink'
   const exclude = visual?.kind === 'effect' ? ['stabilize', 'blurfill', 'chromakey'] : []
+  const layered = visual && (visual.kind === 'video' || visual.kind === 'image' || visual.kind === 'effect') ? visual : null
   const placedEffectLayer = Boolean(
     visual?.kind === 'effect' && (visual.size < 1 || (visual.sizeY ?? 0) > 0),
   )
@@ -354,6 +461,8 @@ export function ClipAddBar({ clip }: { clip: ComposeClip }) {
         parts={parts}
         exclude={exclude}
         placedEffectLayer={placedEffectLayer}
+        visualClip={layered}
+        soundClip={sound}
       />
     </div>
   )
@@ -539,7 +648,6 @@ function CropCard({ clip }: { clip: ComposeClip }) {
       title="Обрезка"
       icon={<Crop size={13} />}
       focusGroup="crop"
-      tone="accent"
       defaultFolded
       actions={
         used && (
@@ -607,7 +715,7 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
     // Маски ещё нет — карточка с одной кнопкой: так её место в колонке
     // постоянное, и добавлять её не нужно искать.
     return (
-      <Card id="mask" title="Маска" icon={<SquareDashed size={13} />} tone="warn" defaultFolded>
+      <Card id="mask" title="Маска" icon={<SquareDashed size={13} />} defaultFolded>
         <Button
           tone="subtle"
           className="w-full"
@@ -663,7 +771,6 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
       title={mask.on ? 'Маска' : 'Маска (выключена)'}
       icon={<SquareDashed size={13} />}
       focusGroup="mask"
-      tone="warn"
       defaultFolded
       actions={
         <>
@@ -713,37 +820,8 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
           },
         ], (value) => {
           put({ shape: value as ClipMask['shape'] })
-          // Своя форма рисуется в кадре — сразу туда.
-          if (value === 'custom' && masking !== clip.id) setMasking(clip.id)
+          if (masking !== clip.id) setMasking(clip.id)
         })}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button
-            type="button"
-            onClick={() => setMasking(masking === clip.id ? null : clip.id)}
-            className={`text-[11px] hover:underline ${
-              masking === clip.id ? 'font-medium text-warn' : 'text-accent-soft'
-            }`}
-          >
-            {masking === clip.id ? 'Готово' : 'Изменить в кадре'}
-          </button>
-          {mask.shape === 'custom' && ((mask.points?.length ?? 0) >= 3 || (clip.anim?.[POINTS]?.length ?? 0) > 0) && (
-            <button
-              type="button"
-              onClick={() => {
-                // Заново — значит без прежних ключей формы.
-                mark()
-                updateClip(clip.id, {
-                  mask: { ...mask, points: [] },
-                  anim: withoutGroup(clip.anim, [POINTS]),
-                })
-                setMasking(clip.id)
-              }}
-              className="text-[11px] text-ink-dim hover:text-ink hover:underline"
-            >
-              Нарисовать форму заново
-            </button>
-          )}
-        </div>
         {choice(
           'Что видно',
           mask.showInside && mask.showOutside ? 'all' : mask.showOutside ? 'outside' : 'inside',
@@ -764,22 +842,6 @@ export function MaskCard({ clip, mask }: { clip: ComposeClip; mask: ClipMask | n
             У клипа нет эффектов — добавьте, например, размытие: оно подействует только там, где выбрано.
           </p>
         )}
-        <SliderNumber
-          stacked
-          label="Поворот"
-          value={Math.round((shown.angle ?? 0) * 10) / 10}
-          min={-180}
-          max={180}
-          step={1}
-          unit="°"
-          reset={0}
-          marks={[
-            { value: -90, label: '-90°', hint: 'влево на 90°' },
-            { value: 0, label: '0°', hint: 'ровно' },
-            { value: 90, label: '90°', hint: 'вправо на 90°' },
-          ]}
-          onChange={(next) => applyValues(clip.id, { 'mask.angle': next })}
-        />
         <SliderNumber
           stacked
           label="Мягкость края"
@@ -897,6 +959,52 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
               )
             }
             if (param.kind === 'choice') {
+              if (effect.type === 'lut' && param.key === 'look') {
+                const options = param.options ?? []
+                const isCustom = String(value) === 'file'
+                const currentOption = options.find((o) => o.value === String(value))
+                return (
+                  <div key={param.key} className="space-y-1">
+                    <span className="block text-[11.5px] text-ink-dim">{param.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <Dropdown
+                        value={String(value)}
+                        title="Выбрать готовый LUT"
+                        options={options}
+                        onChange={(next) => {
+                          mark()
+                          updateEffect(clipId, effect.id, { params: { [param.key]: next } })
+                        }}
+                        className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[12px]"
+                      >
+                        <span className="truncate">{currentOption ? currentOption.label : 'Свой'}</span>
+                        <ChevronDown size={13} className="shrink-0 text-ink-faint" />
+                      </Dropdown>
+                      <button
+                        type="button"
+                        title="Свой файл .cube"
+                        onClick={async () => {
+                          mark()
+                          updateEffect(clipId, effect.id, { params: { look: 'file' } })
+                          if (!effect.params.file) {
+                            const picked = await api.pickFile(null, ['LUT (*.cube)'])
+                            if (picked.path) {
+                              updateEffect(clipId, effect.id, { params: { look: 'file', file: picked.path } })
+                            }
+                          }
+                        }}
+                        className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors ${
+                          isCustom
+                            ? 'border-accent/60 bg-accent/15 text-accent-soft'
+                            : 'border-line-soft bg-surface-2 text-ink-dim hover:border-line hover:text-ink'
+                        }`}
+                      >
+                        Свой
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
               const cols = Math.min(3, Math.max(1, (param.options ?? []).length))
               return (
                 <div key={param.key} className="space-y-1">
@@ -1027,26 +1135,6 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
               </div>
             )
           })}
-          {effect.type === 'delogo' && String(effect.params.shape ?? 'rect') === 'polygon' && (
-            <div className="space-y-1.5 pt-0.5">
-              <p className="text-[10.5px] leading-snug text-ink-faint">
-                Клик по границе добавляет точку · тяните вершины · правый клик по точке удаляет её
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  mark()
-                  const resetRect = delogoPointsParams(
-                    parseDelogoPoints({ params: { ...effect.params, points: '' } }),
-                  )
-                  updateEffect(clipId, effect.id, { params: resetRect })
-                }}
-                className="text-[11px] text-accent-soft hover:underline"
-              >
-                Сбросить в прямоугольник
-              </button>
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -1054,22 +1142,23 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
 }
 
 /**
- * Сколько осталось стабилизатору.
- *
- * Ролик стабилизируется целиком и один раз, в фоне: это может занять время,
- * и всё это время в кадре исходник. Без строки прогресса выглядело бы так,
- * будто эффект не работает. Досчиталось — кадр собирается заново.
+ * Фоновый наблюдатель стабилизатора: спрашивает статус, пока не сосчитается
+ * ровная копия, и обновляет кадр. Прогресс показывается в общей очереди
+ * (карточка при этом не прыгает по высоте).
  */
 function StabilizeState({ clipId, effect }: { clipId: string; effect: ClipEffect }) {
   const clip = useCompose((state) => state.findClip(clipId)?.clip)
   const bumpRefresh = useCompose((state) => state.bumpRefresh)
-  const [answer, setAnswer] = useState<{ state: string; progress?: number; error?: string } | null>(null)
   const source = clip?.source ?? ''
   // Все настройки одной строкой: сменилась любая — это другая копия.
   const settings = JSON.stringify(effect.params)
+  const active =
+    Number(effect.params.shakiness ?? 0) > 0 ||
+    Number(effect.params.smoothing ?? 0) > 0 ||
+    Number(effect.params.tripod ?? 0) >= 0.5
 
   useEffect(() => {
-    if (!source) return
+    if (!source || !active) return
     let alive = true
     let timer: ReturnType<typeof setTimeout> | null = null
     let last = ''
@@ -1077,7 +1166,6 @@ function StabilizeState({ clipId, effect }: { clipId: string; effect: ClipEffect
       try {
         const next = await api.stabilizeStatus(source, JSON.parse(settings))
         if (!alive) return
-        setAnswer(next)
         // Только что досчиталось — кадр надо собрать по ровной копии.
         if (next.state === 'ready' && last && last !== 'ready') bumpRefresh()
         last = next.state
@@ -1093,29 +1181,9 @@ function StabilizeState({ clipId, effect }: { clipId: string; effect: ClipEffect
       alive = false
       if (timer) clearTimeout(timer)
     }
-  }, [source, settings, bumpRefresh])
+  }, [source, settings, active, bumpRefresh])
 
-  if (!answer || answer.state === 'ready') return null
-  return (
-    <div className="border-t border-line-soft px-3 py-2 text-[11px] leading-snug">
-      {answer.state === 'error' ? (
-        <span className="select-text text-danger">{answer.error}</span>
-      ) : (
-        <>
-          <span className="text-ink-dim">
-            Готовлю стабилизацию: {Math.round((answer.progress ?? 0) * 100)}%. Пока в кадре — ролик
-            без неё.
-          </span>
-          <span className="mt-1 block h-1 overflow-hidden rounded-full bg-surface-3">
-            <span
-              className="block h-full bg-accent transition-all"
-              style={{ width: `${Math.round((answer.progress ?? 0) * 100)}%` }}
-            />
-          </span>
-        </>
-      )}
-    </div>
-  )
+  return null
 }
 
 /**
@@ -1140,6 +1208,8 @@ export function EffectPicker({
   parts,
   exclude = [],
   placedEffectLayer = false,
+  visualClip = null,
+  soundClip = null,
 }: {
   open: boolean
   onClose: () => void
@@ -1149,12 +1219,33 @@ export function EffectPicker({
   exclude?: string[]
   /** Корректирующий клип со своим размером: ретушь сразу закрывает всю его область без второй рамки. */
   placedEffectLayer?: boolean
+  visualClip?: ComposeClip | null
+  soundClip?: ComposeClip | null
 }) {
   const addEffect = useCompose((state) => state.addEffect)
+  const updateClip = useCompose((state) => state.updateClip)
+  const mark = useCompose((state) => state.mark)
   const groups: { title: string; target: EffectTarget }[] = [
     { title: 'Картинка', target: 'video' },
     { title: 'Звук', target: 'audio' },
   ]
+  const pictureShown = Boolean(
+    visualClip && (visualClip.panels?.includes('picture') || (visualClip.anim?.opacity?.length ?? 0) > 0),
+  )
+  const placeShown = Boolean(
+    visualClip &&
+      (visualClip.panels?.includes('place') ||
+        ['x', 'y', 'size', 'sizeY'].some((k) => (visualClip.anim?.[k]?.length ?? 0) > 0)),
+  )
+  const soundShown = Boolean(
+    soundClip && (soundClip.panels?.includes('sound') || Math.abs(soundClip.pan ?? 0) > 1e-4),
+  )
+  const openPanel = (targetClip: ComposeClip, key: 'picture' | 'place' | 'sound') => {
+    mark()
+    const current = targetClip.panels ?? []
+    if (!current.includes(key)) updateClip(targetClip.id, { panels: [...current, key] })
+    onClose()
+  }
   return (
     <Modal open={open} onClose={onClose} title="Добавить эффект" wide>
       <div className="space-y-4">
@@ -1206,6 +1297,45 @@ export function EffectPicker({
                     </button>
                   )
                 })}
+                {group.target === 'video' && visualClip && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pictureShown}
+                      onClick={() => openPanel(visualClip, 'picture')}
+                      className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span className="block truncate text-[13px] font-medium text-ink">Видимость</span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
+                        {pictureShown ? 'Уже добавлен' : 'Настройка прозрачности по ключам, появление и уход числами'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={placeShown}
+                      onClick={() => openPanel(visualClip, 'place')}
+                      className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span className="block truncate text-[13px] font-medium text-ink">Место в кадре</span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
+                        {placeShown ? 'Уже добавлен' : 'Координаты и размер клипа с анимацией по ключам'}
+                      </span>
+                    </button>
+                  </>
+                )}
+                {group.target === 'audio' && soundClip && (
+                  <button
+                    type="button"
+                    disabled={soundShown}
+                    onClick={() => openPanel(soundClip, 'sound')}
+                    className="rounded-xl border border-line-soft bg-surface-2 px-3 py-2.5 text-left transition-colors enabled:hover:border-line enabled:hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span className="block truncate text-[13px] font-medium text-ink">Звук</span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">
+                      {soundShown ? 'Уже добавлен' : 'Точная громкость, панорама, появление и уход числами'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           )

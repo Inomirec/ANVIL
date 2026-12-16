@@ -88,34 +88,38 @@ class Settings:
     Сменили только вторую — разметку считать заново не нужно.
     """
 
-    #: Насколько сильно трясёт: 1 — чуть, 10 — очень.
-    shakiness: int = 8
-    #: Сколько кадров сглаживать в каждую сторону.
-    smoothing: int = 18
+    #: Насколько сильно трясёт: 0 — выключено, 10 — очень.
+    shakiness: int = 0
+    #: Сколько кадров сглаживать в каждую сторону (0 — выключено).
+    smoothing: int = 0
     #: Как на штативе: камера «замирает» на первом кадре.
     tripod: bool = False
     #: Приближение, чтобы спрятать края: нет, постоянное, плавно подстраивать.
-    zoom: str = "static"
+    zoom: str = "off"
     #: Дополнительное приближение, в процентах.
     extra_zoom: int = 0
     #: Предел наклона в градусах; от ``_ANGLE_FREE`` и выше — без предела.
-    max_angle: float = 3.0
+    max_angle: float = 0.0
     #: Открывшиеся края — кусками прошлых кадров, а не чёрным.
     keep_edges: bool = False
+
+    def active(self) -> bool:
+        """Включён ли стабилизатор (хотя бы один из параметров больше нуля)."""
+        return self.shakiness > 0 or self.smoothing > 0 or self.tripod
 
     @classmethod
     def from_params(cls, params: dict[str, object]) -> "Settings":
         zoom = str(params.get("zoom", ""))
         if zoom not in {"off", "static", "adaptive"}:
-            # Проекты с прежней галочкой «Приблизить».
-            zoom = "static" if _number(params, "crop", 1, 0, 1) >= 0.5 else "off"
+            # Прежние проекты без выбора: если галочка crop стояла — static, иначе off.
+            zoom = "static" if _number(params, "crop", 0, 0, 1) >= 0.5 else "off"
         return cls(
-            shakiness=int(_number(params, "shakiness", 8, 1, 10)),
-            smoothing=int(_number(params, "smoothing", 18, 1, 100)),
+            shakiness=int(_number(params, "shakiness", 0, 0, 10)),
+            smoothing=int(_number(params, "smoothing", 0, 0, 100)),
             tripod=_number(params, "tripod", 0, 0, 1) >= 0.5,
             zoom=zoom,
             extra_zoom=int(_number(params, "extraZoom", 0, 0, 40)),
-            max_angle=round(_number(params, "maxAngle", 3, 0, _ANGLE_FREE), 1),
+            max_angle=round(_number(params, "maxAngle", 0, 0, _ANGLE_FREE), 1),
             keep_edges=_number(params, "keepEdges", 0, 0, 1) >= 0.5,
         )
 
@@ -125,7 +129,7 @@ class Settings:
         # увереннее, и копию меньше «водит». Проверено на ролике с тряской и
         # наклоном: рывки вдвое слабее, чем с обычными настройками фильтра.
         return (
-            f"vidstabdetect=shakiness={self.shakiness}:accuracy=15:stepsize=4:mincontrast=0.2"
+            f"vidstabdetect=shakiness={max(1, self.shakiness)}:accuracy=15:stepsize=4:mincontrast=0.2"
             + (":tripod=1" if self.tripod else "")
         )
 
@@ -334,6 +338,8 @@ async def _make(source: str, settings: Settings) -> None:
 
 
 def _start(source: str, settings: Settings) -> asyncio.Task[None]:
+    from . import jobs
+
     key = str(target_for(source, settings))
     running = _tasks.get(key)
     if running and not running.done():
@@ -351,7 +357,7 @@ def _start(source: str, settings: Settings) -> asyncio.Task[None]:
             await _make(source, settings)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 — причину покажем в карточке
+        except Exception as exc:  # noqa: BLE001 — причину покажем в очереди
             _errors[key] = str(exc)
         finally:
             _tasks.pop(key, None)
@@ -360,11 +366,36 @@ def _start(source: str, settings: Settings) -> asyncio.Task[None]:
         _sweep()
     task = asyncio.get_running_loop().create_task(job())
     _tasks[key] = task
+
+    async def _watch(ctx) -> None:
+        ctx.note("Стабилизация видео в фоне")
+        while not task.done():
+            ctx.report(_progress.get(key, 0.0))
+            await asyncio.sleep(0.3)
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+        if key in _errors:
+            raise RuntimeError(_errors[key])
+        ctx.report(1.0)
+
+    with contextlib.suppress(Exception):
+        jobs.manager.submit(
+            kind="stabilize",
+            title=f"Стабилизация: {Path(source).name}",
+            runner=_watch,
+            pool="download",
+            source=source,
+            meta={"stabilize": True, "ephemeral": True},
+        )
     return task
 
 
 def ready(source: str, settings: Settings) -> Path | None:
-    """Готовая ровная копия или ``None``. Если её нет — начинает считать."""
+    """Готовая ровная копия или ``None``. Если её нет и стабилизатор активен — начинает считать."""
+    if not settings.active():
+        return None
     try:
         target = target_for(source, settings)
     except OSError:
@@ -394,6 +425,8 @@ async def wait(source: str, settings: Settings) -> Path:
 
 def status(source: str, settings: Settings) -> dict[str, object]:
     """Для карточки эффекта: готово, считается (и сколько) или ошибка."""
+    if not settings.active():
+        return {"state": "idle"}
     try:
         target = target_for(source, settings)
     except OSError:
