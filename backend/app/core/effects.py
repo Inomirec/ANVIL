@@ -587,11 +587,13 @@ def blurred_fill(clip: ComposeClip) -> tuple[float, float] | None:
 
 
 def stabilizer(clip: ComposeClip) -> "stabilize.Settings | None":
-    """Настройки стабилизатора или ``None``, если его нет или он выключен."""
+    """Настройки стабилизатора или ``None``, если его нет, он выключен или не применён кнопкой."""
     if clip.kind != "video":
         return None
     for effect in clip.effects:
         if effect.on and effect.type == "stabilize":
+            if _number(effect, "applied", 0, 0, 1) < 0.5:
+                return None
             settings = stabilize.Settings.from_params(effect.params)
             return settings if settings.active() else None
     return None

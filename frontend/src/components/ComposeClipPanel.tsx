@@ -878,6 +878,10 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
   const applyValues = useCompose((state) => state.applyValues)
   if (!kind) return null
   const folded = Boolean(effect.folded)
+  const setParam = (patch: Record<string, number | string>) =>
+    updateEffect(clipId, effect.id, {
+      params: effect.type === 'stabilize' ? { ...patch, applied: 0 } : patch,
+    })
 
   return (
     <div className="rounded-xl bg-surface-2 ring-1 ring-line-soft">
@@ -970,7 +974,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                         options={options}
                         onChange={(next) => {
                           mark()
-                          updateEffect(clipId, effect.id, { params: { [param.key]: next } })
+                          setParam({ [param.key]: next })
                         }}
                         className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[12px]"
                       >
@@ -1047,7 +1051,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                               return
                             }
                           }
-                          updateEffect(clipId, effect.id, { params: { [param.key]: option.value } })
+                          setParam({ [param.key]: option.value })
                         }}
                         className={`rounded-md py-1 text-[11px] transition-colors ${
                           String(value) === option.value
@@ -1072,7 +1076,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                     type="checkbox"
                     checked={Number(value) >= 0.5}
                     onChange={(event) =>
-                      updateEffect(clipId, effect.id, { params: { [param.key]: event.target.checked ? 1 : 0 } })
+                      setParam({ [param.key]: event.target.checked ? 1 : 0 })
                     }
                     className="h-3.5 w-3.5 accent-[var(--color-accent)]"
                   />
@@ -1088,7 +1092,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                   <ColorSquare
                     value={String(value)}
                     title={param.label}
-                    onChange={(next) => updateEffect(clipId, effect.id, { params: { [param.key]: next } })}
+                    onChange={(next) => setParam({ [param.key]: next })}
                   />
                 </div>
               )
@@ -1127,7 +1131,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                 unit={param.unit ?? ''}
                 reset={Number(param.default)}
                 marks={param.marks}
-                onChange={(next) => updateEffect(clipId, effect.id, { params: { [param.key]: next } })}
+                onChange={(next) => setParam({ [param.key]: next })}
               />
               </div>
             )
@@ -1152,9 +1156,15 @@ type StabilizeUiStatus = {
  */
 function StabilizeApply({ clipId, effect }: { clipId: string; effect: ClipEffect }) {
   const clip = useCompose((state) => state.findClip(clipId)?.clip)
+  const updateEffect = useCompose((state) => state.updateEffect)
+  const mark = useCompose((state) => state.mark)
   const bumpRefresh = useCompose((state) => state.bumpRefresh)
   const source = clip?.source ?? ''
-  const settings = JSON.stringify(effect.params)
+  const applied = Number(effect.params.applied ?? 0) >= 0.5
+  const rawParams = Object.fromEntries(
+    Object.entries(effect.params).filter(([key]) => key !== 'applied'),
+  )
+  const settings = JSON.stringify(rawParams)
   const active =
     Number(effect.params.shakiness ?? 0) > 0 ||
     Number(effect.params.smoothing ?? 0) > 0 ||
@@ -1163,7 +1173,7 @@ function StabilizeApply({ clipId, effect }: { clipId: string; effect: ClipEffect
   const [status, setStatus] = useState<StabilizeUiStatus>({ state: 'idle' })
 
   useEffect(() => {
-    if (!source || !active) {
+    if (!source || !active || !applied) {
       setStatus({ state: 'idle' })
       return
     }
@@ -1193,38 +1203,21 @@ function StabilizeApply({ clipId, effect }: { clipId: string; effect: ClipEffect
       alive = false
       if (timer) clearTimeout(timer)
     }
-  }, [source, settings, active, bumpRefresh])
+  }, [source, settings, active, applied, bumpRefresh])
 
   const apply = async () => {
     if (!source || !active || !effect.on || status.state === 'working') return
     setStatus({ state: 'working', progress: 0 })
     try {
       const next = await api.stabilizeStatus(source, JSON.parse(settings), true)
+      if (next.state === 'ready' || next.state === 'working') {
+        mark()
+        updateEffect(clipId, effect.id, { params: { applied: 1 } })
+      }
       setStatus(next)
       if (next.state === 'ready') {
         bumpRefresh()
-        return
       }
-      if (next.state !== 'working') return
-      const poll = async () => {
-        try {
-          const cur = await api.stabilizeStatus(source, JSON.parse(settings), false)
-          const nowClip = useCompose.getState().findClip(clipId)?.clip
-          const nowFx = nowClip?.effects?.find((item) => item.id === effect.id)
-          if (!nowClip || !nowFx || nowClip.source !== source || JSON.stringify(nowFx.params) !== settings) {
-            return
-          }
-          setStatus(cur)
-          if (cur.state === 'working') {
-            setTimeout(poll, 800)
-          } else if (cur.state === 'ready') {
-            bumpRefresh()
-          }
-        } catch (err) {
-          setStatus({ state: 'error', error: err instanceof Error ? err.message : 'Ошибка стабилизации' })
-        }
-      }
-      setTimeout(poll, 800)
     } catch (err) {
       setStatus({ state: 'error', error: err instanceof Error ? err.message : 'Ошибка стабилизации' })
     }
@@ -1237,7 +1230,7 @@ function StabilizeApply({ clipId, effect }: { clipId: string; effect: ClipEffect
       </Button>
     )
   }
-  if (status.state === 'ready') {
+  if (applied && status.state === 'ready') {
     return (
       <Button disabled className="h-8 w-full text-[12px]">
         Применено

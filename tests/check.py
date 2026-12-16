@@ -1446,7 +1446,7 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
     import asyncio
     import inspect
     from app.core import compose, effects, jobs, stabilize
-    from app.models import AnimKey, ClipMask, ComposeClip, ComposeProject, ComposeTrack
+    from app.models import AnimKey, ClipEffect, ClipMask, ComposeClip, ComposeProject, ComposeTrack
 
     # 1. Анимированная маска использует format=yuv444 и flags=area (4x на малом кадре) и рендерится FFmpeg без ошибок.
     m_clip = ComposeClip(
@@ -1540,6 +1540,31 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
     check(
         "stabilize._start не вызывает jobs.manager и ctx.note",
         "jobs.manager" not in start_src and ".note(" not in start_src,
+    )
+    unapplied = effects.stabilizer(
+        ComposeClip(
+            id="st_unapplied",
+            source=str(media["video"]),
+            kind="video",
+            start=0,
+            duration=1,
+            effects=[ClipEffect(id="st1", type="stabilize", params={"shakiness": 4, "smoothing": 15})],
+        )
+    )
+    applied_ok = effects.stabilizer(
+        ComposeClip(
+            id="st_applied",
+            source=str(media["video"]),
+            kind="video",
+            start=0,
+            duration=1,
+            effects=[ClipEffect(id="st2", type="stabilize", params={"shakiness": 4, "smoothing": 15, "applied": 1})],
+        )
+    )
+    check(
+        "effects.stabilizer не включается без applied=1 (кнопки «Применить эффект»)",
+        unapplied is None and applied_ok == st_settings,
+        f"unapplied={unapplied}, applied_ok={applied_ok}",
     )
 
 
