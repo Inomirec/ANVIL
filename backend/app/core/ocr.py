@@ -57,6 +57,7 @@ _install_lock = asyncio.Lock()
 _installing = False
 _lock = asyncio.Lock()
 _running: dict[Path, asyncio.Future] = {}
+_running_jobs: dict[Path, Any] = {}
 _measure_cache: dict[tuple[str, str, int], tuple[int, int]] = {}
 
 
@@ -1225,6 +1226,7 @@ async def run_scan(
     finally:
         if _running.get(cache_target) is waiting:
             _running.pop(cache_target, None)
+            _running_jobs.pop(cache_target, None)
 
 
 async def start_scan(
@@ -1258,6 +1260,7 @@ async def start_scan(
         waiting = asyncio.get_running_loop().create_future()
         _running[target] = waiting
         job = pipeline.submit_ocr_scan(source, options, target, waiting)
+        _running_jobs[target] = job
     else:
-        job = None
+        job = _running_jobs.get(target)
     return None, job, waiting

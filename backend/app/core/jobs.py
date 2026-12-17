@@ -261,6 +261,10 @@ class JobManager:
         self._cpu_active = 0
         self._cpu_free = asyncio.Event()
         self._cpu_free.set()
+        #: Завершённые временные задачи (ephemeral): в видимой очереди их нет,
+        #: но по своему id они ещё пару минут отдают статус ``done`` клиентам,
+        #: которые опрашивают /api/jobs/{id}.
+        self._ephemeral_done: dict[str, tuple[float, Job]] = {}
 
     # --- жизненный цикл --------------------------------------------------
     async def start(self) -> None:
@@ -270,6 +274,10 @@ class JobManager:
         self._cpu_active = 0
         self._cpu_free = asyncio.Event()
         self._cpu_free.set()
+        #: Завершённые временные задачи (ephemeral): в видимой очереди их нет,
+        #: но по своему id они ещё пару минут отдают статус ``done`` клиентам,
+        #: которые опрашивают /api/jobs/{id}.
+        self._ephemeral_done: dict[str, tuple[float, Job]] = {}
         self.leftover = _read_unfinished()
         settings = config.load()
         # У видео и картинок свои очереди: кодирование видео занимает все ядра
@@ -387,8 +395,24 @@ class JobManager:
             self.save_soon()
         return job
 
+    def _prune_ephemeral(self, ttl: float = 180.0) -> None:
+        if not self._ephemeral_done:
+            return
+        cutoff = time.monotonic() - ttl
+        stale = [jid for jid, (ts, _) in self._ephemeral_done.items() if ts < cutoff]
+        for jid in stale:
+            self._ephemeral_done.pop(jid, None)
+        while len(self._ephemeral_done) > 64:
+            oldest = next(iter(self._ephemeral_done))
+            self._ephemeral_done.pop(oldest, None)
+
     def get(self, job_id: str) -> Job | None:
-        return self._jobs.get(job_id)
+        job = self._jobs.get(job_id)
+        if job is not None:
+            return job
+        self._prune_ephemeral()
+        entry = self._ephemeral_done.get(job_id)
+        return entry[1] if entry is not None else None
 
     def list(self) -> list[dict[str, Any]]:
         return [self._jobs[jid].to_dict() for jid in self._order if jid in self._jobs]
@@ -529,6 +553,8 @@ class JobManager:
             self._tasks.pop(job.id, None)
             self._contexts.pop(job.id, None)
             if job.meta.get("ephemeral") and job.status is JobStatus.DONE:
+                self._ephemeral_done[job.id] = (time.monotonic(), job)
+                self._prune_ephemeral()
                 self._forget(job.id)
             self.emit(job, event="job.finished")
             # Программа закрывается — файл не трогаем: в нём как раз то, что

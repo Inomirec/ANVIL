@@ -830,7 +830,7 @@ def main() -> int:
     logging.basicConfig(
         level=args.log_level.upper(),
         format="%(asctime)s  %(levelname)-7s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
 
     # Второй копии быть не должно: настройки каждая держит в памяти и
