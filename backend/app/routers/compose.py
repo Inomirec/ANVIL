@@ -762,13 +762,14 @@ class OcrScanRequest(BaseModel):
 
 class OcrDraftRequest(OcrScanRequest):
     ignore_watermarks: bool = True
+    cover_mode: str = "solid"
     font: str = "Pribambas"
     bold: bool = False
     text_color: str = "#ffffff"
     plate_color: str = "#000000"
     font_px_1080: float | None = None
     font_px_min_1080: float = 26.0
-    font_px_max_1080: float = 60.0
+    font_px_max_1080: float | None = None
     plate_pad_x_1080: float = 28.0
     plate_pad_y_1080: float = 22.0
     plate_cover_1080: float = 14.0
@@ -934,6 +935,7 @@ async def ocr_draft(request: OcrDraftRequest) -> dict:
 
     draft_opts = {
         "ignore_watermarks": request.ignore_watermarks,
+        "cover_mode": request.cover_mode,
         "font": request.font,
         "bold": request.bold,
         "text_color": request.text_color,

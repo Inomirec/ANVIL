@@ -861,8 +861,12 @@ def build_draft_project(
     bold = bool(opts.get("bold", False))
     text_color = str(opts.get("text_color") or "#ffffff")
     plate_color = str(opts.get("plate_color") or "#000000")
+    cover_mode = str(opts.get("cover_mode") or "solid").lower()
+    if cover_mode not in {"solid", "retouch", "blur", "none"}:
+        cover_mode = "solid"
     min_1080 = float(opts.get("font_px_min_1080", 26))
-    max_1080 = float(opts.get("font_px_max_1080", 60))
+    max_1080_opt = opts.get("font_px_max_1080")
+    max_1080 = float(max_1080_opt) if max_1080_opt is not None else None
     req_font_1080 = opts.get("font_px_1080")
     base_pad_x = float(opts.get("plate_pad_x_1080", 28))
     base_pad_y = float(opts.get("plate_pad_y_1080", 22))
@@ -872,11 +876,21 @@ def build_draft_project(
 
     font_path = fonts.path_for(font_name, bold, False)
 
-    # Автоподбор шрифта
-    ref_1080 = float(req_font_1080 if req_font_1080 is not None else max_1080)
+    # Автоподбор шрифта без искусственного потолка 60 px (ограничен только здравой долей кадра)
+    ref_1080 = float(req_font_1080 if req_font_1080 is not None else 60.0)
     font_px = max(1, round(ref_1080 * k))
     pad_x, pad_y, cover = base_pad_x * k, base_pad_y * k, base_cover * k
+    ref_px = max(1, round(60.0 * k))
+    _, ref_h = _measure_text_ffmpeg(font_path, "АБВГД", ref_px)
+    min_px = max(8, round(min_1080 * k))
+    max_px = round(max_1080 * k) if max_1080 is not None else max(min_px, round(H * 0.45))
 
+    def _px_for_height(glyph_h: float) -> int:
+        target_h = max(14 * k, glyph_h * 0.88)
+        est = round(ref_px * (target_h / max(1, ref_h)))
+        return max(min_px, min(max_px, est))
+
+    med_h = 0.0
     if req_font_1080 is None and active:
         h_all, h_single = [], []
         for ev in active:
@@ -890,12 +904,8 @@ def build_draft_project(
                     h_single.append(h_line)
         if h_all:
             med_h = _median(h_single if len(h_single) >= 3 else h_all)
-            target_glyph_h = max(14 * k, med_h * 0.88)
-            ref_px = max(1, round(max_1080 * k))
-            _, ref_h = _measure_text_ffmpeg(font_path, "АБВГД", ref_px)
-            auto_px = round(ref_px * (target_glyph_h / max(1, ref_h)))
-            font_px = max(round(min_1080 * k), min(round(max_1080 * k), auto_px))
-            ratio = font_px / max(1.0, max_1080 * k)
+            font_px = _px_for_height(med_h)
+            ratio = font_px / max(1.0, 60.0 * k)
             pad_x = max(8 * k, base_pad_x * k * ratio)
             pad_y = max(6 * k, base_pad_y * k * ratio)
             cover = max(5 * k, base_cover * k * ratio)
@@ -907,42 +917,88 @@ def build_draft_project(
         f1 = max(f0, int(ev.get("f1", round(ev["end"] * fps) - 1)))
         text = str(ev.get("text") or "").strip() or "..."
         ex0, ey0, ex1, ey1 = ev["box"]
-        rw, rh = _measure_text_ffmpeg(font_path, text, font_px)
+        l_px, l_pad_x, l_pad_y, l_cover = font_px, pad_x, pad_y, cover
+        if req_font_1080 is None and med_h > 0:
+            bh = ey1 - ey0
+            n_orig = max(1, int(ev.get("lines") or 1))
+            if bh > 0:
+                h_line = bh / (1.0 + 1.25 * (n_orig - 1))
+                if h_line > med_h * 1.35 or h_line < med_h * 0.72:
+                    l_px = _px_for_height(h_line)
+                    l_ratio = l_px / max(1.0, 60.0 * k)
+                    l_pad_x = max(8 * k, base_pad_x * k * l_ratio)
+                    l_pad_y = max(6 * k, base_pad_y * k * l_ratio)
+                    l_cover = max(5 * k, base_cover * k * l_ratio)
+        rw, rh = _measure_text_ffmpeg(font_path, text, l_px)
 
-        width = min(W - 16, max(ex1 - ex0 + 2 * cover, rw + 2 * pad_x))
-        cx = (ex0 + ex1) / 2
-        x0, x1 = cx - width / 2, cx + width / 2
-        if x0 < 8:
-            x0, x1 = 8.0, 8.0 + width
-        if x1 > W - 8:
-            x0, x1 = W - 8.0 - width, W - 8.0
-
-        if ey1 < H * 0.5:
-            y0 = max(4.0, ey0 - cover)
-            y1 = min(H - 4.0, max(ey1 + cover * 1.2, y0 + rh + 2 * pad_y))
+        if cover_mode in ("retouch", "blur"):
+            # Перекрытие эффектом — строго по рамке оригинального текста (+ небольшой запас)
+            ox0 = max(2.0, ex0 - l_cover)
+            ox1 = min(W - 2.0, ex1 + l_cover)
+            oy0 = max(2.0, ey0 - l_cover)
+            oy1 = min(H - 2.0, ey1 + l_cover * 1.2)
+            x0, y0, x1, y1 = ox0, oy0, ox1, oy1
+            tx = max(0.05, min(0.95, (ex0 + ex1) / 2 / W))
+            ty = max(0.05, min(0.95, (ey0 + ey1) / 2 / H))
         else:
-            y1 = min(H - 4.0, ey1 + cover * 1.2)
-            y0 = max(4.0, min(ey0 - cover, y1 - (rh + 2 * pad_y)))
+            width = min(W - 16, max(ex1 - ex0 + 2 * l_cover, rw + 2 * l_pad_x))
+            cx = (ex0 + ex1) / 2
+            x0, x1 = cx - width / 2, cx + width / 2
+            if x0 < 8:
+                x0, x1 = 8.0, 8.0 + width
+            if x1 > W - 8:
+                x0, x1 = W - 8.0 - width, W - 8.0
+
+            if ey1 < H * 0.5:
+                y0 = max(4.0, ey0 - l_cover)
+                y1 = min(H - 4.0, max(ey1 + l_cover * 1.2, y0 + rh + 2 * l_pad_y))
+            else:
+                y1 = min(H - 4.0, ey1 + l_cover * 1.2)
+                y0 = max(4.0, min(ey0 - l_cover, y1 - (rh + 2 * l_pad_y)))
+            tx = (x0 + x1) / 2 / W
+            ty = (y0 + y1) / 2 / H
 
         start = f0 / fps
         clip_dur = (f1 - f0 + 1) / fps
-        fc = _base_clip(
-            name="Заливка", kind="color", color=plate_color,
-            start=start, duration=clip_dur,
-            size=(x1 - x0) / W, sizeY=(y1 - y0) / H,
-            x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
-            radius=0, strokeOn=False, strokeColor="#ffffff",
-            shadowOn=False, shadowColor="#000000",
-            stroke=0.0028, shadowX=0.0028, shadowY=0.0028, shadowAlpha=0.75, shadowBlur=0,
-            boxPad=0.011,
-        )
+        fc: dict[str, Any] | None = None
+        if cover_mode == "solid":
+            fc = _base_clip(
+                name="Заливка", kind="color", color=plate_color,
+                start=start, duration=clip_dur,
+                size=(x1 - x0) / W, sizeY=(y1 - y0) / H,
+                x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
+                radius=0, strokeOn=False, strokeColor="#ffffff",
+                shadowOn=False, shadowColor="#000000",
+                stroke=0.0028, shadowX=0.0028, shadowY=0.0028, shadowAlpha=0.75, shadowBlur=0,
+                boxPad=0.011,
+            )
+        elif cover_mode == "retouch":
+            fc = _base_clip(
+                name="Ретушь", kind="effect",
+                start=start, duration=clip_dur,
+                size=max(0.01, (x1 - x0) / W), sizeY=max(0.01, (y1 - y0) / H),
+                x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
+                effects=[{"id": "e" + _uid()[1:], "type": "delogo", "on": True,
+                          "params": {"left": 0, "top": 0, "width": 100, "height": 100, "show": 0}}],
+            )
+        elif cover_mode == "blur":
+            fc = _base_clip(
+                name="Размытие", kind="effect",
+                start=start, duration=clip_dur,
+                size=max(0.01, (x1 - x0) / W), sizeY=max(0.01, (y1 - y0) / H),
+                x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
+                effects=[{"id": "e" + _uid()[1:], "type": "blur", "on": True,
+                          "params": {"strength": 14}}],
+            )
+        need_stroke = cover_mode != "solid"
+        stroke_w = round(max(0.003, min(0.007, (l_px / H) * 0.08)), 4)
         tc = _base_clip(
             name=text.replace("\n", " "), kind="text",
             start=start, duration=clip_dur,
-            x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
+            x=tx, y=ty,
             text=text, font=font_name, bold=bold, italic=False,
-            fontSize=font_px / H, textColor=text_color,
-            strokeOn=False, stroke=0.0083, strokeColor="#000000",
+            fontSize=l_px / H, textColor=text_color,
+            strokeOn=need_stroke, stroke=stroke_w if need_stroke else 0.0083, strokeColor="#000000",
             shadowOn=False, shadowX=0.009, shadowY=0.009,
             shadowColor="#000000", shadowAlpha=1, shadowBlur=0,
             box=False, boxColor="#000000", boxAlpha=1, boxPad=0.02, boxRadius=0,
@@ -952,13 +1008,14 @@ def build_draft_project(
         placed = False
         for i, (last_f1, l_fills, l_texts) in enumerate(lanes):
             if last_f1 < f0:
-                l_fills.append(fc)
+                if fc is not None:
+                    l_fills.append(fc)
                 l_texts.append(tc)
                 lanes[i] = (f1, l_fills, l_texts)
                 placed = True
                 break
         if not placed:
-            lanes.append((f1, [fc], [tc]))
+            lanes.append((f1, [fc] if fc is not None else [], [tc]))
 
     if not lanes:
         lanes.append((-1, [], []))
@@ -967,23 +1024,24 @@ def build_draft_project(
     bridged = 0
     if gap_limit > 0:
         for _, l_fills, l_texts in lanes:
-            if len(l_fills) < 2:
+            if len(l_texts) < 2:
                 continue
-            for a in range(len(l_fills) - 1):
+            for a in range(len(l_texts) - 1):
                 b = a + 1
-                sf_a = round(l_fills[a]["start"] * fps)
-                ef_a = round((l_fills[a]["start"] + l_fills[a]["duration"]) * fps)
-                sf_b = round(l_fills[b]["start"] * fps)
-                ef_b = round((l_fills[b]["start"] + l_fills[b]["duration"]) * fps)
-                if 0 < sf_b - ef_a <= gap_limit and abs(l_fills[a]["y"] - l_fills[b]["y"]) < 0.25:
+                sf_a = round(l_texts[a]["start"] * fps)
+                ef_a = round((l_texts[a]["start"] + l_texts[a]["duration"]) * fps)
+                sf_b = round(l_texts[b]["start"] * fps)
+                ef_b = round((l_texts[b]["start"] + l_texts[b]["duration"]) * fps)
+                if 0 < sf_b - ef_a <= gap_limit and abs(l_texts[a]["y"] - l_texts[b]["y"]) < 0.25:
                     nd_a = max(1 / fps, (sf_b - sf_a) / fps)
-                    l_fills[a]["duration"] = nd_a
                     l_texts[a]["duration"] = nd_a
-                    l_fills[b]["start"] = sf_b / fps
                     l_texts[b]["start"] = sf_b / fps
                     nd_b = max(1 / fps, (ef_b - sf_b) / fps)
-                    l_fills[b]["duration"] = nd_b
                     l_texts[b]["duration"] = nd_b
+                    if len(l_fills) == len(l_texts):
+                        l_fills[a]["duration"] = nd_a
+                        l_fills[b]["start"] = sf_b / fps
+                        l_fills[b]["duration"] = nd_b
                     bridged += 1
 
     tracks: list[dict[str, Any]] = []
@@ -1008,12 +1066,16 @@ def build_draft_project(
             )],
         })
 
+    # Все текстовые дорожки — строго ВЫШЕ всех дорожек перекрытия (Заливка/Ретушь/Размытие)
+    overlay_base = {"solid": "Заливка", "retouch": "Ретушь", "blur": "Размытие"}.get(cover_mode, "")
     for lane_idx in range(len(lanes) - 1, -1, -1):
-        _, l_fills, l_texts = lanes[lane_idx]
-        tracks += [
-            {"id": _uid(), "kind": "video", "level": 1, "name": _lane_name("Текст", lane_idx), "clips": l_texts},
-            {"id": _uid(), "kind": "video", "level": 1, "name": _lane_name("Заливка", lane_idx), "clips": l_fills},
-        ]
+        _, _, l_texts = lanes[lane_idx]
+        tracks.append({"id": _uid(), "kind": "video", "level": 1, "name": _lane_name("Текст", lane_idx), "clips": l_texts})
+    if overlay_base:
+        for lane_idx in range(len(lanes) - 1, -1, -1):
+            _, l_fills, _ = lanes[lane_idx]
+            if l_fills:
+                tracks.append({"id": _uid(), "kind": "video", "level": 1, "name": _lane_name(overlay_base, lane_idx), "clips": l_fills})
 
     group_id = _uid()
     src_str = str(source)
@@ -1131,7 +1193,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr5", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr6", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),

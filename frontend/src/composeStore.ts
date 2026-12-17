@@ -393,8 +393,8 @@ export function trackNumber(tracks: ComposeTrack[], id: string): number {
   return tracks.findIndex((item) => item.id === id) + 1
 }
 
-/** Больше дорожек человеку не нужно, а таймлайн перестаёт помещаться. */
-export const MAX_TRACKS = 6
+/** Предел дорожек на таймлайне: хватает и для многослойного текста с ретушью. */
+export const MAX_TRACKS = 16
 
 /**
  * Пределы размера клипа в кадре и его места. Нижний — тысячная доля кадра,
@@ -913,7 +913,7 @@ interface State extends Saved {
   /** Надписи субтитров по речи — новой дорожкой сверху (`lib/speech.ts`). */
   addCaptions: (items: Partial<ComposeClip>[]) => string[]
   /** Дорожки текста и плашек/слоёв эффектов из OCR одним действием истории. */
-  addOcrBatch: (lanes: { name: string; clips: Partial<ComposeClip>[] }[]) => string[]
+  addOcrBatch: (lanes: { name: string; clips: Partial<ComposeClip>[] }[], aboveTrackId?: string | null) => string[]
   addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
@@ -1956,13 +1956,11 @@ export const useCompose = create<State>((set, get) => ({
     return id
   },
 
-  addOcrBatch(lanes) {
+  addOcrBatch(lanes, aboveTrackId = null) {
     if (!lanes.length) return []
     get().mark()
     const state = get()
-    const freeSlots = Math.max(0, MAX_TRACKS - state.tracks.length)
     const createdTracks: ComposeTrack[] = []
-    const extraClips: ComposeClip[] = []
     const addedIds: string[] = []
 
     const makeClip = (item: Partial<ComposeClip>): ComposeClip => {
@@ -1998,26 +1996,22 @@ export const useCompose = create<State>((set, get) => ({
       }
     }
 
-    lanes.forEach((lane, idx) => {
+    // Все дорожки OCR (сначала текстовые, под ними — перекрытия) создаются отдельно
+    // без сваливания перекрытий поверх текста.
+    lanes.forEach((lane) => {
       const clips = lane.clips.map(makeClip)
       if (!clips.length) return
-      if (idx < freeSlots) {
-        createdTracks.push({ id: nextId(), kind: 'video', clips, level: 1, name: lane.name })
-      } else {
-        extraClips.push(...clips)
-      }
+      createdTracks.push({ id: nextId(), kind: 'video', clips, level: 1, name: lane.name })
     })
 
     set((now) => {
-      let nextTracks = [...createdTracks, ...now.tracks]
-      if (extraClips.length) {
-        const top = nextTracks.find((one) => one.kind === 'video')
-        if (top) {
-          nextTracks = nextTracks.map((one) =>
-            one.id === top.id ? { ...one, clips: [...one.clips, ...extraClips] } : one,
-          )
-        }
-      }
+      const anchorIdx = aboveTrackId ? now.tracks.findIndex((one) => one.id === aboveTrackId) : -1
+      const insertAt = anchorIdx >= 0 ? anchorIdx : 0
+      const nextTracks = [
+        ...now.tracks.slice(0, insertAt),
+        ...createdTracks,
+        ...now.tracks.slice(insertAt),
+      ]
       return { tracks: settle(nextTracks), selected: addedIds }
     })
     save(get())

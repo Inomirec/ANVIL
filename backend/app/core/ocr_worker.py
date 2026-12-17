@@ -266,6 +266,11 @@ def _valid_box(text: str, box: list[int], score: float, orig_w: int, orig_h: int
     bw = max(1, box[2] - box[0])
     bh = max(1, box[3] - box[1])
     n_chars = max(1, len(stripped))
+    alnum = _HAS_ALNUM.findall(stripped)
+    # Крупные чёткие короткие надписи (вроде «UM», «NO», «POV», «А?!») с высокой
+    # уверенностью OCR пропускаем, пока они не занимают пол-экрана как шум.
+    if score >= 0.88 and len(alnum) >= 2 and (bw * bh) <= 0.45 * orig_w * orig_h and bh <= 0.48 * orig_h:
+        return True
     if bh > 0.22 * orig_h and n_chars <= 4:
         return False
     if bh > 0.28 * orig_h and score < 0.92:

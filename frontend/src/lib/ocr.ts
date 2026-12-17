@@ -271,7 +271,7 @@ export async function addOcrToTimeline(options: {
     }
   })
 
-  // Авторазмер шрифта в долях высоты проекта (от 26 до 60 px на 1080p)
+  // Авторазмер шрифта в долях высоты проекта (под высоту оригинала, без искусственного потолка 60 px)
   const hAll: number[] = []
   const hSingle: number[] = []
   for (const item of mapped) {
@@ -280,10 +280,10 @@ export async function addOcrToTimeline(options: {
     hAll.push(lh)
     if (lines === 1) hSingle.push(lh)
   }
-  const minFrac = (26 * k) / frameH
-  const maxFrac = (60 * k) / frameH
+  const minFrac = (20 * k) / frameH
+  const maxFrac = 0.45
   const medH = hSingle.length >= 3 ? median(hSingle) : hAll.length ? median(hAll) : (48 * k) / frameH
-  const fontSize = Math.min(maxFrac, Math.max(minFrac, medH * 0.88))
+  const baseFontSize = Math.min(maxFrac, Math.max(minFrac, medH * 0.88))
 
   // Склейка микро-пауз в 1–2 кадра в одной вертикальной зоне, чтобы не мигало на стыках
   mapped.sort((a, b) => a.start - b.start || a.y0 - b.y0)
@@ -353,6 +353,15 @@ export async function addOcrToTimeline(options: {
       const end = Math.round((f1 / fps) * 1000) / 1000
       const duration = Math.max(0.04, Math.round((end - start) * 1000) / 1000)
 
+      const itemLines = Math.max(1, item.ev.lines || 1)
+      const itemLh = item.bh / (1 + 1.25 * (itemLines - 1))
+      const fontSize =
+        itemLh > medH * 1.35 || itemLh < medH * 0.72
+          ? Math.min(maxFrac, Math.max(minFrac, itemLh * 0.88))
+          : baseFontSize
+      const needStroke = options.coverMode !== 'solid'
+      const strokeW = Math.round(Math.max(0.003, Math.min(0.007, fontSize * 0.08)) * 10000) / 10000
+
       tClips.push({
         ...TEXT_DEFAULTS,
         ...(cjk ? { font: 'Yu Gothic' } : {}),
@@ -363,8 +372,8 @@ export async function addOcrToTimeline(options: {
         duration,
         x: cx,
         y: cy,
-        ...(options.coverMode === 'none'
-          ? { strokeOn: true, stroke: 0.004, strokeColor: '#000000' }
+        ...(needStroke
+          ? { strokeOn: true, stroke: strokeW, strokeColor: '#000000' }
           : { strokeOn: false }),
       })
 
@@ -418,8 +427,10 @@ export async function addOcrToTimeline(options: {
     }
   })
 
-  // В верхней части стека лежат дорожки текста, под ними — плашки/эффекты перекрытия
-  useCompose.getState().addOcrBatch([...textLanes, ...overlayLanes])
+  // Вставляем сразу НАД выбранной видеодорожкой: сначала все дорожки текста,
+  // а непосредственно над видео — все дорожки перекрытия (Заливка/Размытие/Ретушь).
+  const anchorTrackId = pickVideoTrackId(options.trackId)
+  useCompose.getState().addOcrBatch([...textLanes, ...overlayLanes], anchorTrackId)
   toast(`Найдено реплик: ${mapped.length}`, 'ok', 'ocr')
 }
 
