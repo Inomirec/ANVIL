@@ -22,6 +22,7 @@ import shutil
 import string
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -141,12 +142,17 @@ def _worker_env() -> dict[str, str]:
     return env
 
 
+class OcrStalledError(RuntimeError):
+    """Воркер OCR перестал подавать признаки жизни (например, DirectML повис на занятой видеокарте)."""
+
+
 async def _run_sub(
     args: list[str],
     *,
     ctx: Any = None,
     on_line: Callable[[str], Awaitable[None] | None] | None = None,
     failure: str = "Ошибка OCR",
+    stall_timeout: float | None = None,
 ) -> None:
     proc = await asyncio.create_subprocess_exec(
         *args,
@@ -158,6 +164,8 @@ async def _run_sub(
     if ctx is not None:
         ctx.track(proc)
     tail: list[str] = []
+    last_activity = [time.monotonic()]
+    stalled = [False]
 
     async def _drain(stream: asyncio.StreamReader | None, parse_progress: bool) -> None:
         if stream is None:
@@ -167,6 +175,7 @@ async def _run_sub(
             if not line:
                 continue
             if parse_progress and line.startswith("ANVIL_OCR_PROGRESS "):
+                last_activity[0] = time.monotonic()
                 if on_line is not None:
                     res = on_line(line)
                     if asyncio.iscoroutine(res):
@@ -176,12 +185,32 @@ async def _run_sub(
             if len(tail) > 40:
                 del tail[:-40]
 
+    async def _watch() -> None:
+        assert stall_timeout is not None
+        while proc.returncode is None:
+            await asyncio.sleep(2.0)
+            if proc.returncode is not None:
+                return
+            if time.monotonic() - last_activity[0] >= stall_timeout:
+                stalled[0] = True
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                return
+
+    watcher = asyncio.create_task(_watch()) if stall_timeout and stall_timeout > 0 else None
     try:
         await asyncio.gather(_drain(proc.stdout, False), _drain(proc.stderr, True))
         await proc.wait()
     finally:
+        if watcher is not None:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         if ctx is not None:
             ctx.untrack(proc)
+
+    if stalled[0]:
+        raise OcrStalledError(f"{failure}: нет прогресса более {int(stall_timeout or 0)} с")
 
     if proc.returncode != 0:
         useful = [ln for ln in tail if "error" in ln.lower() or "exception" in ln.lower()]
@@ -1187,8 +1216,53 @@ async def run_scan(
             except (ValueError, TypeError):
                 pass
 
+        device = str(options.get("device") or "auto").lower()
+        want_cpu = device == "cpu"
+        use_gpu_fallback = (not want_cpu) and (device != "gpu") and _has_directml()
+
         async with _lock:
-            await _run_sub(args, ctx=ctx, on_line=_scan_prog, failure="Ошибка распознавания текста")
+            if want_cpu:
+                await _run_sub(
+                    args + ["--cpu"],
+                    ctx=ctx,
+                    on_line=_scan_prog,
+                    failure="Ошибка распознавания текста (CPU)",
+                    stall_timeout=180.0,
+                )
+            elif use_gpu_fallback:
+                try:
+                    await _run_sub(
+                        args,
+                        ctx=ctx,
+                        on_line=_scan_prog,
+                        failure="Ошибка распознавания текста",
+                        stall_timeout=45.0,
+                    )
+                except OcrStalledError:
+                    raw_out.unlink(missing_ok=True)
+                    log.warning(
+                        "OCR на GPU не отвечал более 45 с — переключаем на CPU (%s)",
+                        source.name,
+                    )
+                    ctx.progress(
+                        base_progress + 0.01,
+                        "Видеокарта занята — переходим на процессор (CPU)...",
+                    )
+                    await _run_sub(
+                        args + ["--cpu"],
+                        ctx=ctx,
+                        on_line=_scan_prog,
+                        failure="Ошибка распознавания текста (CPU)",
+                        stall_timeout=180.0,
+                    )
+            else:
+                await _run_sub(
+                    args,
+                    ctx=ctx,
+                    on_line=_scan_prog,
+                    failure="Ошибка распознавания текста",
+                    stall_timeout=180.0,
+                )
 
         try:
             raw_data = json.loads(raw_out.read_text("utf-8"))

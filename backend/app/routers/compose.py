@@ -757,6 +757,7 @@ class OcrScanRequest(BaseModel):
     auto_install: bool = True
     force: bool = False
     wait: bool = True
+    device: str = "auto"
 
 
 class OcrDraftRequest(OcrScanRequest):
@@ -860,6 +861,7 @@ def _ocr_scan_options(request: OcrScanRequest) -> dict:
         "min_score": request.min_score,
         "refine": request.refine,
         "auto_install": request.auto_install,
+        "device": request.device,
     }
 
 

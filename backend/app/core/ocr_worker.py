@@ -544,7 +544,7 @@ def _scan_video(args) -> None:
     decimate = step > 1 and (duration > 90 or not args.refine)
 
     _emit_progress(0.02, f"Запуск OCR ({args.lang})")
-    engine, provider = _init_engine(args.lang, args.models)
+    engine, provider = _init_engine(args.lang, args.models, use_gpu=not args.cpu)
     _emit_progress(0.03, f"Движок OCR: {provider} ({args.lang})")
 
     if decimate:
@@ -749,6 +749,7 @@ def main() -> int:
     parser.add_argument("--region", default="")
     parser.add_argument("--min-score", type=float, default=0.55)
     parser.add_argument("--refine", action="store_true")
+    parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
 
     sys.path.insert(0, args.packages)
