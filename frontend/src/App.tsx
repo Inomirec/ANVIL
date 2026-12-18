@@ -314,7 +314,7 @@ export default function App() {
 
         {/* Правая панель настроек экспорта */}
         {tab === 'library' && activeInfo && (
-          <SideColumn side="right" min={260} max={340} fallback="w-[clamp(260px,22vw,340px)]" className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
+          <SideColumn side="right" min={260} max={340} className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
             {activeInfo.kind === 'image' && !isGif(activeInfo) ? (
               <>
                 <ImageObjectColumn

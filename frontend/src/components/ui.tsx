@@ -773,25 +773,21 @@ const COLUMN_KEYS = { left: 'sgh.leftWidth', right: 'sgh.rightWidth' } as const
 /**
  * Боковая колонка, которую тянут за край.
  *
- * Пока человек её не трогал, ширина — по окну (``fallback``, `clamp` в CSS).
- * Потянул — ширина запоминается и не меньше той, что у колонки в самом
- * маленьком окне (``min``): уже настройки перестают помещаться. Двойное
- * нажатие по краю возвращает ширину по окну. Нужна, чтобы отдать середине
- * больше места — кадру и таймлайну.
+ * По умолчанию открывается в самом узком виде (``min``), чтобы отдать
+ * максимум места середине — окну просмотра и таймлайну. Потянул за край —
+ * ширина запоминается (от ``min`` до ``max``). Двойное нажатие по краю
+ * возвращает узкий вид по умолчанию.
  */
 export function SideColumn({
   side,
   min,
   max,
-  fallback,
   className = '',
   children,
 }: {
   side: 'left' | 'right'
   min: number
   max: number
-  /** Класс ширины, пока человек её не задал. */
-  fallback: string
   className?: string
   children: ReactNode
 }) {
@@ -848,13 +844,13 @@ export function SideColumn({
   return (
     <div
       ref={box}
-      className={`relative flex shrink-0 ${width === null ? fallback : ''}`}
-      style={width === null ? undefined : { width: fit(width) }}
+      className="relative flex shrink-0"
+      style={{ width: fit(width ?? min) }}
     >
       <aside className={`min-w-0 flex-1 ${className}`}>{children}</aside>
       <div
         onMouseDown={grab}
-        title="Потяните, чтобы сделать колонку уже или шире. Двойное нажатие — обычная ширина"
+        title="Потяните, чтобы сделать колонку шире или уже. Двойное нажатие — ширина по умолчанию"
         className={`absolute inset-y-0 z-40 w-[6px] cursor-col-resize hover:bg-accent/30 ${
           side === 'left' ? '-right-[6px]' : '-left-[4px]'
         }`}

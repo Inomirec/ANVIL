@@ -1404,7 +1404,7 @@ export function ComposeTab() {
       {/* Описания настроек в колонке — при наведении, как и в панелях
           обработки: текстом под каждой галочкой они занимали место. */}
       <QuietHints>
-      <SideColumn side="right" min={260} max={340} fallback="w-[clamp(260px,22vw,340px)]" className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
+      <SideColumn side="right" min={260} max={340} className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
         {/* «Настройки / Инструменты» — когда ничего не выбрано: инструменты
             (субтитры, поиск по речи) про весь монтаж, а не про клип. */}
         {wholeMontage && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
