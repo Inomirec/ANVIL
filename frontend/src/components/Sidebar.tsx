@@ -203,7 +203,7 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
   }, [files, sort, layout])
 
   return (
-    <SideColumn side="left" min={236} max={336} className="flex shrink-0 flex-col overflow-hidden border-r border-line-soft bg-surface">
+    <SideColumn side="left" min={260} max={340} className="flex shrink-0 flex-col overflow-hidden border-r border-line-soft bg-surface">
       {/* Рабочая папка */}
       <div className="border-b border-line-soft px-3 py-2.5">
         <button
