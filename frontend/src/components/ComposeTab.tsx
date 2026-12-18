@@ -1321,20 +1321,23 @@ export function ComposeTab() {
                     <ComposeCropBox clip={shownAt(placing, playhead)} />
                   ) : masking === placing.id ? (
                     <ComposeMaskBox clip={shownAt(placing, playhead)} />
-                  ) : (
-                    <>
-                      <ComposeFrameBox clip={shownAt(placing, playhead)} grid={grid} />
-                      {/* Область водяного знака — поверх рамки клипа: её
-                          тянут прямо в кадре, а не ползунками. */}
-                      {shownDelogos(placing).map((effect) => (
-                        <ComposeDelogoBox
-                          key={effect.id}
-                          clip={shownAt(placing, playhead)}
-                          effect={effect}
-                        />
-                      ))}
-                    </>
-                  )
+                  ) : (() => {
+                    const shownClip = shownAt(placing, playhead)
+                    return (
+                      <>
+                        <ComposeFrameBox clip={shownClip} grid={grid} />
+                        {/* Область ретуши — поверх рамки клипа: её
+                            тянут прямо в кадре, а не ползунками. */}
+                        {shownDelogos(shownClip, animFocus).map((effect) => (
+                          <ComposeDelogoBox
+                            key={effect.id}
+                            clip={shownClip}
+                            effect={effect}
+                          />
+                        ))}
+                      </>
+                    )
+                  })()
                 )}
                 {!player.playing &&
                   [

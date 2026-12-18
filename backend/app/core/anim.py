@@ -205,17 +205,21 @@ def command_time(moment: float, rate: float) -> float:
     return max(0.0, moment - 0.5 / max(rate, 1))
 
 
-def points_at(clip: ComposeClip, local: float) -> list[tuple[float, float]]:
-    """Точки своей формы маски в момент ``local``.
+def fx_points_at(
+    clip: ComposeClip,
+    field: str,
+    local: float,
+    fallback: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Точки многоугольника (маски или ретуши) в момент ``local``.
 
     Между ключами с одинаковым числом точек каждая едет плавно, как и
     остальные показатели; если число точек разное — форма меняется скачком
     на ключе.
     """
-    found = [key for key in keys(clip, "mask.points") if key.p]
-    static_points = list(clip.mask.points) if clip.mask is not None else []
+    found = [key for key in keys(clip, field) if key.p]
     if not found:
-        return static_points
+        return list(fallback)
     if local <= found[0].t:
         return list(found[0].p or [])
     for left, right in zip(found, found[1:]):
@@ -226,6 +230,12 @@ def points_at(clip: ComposeClip, local: float) -> list[tuple[float, float]]:
             e = _ease((local - left.t) / max(right.t - left.t, 1e-3), left.e)
             return [(ax + (bx - ax) * e, ay + (by - ay) * e) for (ax, ay), (bx, by) in zip(a, b)]
     return list(found[-1].p or [])
+
+
+def points_at(clip: ComposeClip, local: float) -> list[tuple[float, float]]:
+    """Точки своей формы маски в момент ``local``."""
+    static_points = list(clip.mask.points) if clip.mask is not None else []
+    return fx_points_at(clip, "mask.points", local, static_points)
 
 
 def _store(clip: ComposeClip, field: str, value: float) -> None:
@@ -260,6 +270,18 @@ def settle(clip: ComposeClip) -> None:
             if len(shapes) == 1:
                 if clip.mask is not None:
                     clip.mask.points = list(found[0].p or [])
+                del clip.anim[field]
+            continue
+        if field.startswith("fx.") and field.endswith(".points"):
+            shapes = {tuple((round(x, 5), round(y, 5)) for x, y in (key.p or [])) for key in found}
+            if len(shapes) == 1:
+                _, effect_id, _ = field.split(".", 2)
+                pts = list(found[0].p or [])
+                if pts:
+                    serialized = ";".join(f"{x:.4f},{y:.4f}" for x, y in pts)
+                    for effect in clip.effects:
+                        if effect.id == effect_id:
+                            effect.params["points"] = serialized
                 del clip.anim[field]
             continue
         values = {round(key.v, 6) for key in found}

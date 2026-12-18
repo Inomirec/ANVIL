@@ -9,6 +9,7 @@ import { effectKind } from './composeEffects'
 import {
   CROP_FIELDS,
   groupOf,
+  groupsOf,
   groupValues,
   hasKeys,
   KEY_NEAR,
@@ -805,7 +806,7 @@ interface State extends Saved {
   /** Кадр как у файла: готовым набором, если такой есть, иначе своим. */
   fitToSource: (width: number, height: number) => void
   setFps: (fps: number) => void
-  setPlayhead: (at: number) => void
+  setPlayhead: (at: number, exact?: boolean) => void
   setScale: (scale: number) => void
   setCompact: (compact: boolean) => void
   /** Запомнить нынешнее состояние перед действием — для отмены. */
@@ -921,9 +922,9 @@ interface State extends Saved {
   splitAtPlayhead: () => void
   removeClips: (ids: string[]) => void
   addTrack: (kind: 'video' | 'audio') => void
-  /** Призрачная видеодорожка сверху, пока клип тащат выше верхней. Снимок для
-   *  отмены уже сделан при нажатии на клип, поэтому здесь его нет. */
-  openGhostTrack: () => string | null
+  /** Призрачная дорожка сверху (видео) или снизу (звук), пока клип тащат за
+   *  пределы дорожек. Снимок для отмены уже сделан при нажатии на клип. */
+  openGhostTrack: (kind?: 'video' | 'audio') => string | null
   /** Клип отпустили: пустая призрачная дорожка исчезает, занятая остаётся. */
   closeGhostTracks: () => void
   removeTrack: (id: string) => void
@@ -1549,11 +1550,15 @@ export const useCompose = create<State>((set, get) => ({
     save(get())
   },
 
-  setPlayhead(at) {
-    // Игла стоит на кадре, а не между ними: иначе ключ или разрез ложатся в
-    // середину кадра, и попасть в последний кадр сцены нельзя.
+  setPlayhead(at, exact = false) {
+    // Обычно игла стоит на кадре, а не между ними: иначе ключ или разрез
+    // ложатся в середину кадра, и попасть в последний кадр сцены нельзя.
+    // Когда игла прилипла к краю клипа, метке, ключу или встала по End —
+    // оставляем точное время, чтобы можно было попасть ровно в конец видео.
     const fps = get().fps || 30
-    const snapped = Math.max(0, Math.round(at * fps) / fps)
+    const snapped = exact
+      ? Math.max(0, Math.round(at * 10000) / 10000)
+      : Math.max(0, Math.round(at * fps) / fps)
     // Во время просмотра красной иглой правит проигрыватель — человек
     // двигает белую: с неё и начнётся следующий просмотр.
     if (get().playbackActive) set({ cue: snapped })
@@ -2147,27 +2152,50 @@ export const useCompose = create<State>((set, get) => ({
   /**
    * Режет клипы под иглой надвое.
    *
-   * Это и есть способ убрать кусок из середины ролика: режем дважды и
-   * удаляем средний клип. Отдельного инструмента «вырезать» не нужно —
-   * в монтажных программах делают ровно так же. Связанные видео и звук
-   * режутся вместе, иначе они разъехались бы.
+   * Если есть выделенные клипы — режутся только они (вместе со связанными
+   * по группе половинками, чтобы видео и звук не разъехались). Если ничего
+   * не выделено — режутся все клипы под иглой на всех дорожках.
    */
   splitAtPlayhead() {
-    get().mark()
-    const at = get().playhead
+    const before = get()
+    const at = before.playhead
+    const hadSelection = before.selected.length > 0
+    const targets = hadSelection ? new Set(withGroups(before.tracks, before.selected)) : null
+    const canSplit = before.tracks.some((track) =>
+      track.clips.some(
+        (clip) =>
+          (!targets || targets.has(clip.id)) &&
+          at > clip.start + MIN_CLIP_SECONDS &&
+          at < clip.start + clip.duration - MIN_CLIP_SECONDS,
+      ),
+    )
+    if (!canSplit) return
+    before.mark()
     const made: string[] = []
+    const rightGroups = new Map<string, string>()
     set((state) => ({
       tracks: state.tracks.map((track) => {
         const next: ComposeClip[] = []
         for (const clip of track.clips) {
+          const allowed = !targets || targets.has(clip.id)
           const inside =
-            at > clip.start + MIN_CLIP_SECONDS && at < clip.start + clip.duration - MIN_CLIP_SECONDS
+            allowed &&
+            at > clip.start + MIN_CLIP_SECONDS &&
+            at < clip.start + clip.duration - MIN_CLIP_SECONDS
           if (!inside) {
             next.push(clip)
             continue
           }
           const passed = at - clip.start
           const rightId = nextId()
+          let rightGroup: string | undefined
+          if (clip.groupId) {
+            rightGroup = rightGroups.get(clip.groupId)
+            if (!rightGroup) {
+              rightGroup = nextId()
+              rightGroups.set(clip.groupId, rightGroup)
+            }
+          }
           const right: ComposeClip = {
             ...clip,
             id: rightId,
@@ -2182,7 +2210,7 @@ export const useCompose = create<State>((set, get) => ({
                 : clip.sourceIn + passed * speedOf(clip),
             // Половинки связаны между собой заново: старая связка осталась у
             // левых кусков, правым нужна своя.
-            groupId: clip.groupId ? `${clip.groupId}-r` : undefined,
+            groupId: rightGroup,
           }
           // Ключи правой половины — от её собственного начала, на тех же кадрах.
           right.anim = rekey(clip, { start: right.start, sourceIn: right.sourceIn, speed: speedOf(clip) })
@@ -2201,7 +2229,7 @@ export const useCompose = create<State>((set, get) => ({
         return { ...track, clips: next }
       }),
     }))
-    if (made.length) set({ selected: made.slice(0, 1) })
+    if (hadSelection && made.length) set({ selected: made, picked: made })
     save(get())
   },
 
@@ -2233,11 +2261,11 @@ export const useCompose = create<State>((set, get) => ({
    * нарисована, и так же собирается в файл. Звуковые живут ниже всех —
    * слоёв у звука нет, он просто складывается.
    */
-  openGhostTrack() {
+  openGhostTrack(kind = 'video') {
     const state = get()
     if (state.tracks.length >= MAX_TRACKS) return null
-    const track: ComposeTrack = { id: nextId(), kind: 'video', clips: [], level: 1, ghost: true }
-    set({ tracks: [track, ...state.tracks] })
+    const track: ComposeTrack = { id: nextId(), kind, clips: [], level: 1, ghost: true }
+    set({ tracks: kind === 'video' ? [track, ...state.tracks] : [...state.tracks, track] })
     return track.id
   },
 
@@ -2701,7 +2729,7 @@ export const useCompose = create<State>((set, get) => ({
               : MASK_FIELDS.includes(field) || field === POINTS
                 ? 'mask'
                 : field.startsWith('fx.')
-                  ? field
+                  ? (groupsOf(clip).find((item) => item.fields.includes(field))?.id ?? field)
                   : ''
       const group = groupOf(clip, groupId)
       const keyed = group && group.fields.some((name) => (clip.anim?.[name]?.length ?? 0) > 0)

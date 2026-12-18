@@ -1,4 +1,4 @@
-import { effectKind } from './composeEffects'
+import { effectKind, parseDelogoPoints, serializeDelogoPoints } from './composeEffects'
 import type { ClipMask, ComposeClip } from './composeStore'
 
 /**
@@ -61,6 +61,11 @@ export type AnimValue = number | [number, number][]
 
 export const POINTS = 'mask.points'
 
+/** Поле хранит список вершин многоугольника (`mask.points` или `fx.<id>.points`). */
+export function isPointsField(field: string): boolean {
+  return field === POINTS || (field.startsWith('fx.') && field.endsWith('.points'))
+}
+
 export type Anim = Record<string, AnimKey[]>
 
 /**
@@ -116,8 +121,27 @@ export function groupsOf(clip: ComposeClip): AnimGroup[] {
     const fields = clip.mask.shape === 'custom' ? [...MASK_FIELDS, POINTS] : MASK_FIELDS
     groups.push({ id: 'mask', label: 'Маска', fields, auto: true })
   }
+  const delogoCount = (clip.effects ?? []).filter((item) => item.type === 'delogo').length
+  let delogoIndex = 0
   for (const effect of clip.effects ?? []) {
     const kind = effectKind(effect.type)
+    if (effect.type === 'delogo') {
+      delogoIndex += 1
+      const fields = [
+        `fx.${effect.id}.left`,
+        `fx.${effect.id}.top`,
+        `fx.${effect.id}.width`,
+        `fx.${effect.id}.height`,
+      ]
+      if (String(effect.params?.shape ?? 'rect') === 'polygon') {
+        fields.push(`fx.${effect.id}.points`)
+      }
+      groups.push({
+        id: `fx.${effect.id}.area`,
+        label: delogoCount > 1 ? `Ретушь области #${delogoIndex}` : 'Ретушь области',
+        fields,
+      })
+    }
     for (const param of kind?.params ?? []) {
       if (!param.animatable) continue
       groups.push({
@@ -186,10 +210,18 @@ export function valueAt(clip: ComposeClip, field: string, local: number): number
   return value
 }
 
-/** Точки своей формы маски через `local` секунд — плавно между ключами. */
-export function pointsAt(clip: ComposeClip, local: number): [number, number][] {
-  const keys = sorted(clip, POINTS).filter((key) => key.p)
-  if (!keys.length) return clip.mask?.points ?? []
+/** Точки многоугольника (`mask.points` или `fx.<id>.points`) через `local` секунд — плавно между ключами. */
+export function pointsAtField(clip: ComposeClip, field: string, local: number): [number, number][] {
+  const keys = sorted(clip, field).filter((key) => key.p)
+  if (!keys.length) {
+    if (field === POINTS) return clip.mask?.points ?? []
+    if (field.startsWith('fx.')) {
+      const [, id] = field.split('.')
+      const effect = (clip.effects ?? []).find((item) => item.id === id)
+      return effect ? parseDelogoPoints(effect) : []
+    }
+    return []
+  }
   if (local <= keys[0].t) return keys[0].p!
   for (let index = 0; index < keys.length - 1; index++) {
     const left = keys[index]
@@ -207,9 +239,14 @@ export function pointsAt(clip: ComposeClip, local: number): [number, number][] {
   return keys[keys.length - 1].p!
 }
 
+/** Точки своей формы маски через `local` секунд — плавно между ключами. */
+export function pointsAt(clip: ComposeClip, local: number): [number, number][] {
+  return pointsAtField(clip, POINTS, local)
+}
+
 /** Значение показателя под иглой — число или точки. */
 export function anyAt(clip: ComposeClip, field: string, local: number): AnimValue {
-  return field === POINTS ? pointsAt(clip, local) : valueAt(clip, field, local)
+  return isPointsField(field) ? pointsAtField(clip, field, local) : valueAt(clip, field, local)
 }
 
 export function isKeyed(clip: ComposeClip, group: AnimGroup): boolean {
@@ -243,8 +280,19 @@ export function withValues(clip: ComposeClip, values: Record<string, AnimValue>)
     if (field.startsWith('mask.')) {
       if (next.mask) next = { ...next, mask: { ...next.mask, [field.slice(5)]: value } }
     } else if (field.startsWith('fx.')) {
-      if (typeof value !== 'number') continue
       const [, id, param] = field.split('.')
+      if (param === 'points' && Array.isArray(value)) {
+        next = {
+          ...next,
+          effects: (next.effects ?? []).map((effect) =>
+            effect.id === id
+              ? { ...effect, params: { ...effect.params, points: serializeDelogoPoints(value) } }
+              : effect,
+          ),
+        }
+        continue
+      }
+      if (typeof value !== 'number') continue
       next = {
         ...next,
         effects: (next.effects ?? []).map((effect) =>

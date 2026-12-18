@@ -1567,6 +1567,75 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
         f"unapplied={unapplied}, applied_ok={applied_ok}",
     )
 
+    # 4. Анимированная ретушь области (прямоугольник и полигон, на клипе и на корректирующем слое).
+    sq_vid = WORK / "delogo_anim_squares.mp4"
+    subprocess.check_call([
+        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i",
+        "color=c=black:s=200x120:r=10:d=1.0,"
+        "drawbox=x=20:y=20:w=20:h=20:color=white:t=fill,"
+        "drawbox=x=140:y=60:w=20:h=20:color=white:t=fill",
+        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", str(sq_vid),
+    ])
+
+    def _box_luma(video_path: Path, t: float, x0: int, y0: int) -> float:
+        raw = subprocess.check_output([
+            binaries.ffmpeg(), "-hide_banner", "-loglevel", "error",
+            "-ss", f"{t:.3f}", "-i", str(video_path), "-frames:v", "1",
+            "-vf", f"crop=16:16:{x0}:{y0},format=gray", "-f", "rawvideo", "-",
+        ])
+        return sum(raw) / max(len(raw), 1)
+
+    async def _check_anim_delogo() -> tuple[bool, bool, str]:
+        from app.core import anim as compose_anim
+
+        # Прямоугольная ретушь на видеоклипе
+        ef1 = ClipEffect(id="ad1", type="delogo", on=True, params={"shape": "rect", "left": 8, "top": 14, "width": 14, "height": 22})
+        c1 = ComposeClip(
+            id="dc1", source=str(sq_vid), kind="video", start=0.0, duration=1.0,
+            source_width=200, source_height=120, effects=[ef1],
+            anim={
+                "fx.ad1.left": [AnimKey(t=0.0, v=8.0, e="linear"), AnimKey(t=0.8, v=68.0)],
+                "fx.ad1.top": [AnimKey(t=0.0, v=14.0, e="linear"), AnimKey(t=0.8, v=46.0)],
+            },
+        )
+        p1 = ComposeProject(width=200, height=120, fps=10, tracks=[ComposeTrack(id="v1", kind="video", clips=[c1])])
+        compose_anim.settle(c1)
+        await compose.prepare_fills(p1, 200, 120, at=0.0, span=1.0)
+        out1 = WORK / "anim_delogo_rect.mp4"
+        subprocess.check_call(compose.build_segment(p1, out1, at=0.0, span=1.0, width=200, height=120))
+        r1 = (_box_luma(out1, 0.0, 22, 22), _box_luma(out1, 0.0, 142, 62), _box_luma(out1, 0.8, 22, 22), _box_luma(out1, 0.8, 142, 62))
+        ok_rect = r1[0] < 40 and r1[1] > 200 and r1[2] > 200 and r1[3] < 40
+
+        # Многоугольная ретушь на корректирующем клипе
+        base = ComposeClip(id="db1", source=str(sq_vid), kind="video", start=0.0, duration=1.0, source_width=200, source_height=120)
+        pts0 = [(0.08, 0.14), (0.22, 0.14), (0.22, 0.36), (0.08, 0.36)]
+        pts1 = [(0.68, 0.46), (0.82, 0.46), (0.82, 0.68), (0.68, 0.68)]
+        ef2 = ClipEffect(id="ad2", type="delogo", on=True, params={"shape": "polygon", "left": 8, "top": 14, "width": 14, "height": 22, "points": "0.08,0.14;0.22,0.14;0.22,0.36;0.08,0.36"})
+        adj = ComposeClip(
+            id="da1", source="", kind="effect", start=0.0, duration=1.0, effects=[ef2],
+            anim={
+                "fx.ad2.left": [AnimKey(t=0.0, v=8.0, e="linear"), AnimKey(t=0.8, v=68.0)],
+                "fx.ad2.top": [AnimKey(t=0.0, v=14.0, e="linear"), AnimKey(t=0.8, v=46.0)],
+                "fx.ad2.points": [AnimKey(t=0.0, v=0.0, p=pts0, e="linear"), AnimKey(t=0.8, v=0.0, p=pts1)],
+            },
+        )
+        p2 = ComposeProject(width=200, height=120, fps=10, tracks=[
+            ComposeTrack(id="v2", kind="video", clips=[adj]),
+            ComposeTrack(id="v1", kind="video", clips=[base]),
+        ])
+        compose_anim.settle(adj)
+        await compose.prepare_fills(p2, 200, 120, at=0.0, span=1.0)
+        out2 = WORK / "anim_delogo_poly_adj.mp4"
+        subprocess.check_call(compose.build_segment(p2, out2, at=0.0, span=1.0, width=200, height=120))
+        r2 = (_box_luma(out2, 0.0, 22, 22), _box_luma(out2, 0.0, 142, 62), _box_luma(out2, 0.8, 22, 22), _box_luma(out2, 0.8, 142, 62))
+        ok_poly = r2[0] < 40 and r2[1] > 200 and r2[2] > 200 and r2[3] < 40
+        return ok_rect, ok_poly, f"rect={r1}, poly={r2}"
+
+    ok_rect, ok_poly, dl_detail = asyncio.run(_check_anim_delogo())
+    check("Анимированная ретушь (прямоугольник) двигается по ключам на видеоклипе", ok_rect, dl_detail)
+    check("Анимированная ретушь (полигон) двигается по ключам на корректирующем клипе", ok_poly, dl_detail)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")

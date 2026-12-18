@@ -200,7 +200,7 @@ export function KeyButtons({ clip }: { clip: ComposeClip }) {
         type="button"
         className={button}
         disabled={before === undefined}
-        onClick={() => before !== undefined && setPlayhead(keyPlayhead(clip, before))}
+        onClick={() => before !== undefined && setPlayhead(keyPlayhead(clip, before), true)}
         title={`${group.label}: к предыдущему ключу`}
       >
         <ChevronLeft size={14} />
@@ -227,7 +227,7 @@ export function KeyButtons({ clip }: { clip: ComposeClip }) {
         type="button"
         className={button}
         disabled={after === undefined}
-        onClick={() => after !== undefined && setPlayhead(keyPlayhead(clip, after))}
+        onClick={() => after !== undefined && setPlayhead(keyPlayhead(clip, after), true)}
         title={`${group.label}: к следующему ключу`}
       >
         <ChevronRight size={14} />

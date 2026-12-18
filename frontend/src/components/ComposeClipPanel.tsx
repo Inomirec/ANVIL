@@ -27,7 +27,7 @@ import {
   type ClipMask,
   type ComposeClip,
 } from '../composeStore'
-import { POINTS, shownAt, valueAt, withoutGroup } from '../composeAnim'
+import { keyTimes, POINTS, shownAt, valueAt, withoutGroup, type AnimKey } from '../composeAnim'
 import {
   EFFECTS,
   effectKind,
@@ -876,15 +876,18 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
   const owner = useCompose((state) => state.findClip(clipId)?.clip)
   const playhead = useCompose((state) => state.playhead)
   const applyValues = useCompose((state) => state.applyValues)
+  const focus = useCompose((state) => state.animFocus)
   if (!kind) return null
   const folded = Boolean(effect.folded)
+  const delogoGroup = effect.type === 'delogo' ? `fx.${effect.id}.area` : null
+  const delogoFocused = delogoGroup !== null && focus === delogoGroup
   const setParam = (patch: Record<string, number | string>) =>
     updateEffect(clipId, effect.id, {
       params: effect.type === 'stabilize' ? { ...patch, applied: 0 } : patch,
     })
 
   return (
-    <div className="rounded-xl bg-surface-2 ring-1 ring-line-soft">
+    <div className={`rounded-xl bg-surface-2 ring-1 ${delogoFocused ? 'ring-accent/70' : 'ring-line-soft'}`}>
       <div className="flex items-center gap-1.5 px-2 py-1.5">
         <button
           type="button"
@@ -913,6 +916,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
         >
           {ordinal ? `${kind.name} #${ordinal}` : kind.name}
         </button>
+        {delogoGroup && owner && <AnimClock clip={owner} group={delogoGroup} />}
         <button
           type="button"
           onClick={() => removeEffect(clipId, effect.id)}
@@ -1022,18 +1026,21 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                         onClick={() => {
                           mark()
                           if (effect.type === 'delogo' && param.key === 'shape' && option.value === 'polygon') {
-                            const hasPts = String(effect.params.points ?? '').trim() !== ''
+                            const liveEffect =
+                              (owner ? shownAt(owner, playhead).effects?.find((item) => item.id === effect.id) : null) ??
+                              effect
+                            const hasPts = String(liveEffect.params.points ?? '').trim() !== ''
                             let stale = false
                             if (hasPts) {
-                              const pts = parseDelogoPoints(effect)
+                              const pts = parseDelogoPoints(liveEffect)
                               const minX = Math.min(...pts.map((p) => p[0])) * 100
                               const maxX = Math.max(...pts.map((p) => p[0])) * 100
                               const minY = Math.min(...pts.map((p) => p[1])) * 100
                               const maxY = Math.max(...pts.map((p) => p[1])) * 100
-                              const pl = Number(effect.params.left ?? 75)
-                              const pt = Number(effect.params.top ?? 5)
-                              const pw = Number(effect.params.width ?? 20)
-                              const ph = Number(effect.params.height ?? 12)
+                              const pl = Number(liveEffect.params.left ?? 75)
+                              const pt = Number(liveEffect.params.top ?? 5)
+                              const pw = Number(liveEffect.params.width ?? 20)
+                              const ph = Number(liveEffect.params.height ?? 12)
                               if (
                                 Math.abs(minX - pl) > 0.5 ||
                                 Math.abs(minY - pt) > 0.5 ||
@@ -1043,9 +1050,52 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                                 stale = true
                               }
                             }
+                            const rectFields = [
+                              `fx.${effect.id}.left`,
+                              `fx.${effect.id}.top`,
+                              `fx.${effect.id}.width`,
+                              `fx.${effect.id}.height`,
+                            ]
+                            const ptsField = `fx.${effect.id}.points`
+                            const rectTimes = owner
+                              ? keyTimes(owner, { id: `fx.${effect.id}.area`, label: '', fields: rectFields })
+                              : []
+                            const hasPointsAnim = (owner?.anim?.[ptsField]?.length ?? 0) > 0
+                            if (owner && rectTimes.length > 0 && !hasPointsAnim) {
+                              const polyKeys: AnimKey[] = rectTimes.map((t) => {
+                                const l = Math.min(1, Math.max(0, valueAt(owner, `fx.${effect.id}.left`, t) / 100))
+                                const top = Math.min(1, Math.max(0, valueAt(owner, `fx.${effect.id}.top`, t) / 100))
+                                const w = Math.max(0.01, Math.min(1 - l, valueAt(owner, `fx.${effect.id}.width`, t) / 100))
+                                const h = Math.max(0.01, Math.min(1 - top, valueAt(owner, `fx.${effect.id}.height`, t) / 100))
+                                const leftKey = (owner.anim?.[`fx.${effect.id}.left`] ?? []).find((k) => Math.abs(k.t - t) < 0.004)
+                                return {
+                                  t,
+                                  v: 0,
+                                  p: [
+                                    [l, top],
+                                    [l + w, top],
+                                    [l + w, top + h],
+                                    [l, top + h],
+                                  ],
+                                  ...(leftKey?.e ? { e: leftKey.e } : {}),
+                                }
+                              })
+                              const initPts = serializeDelogoPoints(
+                                parseDelogoPoints({ params: { ...liveEffect.params, points: '' } }),
+                              )
+                              useCompose.getState().updateClip(clipId, {
+                                effects: (owner.effects ?? []).map((item) =>
+                                  item.id === effect.id
+                                    ? { ...item, params: { ...item.params, shape: 'polygon', points: initPts } }
+                                    : item,
+                                ),
+                                anim: { ...(owner.anim ?? {}), [ptsField]: polyKeys },
+                              })
+                              return
+                            }
                             if (!hasPts || stale) {
                               const initPts = serializeDelogoPoints(
-                                parseDelogoPoints({ params: { ...effect.params, points: '' } }),
+                                parseDelogoPoints({ params: { ...liveEffect.params, points: '' } }),
                               )
                               updateEffect(clipId, effect.id, { params: { shape: 'polygon', points: initPts } })
                               return
@@ -1114,6 +1164,26 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                     reset={Number(param.default)}
                     marks={param.marks}
                     aside={<AnimClock clip={owner} group={field} />}
+                    onChange={(next) => applyValues(clipId, { [field]: next })}
+                  />
+                </div>
+              )
+            }
+            if (effect.type === 'delogo' && owner) {
+              // Положение и размер ретуши тоже меняются по ключам (часики в заголовке карточки).
+              const field = `fx.${effect.id}.${param.key}`
+              return (
+                <div key={param.key}>
+                  <SliderNumber
+                    stacked
+                    label={param.label}
+                    value={valueAt(owner, field, playhead - owner.start)}
+                    min={param.min ?? 0}
+                    max={param.max ?? 100}
+                    step={param.step}
+                    unit={param.unit ?? ''}
+                    reset={Number(param.default)}
+                    marks={param.marks}
                     onChange={(next) => applyValues(clipId, { [field]: next })}
                   />
                 </div>

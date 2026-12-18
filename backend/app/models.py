@@ -625,6 +625,8 @@ class ComposeClip(ComposeModel):
     mask: ClipMask | None = None
     #: Готовая картинка маски: рисует сервер перед сборкой.
     mask_image: str = ""
+    #: Готовые видео-маски анимированной многоугольной ретуши (effect_id -> путь .mkv).
+    delogo_mask_images: dict[str, str] = Field(default_factory=dict)
     #: Обрезка: сколько отрезать с каждой стороны, в долях картинки. Отрезанное
     #: становится прозрачным, оставшееся стоит на своём месте и своего размера.
     crop_left: float = Field(default=0.0, ge=0.0, le=0.95)

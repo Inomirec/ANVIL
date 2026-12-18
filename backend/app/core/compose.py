@@ -1217,6 +1217,51 @@ async def _render_mask(clip: ComposeClip) -> Path:
     return target
 
 
+async def _render_delogo_sequence(clip: ComposeClip, effect: ClipEffect, fps: float) -> Path:
+    """Анимированная многоугольная маска ретуши — роликом без потерь на весь клип."""
+    size = effects.sequence_size(clip)
+    frames = max(1, int(math.ceil(clip.duration * fps)) + 1)
+    prefix = f"fx.{effect.id}."
+    stamp = "|".join([
+        "delogo-seq-v1",
+        json.dumps(effect.params, sort_keys=True),
+        json.dumps(
+            {field: [key.model_dump() for key in keys] for field, keys in sorted(clip.anim.items())
+             if field.startswith(prefix)}
+        ),
+        f"{size}|{frames}|{rate(fps)}",
+    ])
+    folder = paths.data_dir() / "masks"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"dq-{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.mkv"
+    if target.exists():
+        with contextlib.suppress(OSError):
+            os.utime(target)
+        return target
+    partial = target.with_suffix(f".{os.getpid()}.part.mkv")
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{size[0]}x{size[1]}", "-r", rate(fps),
+        "-i", "-", "-c:v", "ffv1", str(partial),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    assert process.stdin is not None
+    for index in range(frames):
+        frame = await asyncio.to_thread(effects.delogo_sequence_frame, clip, effect, index / fps, size)
+        process.stdin.write(frame)
+        await process.stdin.drain()
+    process.stdin.close()
+    _, err = await process.communicate()
+    if process.returncode != 0 or not partial.exists():
+        raise RuntimeError("Не удалось нарисовать маску ретуши: " + err.decode("utf-8", "replace").strip()[:300])
+    partial.replace(target)
+    return target
+
+
 async def _render_mask_sequence(clip: ComposeClip, fps: float) -> Path:
     """Маска своей формы с меняющимися точками — роликом на весь клип.
 
@@ -1264,6 +1309,51 @@ async def _render_mask_sequence(clip: ComposeClip, fps: float) -> Path:
     _, err = await process.communicate()
     if process.returncode != 0 or not partial.exists():
         raise RuntimeError("Не удалось нарисовать маску: " + err.decode("utf-8", "replace").strip()[:300])
+    partial.replace(target)
+    return target
+
+
+async def _render_delogo_sequence(clip: ComposeClip, effect: ClipEffect, fps: float) -> Path:
+    """Анимированная многоугольная маска ретуши — роликом без потерь на весь клип."""
+    size = effects.sequence_size(clip)
+    frames = max(1, int(math.ceil(clip.duration * fps)) + 1)
+    prefix = f"fx.{effect.id}."
+    stamp = "|".join([
+        "delogo-seq-v1",
+        json.dumps(effect.params, sort_keys=True),
+        json.dumps(
+            {field: [key.model_dump() for key in keys] for field, keys in sorted(clip.anim.items())
+             if field.startswith(prefix)}
+        ),
+        f"{size}|{frames}|{rate(fps)}",
+    ])
+    folder = paths.data_dir() / "masks"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"dq-{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.mkv"
+    if target.exists():
+        with contextlib.suppress(OSError):
+            os.utime(target)
+        return target
+    partial = target.with_suffix(f".{os.getpid()}.part.mkv")
+    process = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{size[0]}x{size[1]}", "-r", rate(fps),
+        "-i", "-", "-c:v", "ffv1", str(partial),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    assert process.stdin is not None
+    for index in range(frames):
+        frame = await asyncio.to_thread(effects.delogo_sequence_frame, clip, effect, index / fps, size)
+        process.stdin.write(frame)
+        await process.stdin.drain()
+    process.stdin.close()
+    _, err = await process.communicate()
+    if process.returncode != 0 or not partial.exists():
+        raise RuntimeError("Не удалось нарисовать маску ретуши: " + err.decode("utf-8", "replace").strip()[:300])
     partial.replace(target)
     return target
 
@@ -2228,6 +2318,10 @@ async def _prepare_clip(
             clip.mask_image = str(await _render_mask_sequence(clip, project.fps))
         else:
             clip.mask_image = str(await _render_mask(clip))
+    if clip.source_width:
+        for ef in clip.effects:
+            if effects.delogo_points_animated(clip, ef):
+                clip.delogo_mask_images[ef.id] = str(await _render_delogo_sequence(clip, ef, project.fps))
 
 
 def frame_alpha(clip: ComposeClip, moment: float) -> float:
@@ -2686,11 +2780,15 @@ def build_segment(
                 if effects.has_mask(clip) and clip.mask_image:
                     masks.append((clip.mask_image, max(0.0, at - clip.start)))
                     shape = f"@MASK{len(masks) - 1}@"
-                delogo_masks: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+                delogo_masks: dict[str, tuple[tuple[int, int, int, int] | None, str]] = {}
                 if effects.has_polygon_delogo(clip):
                     dw, dh = effects.mask_size(clip)
                     for ef in clip.effects:
                         if ef.on and ef.type == "delogo":
+                            if effects.delogo_points_animated(clip, ef) and ef.id in clip.delogo_mask_images:
+                                masks.append((clip.delogo_mask_images[ef.id], max(0.0, at - clip.start)))
+                                delogo_masks[ef.id] = (None, f"@MASK{len(masks) - 1}@")
+                                continue
                             spec = effects.delogo_polygon_spec(ef, dw, dh)
                             if spec:
                                 d_box, d_path = spec
@@ -2796,11 +2894,17 @@ def build_segment(
                     masks.append((str(mask_path), 0.0))
                     return f"@MASK{len(masks) - 1}@"
 
+                delogo_seq_masks: dict[str, str] = {}
+                for ef in clip.effects:
+                    if effects.delogo_points_animated(clip, ef) and ef.id in clip.delogo_mask_images:
+                        masks.append((clip.delogo_mask_images[ef.id], max(0.0, at - clip.start)))
+                        delogo_seq_masks[ef.id] = f"@MASK{len(masks) - 1}@"
+
                 patch_steps = effects.effect_patch_graph(
                     clip, f"[esrc{number}]", f"[ep{number}]", f"efp{number}",
                     pw, ph, cw, ch, dx, dy, px0, py0, width, height,
                     preview=preview, timing=timing_ef, scale_ratio=scale_ratio,
-                    register_mask=_reg_mask,
+                    register_mask=_reg_mask, delogo_seq_masks=delogo_seq_masks,
                 )
                 if not patch_steps:
                     continue

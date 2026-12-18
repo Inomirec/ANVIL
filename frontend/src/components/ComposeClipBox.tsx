@@ -207,7 +207,7 @@ export function ClipBox({
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       // Не сдвинули — это было нажатие: игла встаёт на ключ.
-      if (!applied && !event.shiftKey) useCompose.getState().setPlayhead(keyPlayhead(clip, t))
+      if (!applied && !event.shiftKey) useCompose.getState().setPlayhead(keyPlayhead(clip, t), true)
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)

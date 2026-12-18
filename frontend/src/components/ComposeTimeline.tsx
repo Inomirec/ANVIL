@@ -93,8 +93,9 @@ type Drag =
       fromY: number
       clickAt: number
       started: boolean
-      /** Над верхней дорожкой появилась призрачная — для этого клипа. */
-      ghost?: boolean
+      /** Появилась призрачная дорожка сверху (видео) или снизу (звук). */
+      ghostTop?: boolean
+      ghostBottom?: boolean
     }
   | { kind: 'level'; id: string; top: number; height: number }
   | {
@@ -488,7 +489,8 @@ export function ComposeTimeline({
         }
         // Лёгкое прилипание к краям клипов: метки I и O чаще всего ставят
         // ровно по границе куска, а попасть в неё на глаз невозможно.
-        state.setPlayhead(snap(at, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale))
+        const snapped = snap(at, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale)
+        state.setPlayhead(snapped, snapped !== at)
         return
       }
 
@@ -585,19 +587,29 @@ export function ComposeTimeline({
         // (внизу звук, а тащим картинку), клип должен остаться на месте, и
         // повторять попытку на каждое движение мыши незачем.
         let row = rowAt(event.clientY)
-        // Выше верхней дорожки — над ней встаёт призрачная, и клип едет туда.
-        // Только картинка: звук живёт внизу, над видео ему места нет.
-        if (row < 0 && !current.ghost) {
-          const video = state.tracks.some(
-            (track) => track.kind === 'video' && track.clips.some((clip) => current.ids.includes(clip.id)),
-          )
-          if (video && state.openGhostTrack()) {
-            current.ghost = true
+        const grabbedTrack = state.tracks.find((track) =>
+          track.clips.some((clip) => clip.id === current.ids[0]),
+        )
+        // Выше верхней дорожки — над ней встаёт призрачная видеодорожка, и клип
+        // едет туда. Ниже нижней — под ней встаёт призрачная звуковая дорожка.
+        if (row < 0 && !current.ghostTop) {
+          if (grabbedTrack?.kind === 'video' && state.openGhostTrack('video')) {
+            current.ghostTop = true
             // Все дорожки съехали на одну вниз — и та, где клип сейчас.
             current.row += 1
           }
         }
-        if (row < 0 && current.ghost) row = 0
+        if (row >= state.tracks.length && !current.ghostBottom) {
+          if (grabbedTrack?.kind === 'audio' && state.openGhostTrack('audio')) {
+            current.ghostBottom = true
+            requestAnimationFrame(() => {
+              if (vscroll.current) vscroll.current.scrollTop = vscroll.current.scrollHeight
+            })
+          }
+        }
+        const trackCount = useCompose.getState().tracks.length
+        if (row < 0 && current.ghostTop) row = 0
+        if (row >= trackCount && current.ghostBottom) row = trackCount - 1
         if (row !== current.row) {
           state.shiftTracks(current.ids, row - current.row)
           const after = useCompose.getState()
@@ -825,15 +837,14 @@ export function ComposeTimeline({
       if (current?.kind === 'move') {
         const state = useCompose.getState()
         // Бросили на призрачную — она остаётся обычной, ушли с неё — исчезает.
-        if (current.ghost) state.closeGhostTracks()
+        if (current.ghostTop || current.ghostBottom) state.closeGhostTracks()
         if (current.started) {
           state.settleOverlaps(current.ids)
         } else {
           // Нажали по клипу, не сдвинув, — игла встаёт туда, где нажали, как
           // и на пустом месте дорожки. Выделение клипа при этом остаётся.
-          state.setPlayhead(
-            snap(current.clickAt, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale),
-          )
+          const snapped = snap(current.clickAt, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale)
+          state.setPlayhead(snapped, snapped !== current.clickAt)
         }
       }
       if (current?.kind === 'marker' && !current.started) {
@@ -843,7 +854,7 @@ export function ComposeTimeline({
           state.select([])
           state.selectKeys(null)
           setSelectedMarkerId(current.id)
-          state.setPlayhead(current.part === 'end' ? (marker.end ?? marker.at) : marker.at)
+          state.setPlayhead(current.part === 'end' ? (marker.end ?? marker.at) : marker.at, true)
         }
       }
       if (current?.kind === 'playhead' && current.fromX !== undefined && !current.started) {
@@ -888,9 +899,8 @@ export function ComposeTimeline({
         state.selectKeys(null)
         setSelectedMarkerId(null)
         setEditingMarkerId(null)
-        state.setPlayhead(
-          snap(current.fromAt, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale),
-        )
+        const snapped = snap(current.fromAt, clipEdges(state.tracks), PLAYHEAD_SNAP / state.scale)
+        state.setPlayhead(snapped, snapped !== current.fromAt)
       }
       if (current?.kind === 'marquee') {
         const area = marquee
@@ -937,15 +947,19 @@ export function ComposeTimeline({
           event.preventDefault()
           const forward = event.key === 'ArrowRight'
           if (!event.shiftKey) {
-            state.setPlayhead(state.playhead + (forward ? frame : -frame))
+            const rate = state.fps || 30
+            const nextFrame = forward
+              ? (Math.floor(state.playhead * rate + 1e-4) + 1) / rate
+              : Math.max(0, (Math.ceil(state.playhead * rate - 1e-4) - 1) / rate)
+            state.setPlayhead(nextFrame)
             return
           }
           const points = editPoints(state.tracks, state.fps || 30)
           const here = state.playhead
           const next = forward
-            ? points.find((at) => at > here + frame / 2)
-            : [...points].reverse().find((at) => at < here - frame / 2)
-          if (next !== undefined) state.setPlayhead(next)
+            ? points.find((at) => at > here + 1e-3)
+            : [...points].reverse().find((at) => at < here - 1e-3)
+          if (next !== undefined) state.setPlayhead(next, true)
           return
         }
         if (event.key === 'Home') {
@@ -955,7 +969,7 @@ export function ComposeTimeline({
         }
         if (event.key === 'End') {
           event.preventDefault()
-          state.setPlayhead(state.duration())
+          state.setPlayhead(state.duration(), true)
           return
         }
       }
@@ -1090,8 +1104,9 @@ export function ComposeTimeline({
         const state = useCompose.getState()
         const end = Math.max(0, ...state.tracks.flatMap((track) => track.clips.map((clip) => clip.start + clip.duration)))
         const step = key === 'j' || key === 'о' ? -5 : 5
+        const target = Math.min(end, Math.max(0, state.playhead + step))
         followPlayhead.current = true
-        state.setPlayhead(Math.min(end, Math.max(0, state.playhead + step)))
+        state.setPlayhead(target, step > 0 && Math.abs(target - end) < 1e-4)
         if (was) player.start()
       } else if (key === 'k' || key === 'л') {
         // K — ключ под иглой у настройки с включёнными часиками (Shift+K —
@@ -1196,11 +1211,13 @@ export function ComposeTimeline({
         return
       }
       const many = event.ctrlKey || event.shiftKey
-      const ids = many
+      const rawIds = many
         ? [...new Set([...state.selected, clip.id])]
         : state.selected.includes(clip.id) && state.selected.length > 1
           ? state.selected
           : [clip.id]
+      // Взятый курсором клип всегда первый: от него считаются дорожка и прилипание.
+      const ids = [clip.id, ...rawIds.filter((id) => id !== clip.id)]
       select(ids)
       // Взяли клип — выбор ромбиков снимается: Delete и
       // Ctrl+C дальше относятся к клипам.
@@ -1432,7 +1449,7 @@ export function ComposeTimeline({
 
           <span className={DIVIDER} />
 
-          <IconButton className={TOOL} title="Разрезать клип под иглой (S)" onClick={() => splitAtPlayhead()}>
+          <IconButton className={TOOL} title="Разрезать выбранный клип под иглой, или все, если ничего не выбрано (S)" onClick={() => splitAtPlayhead()}>
             <Scissors size={14} />
           </IconButton>
           <IconButton className={TOOL}
@@ -1790,7 +1807,9 @@ export function ComposeTimeline({
                 setSelectedMarkerId(null)
                 setEditingMarkerId(null)
                 drag.current = { kind: 'playhead' }
-                setPlayhead(at)
+                const now = useCompose.getState()
+                const snapped = snap(at, clipEdges(now.tracks), PLAYHEAD_SNAP / now.scale)
+                setPlayhead(snapped, snapped !== at)
               }}
               onMarkerDown={(event, marker, part) => {
                 select([])
@@ -1854,7 +1873,9 @@ export function ComposeTimeline({
                 setSelectedMarkerId(null)
                 setEditingMarkerId(null)
                 drag.current = { kind: 'playhead' }
-                setPlayhead(at)
+                const now = useCompose.getState()
+                const snapped = snap(at, clipEdges(now.tracks), PLAYHEAD_SNAP / now.scale)
+                setPlayhead(snapped, snapped !== at)
               }}
             />
             {/* Головки игл — на линейке, сами иглы — по дорожкам ниже. */}

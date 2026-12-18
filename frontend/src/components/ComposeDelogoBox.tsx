@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { delogoPointsParams, parseDelogoPoints } from '../composeEffects'
-import { clipRect, useCompose, type ClipEffect, type ComposeClip } from '../composeStore'
+import { clipRect, shownAt, useCompose, type ClipEffect, type ComposeClip } from '../composeStore'
 import { useHandles } from '../lib/handles'
 import { magnetOn } from '../lib/magnet'
 import { BoxHandle, BoxOutline, VertexDot } from './BoxOutline'
@@ -49,9 +49,12 @@ function areaOf(effect: ClipEffect) {
 }
 
 /** Эффекты ретуши области, чью рамку видно в кадре. */
-export function shownDelogos(clip: ComposeClip): ClipEffect[] {
+export function shownDelogos(clip: ComposeClip, animFocus?: string | null): ClipEffect[] {
   return (clip.effects ?? []).filter(
-    (effect) => effect.type === 'delogo' && effect.on && Number(effect.params?.show ?? 1) >= 0.5,
+    (effect) =>
+      effect.type === 'delogo' &&
+      effect.on &&
+      (Number(effect.params?.show ?? 1) >= 0.5 || animFocus === `fx.${effect.id}.area`),
   )
 }
 
@@ -91,11 +94,25 @@ export function ComposeDelogoBox({
     | null
   >(null)
 
+  const putPoly = (points: [number, number][]) => {
+    const p = delogoPointsParams(points)
+    useCompose.getState().applyValues(clip.id, {
+      [`fx.${effect.id}.left`]: Number(p.left),
+      [`fx.${effect.id}.top`]: Number(p.top),
+      [`fx.${effect.id}.width`]: Number(p.width),
+      [`fx.${effect.id}.height`]: Number(p.height),
+      [`fx.${effect.id}.points`]: points,
+    })
+  }
+
   useEffect(() => {
     const put = (next: { l: number; t: number; w: number; h: number }) => {
       const percent = (value: number) => Math.round(value * 10000) / 100
-      useCompose.getState().updateEffect(clip.id, effect.id, {
-        params: { left: percent(next.l), top: percent(next.t), width: percent(next.w), height: percent(next.h) },
+      useCompose.getState().applyValues(clip.id, {
+        [`fx.${effect.id}.left`]: percent(next.l),
+        [`fx.${effect.id}.top`]: percent(next.t),
+        [`fx.${effect.id}.width`]: percent(next.w),
+        [`fx.${effect.id}.height`]: percent(next.h),
       })
     }
     const move = (event: MouseEvent) => {
@@ -111,7 +128,7 @@ export function ComposeDelogoBox({
         const dx = Math.min(1 - Math.max(...xs), Math.max(-Math.min(...xs), rawDx))
         const dy = Math.min(1 - Math.max(...ys), Math.max(-Math.min(...ys), rawDy))
         const next = current.startPoints.map(([px, py]) => [px + dx, py + dy] as [number, number])
-        useCompose.getState().updateEffect(clip.id, effect.id, { params: delogoPointsParams(next) })
+        putPoly(next)
         return
       }
 
@@ -121,12 +138,14 @@ export function ComposeDelogoBox({
         const next = current.startPoints.map((pt, i) =>
           i === current.index ? ([atX, atY] as [number, number]) : pt,
         )
-        useCompose.getState().updateEffect(clip.id, effect.id, { params: delogoPointsParams(next) })
+        putPoly(next)
         return
       }
 
-      const found = useCompose.getState().findClip(clip.id)?.clip
-      const now = found?.effects?.find((item) => item.id === effect.id)
+      const state = useCompose.getState()
+      const found = state.findClip(clip.id)?.clip
+      const shown = found ? shownAt(found, state.playhead) : null
+      const now = shown?.effects?.find((item) => item.id === effect.id)
       if (!now) return
       const was = areaOf(now)
       if (current.kind === 'move') {
@@ -243,7 +262,7 @@ export function ComposeDelogoBox({
                     const atY = Math.min(1, Math.max(0, (event.clientY - areaRect.top) / areaRect.height))
                     const next = [...polyPoints]
                     next.splice(i + 1, 0, [atX, atY])
-                    useCompose.getState().updateEffect(clip.id, effect.id, { params: delogoPointsParams(next) })
+                    putPoly(next)
                     drag.current = { kind: 'polyVertex', index: i + 1, startPoints: next }
                   }}
                 />
@@ -271,7 +290,7 @@ export function ComposeDelogoBox({
               if (polyPoints.length <= 3) return
               useCompose.getState().mark()
               const next = polyPoints.filter((_, i) => i !== index)
-              useCompose.getState().updateEffect(clip.id, effect.id, { params: delogoPointsParams(next) })
+              putPoly(next)
             }}
           />
         ))}
