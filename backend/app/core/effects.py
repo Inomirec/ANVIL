@@ -614,14 +614,17 @@ def crop_filter(clip: ComposeClip) -> str:
     )
 
 
-def base_chain(clip: ComposeClip) -> str:
+def base_chain(clip: ComposeClip, *, seek_pad: float = 0.0) -> str:
     """Задом наперёд, скорость, поворот и отражение — с запятой в конце или ""."""
     parts: list[str] = []
     if clip.reverse and clip.kind == "video":
         parts.append("reverse")
     if clip.kind == "video" and abs(clip.speed - 1.0) > 1e-3:
         # Ускорение — сжать время кадров; лишние кадры потом отбросит fps.
-        parts.append(f"setpts=(PTS-STARTPTS)/{clip.speed:.4f}")
+        # Когда вход уже сдвинут к точному началу отрезка (seek_pad > 0), кадр
+        # запаса имеет PTS < 0 — вычитать STARTPTS нельзя, иначе он встанет в 0.
+        expr = f"PTS/{clip.speed:.4f}" if seek_pad > 0 else f"(PTS-STARTPTS)/{clip.speed:.4f}"
+        parts.append(f"setpts={expr}")
     turn = clip.rotate % 360
     if turn == 90:
         parts.append("transpose=clock")
@@ -646,7 +649,13 @@ def effect_chain(clip: ComposeClip, *, preview: bool = False, timing: Timing | N
     return ",".join(parts) + "," if parts else ""
 
 
-def video_chain(clip: ComposeClip, *, preview: bool = False, timing: Timing | None = None) -> str:
+def video_chain(
+    clip: ComposeClip,
+    *,
+    preview: bool = False,
+    timing: Timing | None = None,
+    seek_pad: float = 0.0,
+) -> str:
     """Фильтры картинки клипа одной цепочкой — с запятой в конце или "".
 
     Сначала «задом наперёд», поворот и отражение: эффекты должны видеть кадр
@@ -655,7 +664,7 @@ def video_chain(clip: ComposeClip, *, preview: bool = False, timing: Timing | No
     ключам одной цепочки мало — для них ``clip_graph``.
     """
     parts = [
-        base_chain(clip).rstrip(","),
+        base_chain(clip, seek_pad=seek_pad).rstrip(","),
         crop_filter(clip),
         effect_chain(clip, preview=preview, timing=timing).rstrip(","),
     ]
@@ -1353,6 +1362,7 @@ def clip_graph(
     preview: bool,
     timing: Timing,
     delogo_masks: dict[str, tuple[tuple[int, int, int, int] | None, str]] | None = None,
+    seek_pad: float = 0.0,
 ) -> str:
     """Граф клипа с маской, обрезкой по ключам или многоугольной ретушью: от входа до ``out``.
 
@@ -1366,7 +1376,7 @@ def clip_graph(
     Потом — что видно: внутри, снаружи или всё. Последней идёт обрезка.
     """
     moment = f"(t+{timing.skip:.4f})"
-    parts = [f"{source}{base_chain(clip)}format=yuva420p[{tag}0]"]
+    parts = [f"{source}{base_chain(clip, seek_pad=seek_pad)}format=yuva420p[{tag}0]"]
     current = f"[{tag}0]"
     d_masks = delogo_masks or {}
     fx = "" if d_masks else effect_chain(clip, preview=preview, timing=timing)

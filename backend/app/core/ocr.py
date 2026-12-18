@@ -973,13 +973,18 @@ def build_draft_project(
                 boxPad=0.011,
             )
         elif cover_mode == "retouch":
+            dl_left = round(max(0.0, min(99.0, x0 / W * 100)), 2)
+            dl_top = round(max(0.0, min(99.0, y0 / H * 100)), 2)
+            dl_w = round(max(1.0, min(100.0 - dl_left, (x1 - x0) / W * 100)), 2)
+            dl_h = round(max(1.0, min(100.0 - dl_top, (y1 - y0) / H * 100)), 2)
             fc = _base_clip(
                 name="Ретушь", kind="effect",
                 start=start, duration=clip_dur,
-                size=max(0.01, (x1 - x0) / W), sizeY=max(0.01, (y1 - y0) / H),
-                x=(x0 + x1) / 2 / W, y=(y0 + y1) / 2 / H,
+                size=1, sizeY=0,
+                x=0.5, y=0.5,
                 effects=[{"id": "e" + _uid()[1:], "type": "delogo", "on": True,
-                          "params": {"left": 0, "top": 0, "width": 100, "height": 100, "show": 0}}],
+                          "params": {"shape": "rect", "left": dl_left, "top": dl_top,
+                                     "width": dl_w, "height": dl_h, "show": 1}}],
             )
         elif cover_mode == "blur":
             fc = _base_clip(

@@ -5,7 +5,7 @@ import { magnetOn } from './lib/magnet'
 import type { FadeCurve } from './lib/fades'
 import { restyled, shiftHighlights, styleOf, wordByWord, type TextHighlight } from './lib/highlights'
 import { shiftTextSpans, type TextSpan } from './lib/textSpans'
-import { effectKind } from './composeEffects'
+import { delogoPointsParams, effectKind, parseDelogoPoints } from './composeEffects'
 import {
   CROP_FIELDS,
   groupOf,
@@ -1019,6 +1019,88 @@ function emptyProject(): Saved {
  * быть. Недостающее подставляем, а совсем непонятное отдаём пустым монтажом:
  * лучше пустой таймлайн, чем окно, которое не открывается.
  */
+/**
+ * Прежде ретушь на корректирующем слое создавалась сжатым слоем (``size < 1``)
+ * с ``delogo`` на 0..100% этого слоя — из-за этого в редакторе её нельзя было
+ * ни подвинуть, ни расширить (даже в «Своей форме»). Переводим такие слои во
+ * весь кадр, перенося координаты в сам эффект ``delogo`` без изменения картинки.
+ */
+function migrateEffectDelogo(clip: ComposeClip): ComposeClip {
+  if (clip.kind !== 'effect') return clip
+  const effects = clip.effects ?? []
+  if (!effects.length || !effects.every((e) => e.type === 'delogo')) return clip
+  if (clip.mask?.on) return clip
+  if (['x', 'y', 'size', 'sizeY'].some((k) => (clip.anim?.[k]?.length ?? 0) > 0)) return clip
+  const cw = clip.size
+  const ch = (clip.sizeY ?? 0) > 0 ? (clip.sizeY as number) : clip.size
+  if (
+    Math.abs(cw - 1) <= 1e-4 &&
+    Math.abs(ch - 1) <= 1e-4 &&
+    Math.abs(clip.x - 0.5) <= 1e-4 &&
+    Math.abs(clip.y - 0.5) <= 1e-4
+  ) {
+    return clip
+  }
+  const cx0 = clip.x - cw / 2
+  const cy0 = clip.y - ch / 2
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+  const round2 = (v: number) => Math.round(v * 100) / 100
+  const mapX = (pct: number) => round2(clamp((cx0 + (cw * pct) / 100) * 100, 0, 99))
+  const mapY = (pct: number) => round2(clamp((cy0 + (ch * pct) / 100) * 100, 0, 99))
+
+  const nextEffects = effects.map((effect) => {
+    const params: Record<string, number | string> = { ...(effect.params ?? {}) }
+    if (String(params.shape ?? 'rect') === 'polygon') {
+      const mapped = parseDelogoPoints(effect).map(
+        ([px, py]) => [clamp(cx0 + cw * px, 0, 1), clamp(cy0 + ch * py, 0, 1)] as [number, number],
+      )
+      Object.assign(params, delogoPointsParams(mapped))
+      params.shape = 'polygon'
+    } else {
+      const l = Number(params.left ?? 0)
+      const t = Number(params.top ?? 0)
+      const w = Number(params.width ?? 100)
+      const h = Number(params.height ?? 100)
+      const nl = mapX(Number.isFinite(l) ? l : 0)
+      const nt = mapY(Number.isFinite(t) ? t : 0)
+      const nw = round2(clamp(cw * (Number.isFinite(w) ? w : 100), 1, 100 - nl))
+      const nh = round2(clamp(ch * (Number.isFinite(h) ? h : 100), 1, 100 - nt))
+      params.shape = 'rect'
+      params.left = nl
+      params.top = nt
+      params.width = nw
+      params.height = nh
+    }
+    params.show = 1
+    return { ...effect, params }
+  })
+
+  const anim: Anim = { ...(clip.anim ?? {}) }
+  for (const effect of effects) {
+    const pfx = `fx.${effect.id}.`
+    if (anim[`${pfx}left`]) {
+      anim[`${pfx}left`] = anim[`${pfx}left`].map((k) => ({ ...k, v: mapX(k.v) }))
+    }
+    if (anim[`${pfx}top`]) {
+      anim[`${pfx}top`] = anim[`${pfx}top`].map((k) => ({ ...k, v: mapY(k.v) }))
+    }
+    if (anim[`${pfx}width`]) {
+      anim[`${pfx}width`] = anim[`${pfx}width`].map((k) => ({ ...k, v: round2(clamp(cw * k.v, 1, 100)) }))
+    }
+    if (anim[`${pfx}height`]) {
+      anim[`${pfx}height`] = anim[`${pfx}height`].map((k) => ({ ...k, v: round2(clamp(ch * k.v, 1, 100)) }))
+    }
+    if (anim[`${pfx}points`]) {
+      anim[`${pfx}points`] = anim[`${pfx}points`].map((k) => ({
+        ...k,
+        p: k.p?.map(([px, py]) => [clamp(cx0 + cw * px, 0, 1), clamp(cy0 + ch * py, 0, 1)] as [number, number]),
+      }))
+    }
+  }
+
+  return { ...clip, x: 0.5, y: 0.5, size: 1, sizeY: 0, effects: nextEffects, anim }
+}
+
 function normalize(input: unknown): Saved {
   const empty = emptyProject()
   try {
@@ -1029,51 +1111,54 @@ function normalize(input: unknown): Saved {
       // Дорожки прежних версий не знали про свой уровень.
       level: track.level ?? 1,
       // Клипы из прежних версий не знали про громкость и затухания.
-      clips: (track.clips ?? []).map((clip) => ({
-        ...clip,
-        volume: clip.volume ?? 1,
-        fadeIn: clip.fadeIn ?? 0,
-        fadeOut: clip.fadeOut ?? 0,
-        muted: clip.muted ?? false,
-        opacity: clip.opacity ?? 1,
-        zoom: clip.zoom ?? 1,
-        // Монтажи прежних версий не знали про размер и место в кадре.
-        size: clip.size ?? 1,
-        x: clip.x ?? 0.5,
-        y: clip.y ?? 0.5,
-        angle: clip.angle ?? 0,
-        color: clip.color ?? '#000000',
-        sizeY: clip.sizeY ?? 0,
-        ratio: clip.ratio ?? 0,
-        radius: clip.radius ?? 0,
-        effects: clip.effects ?? [],
-        // Ключи прежних версий — место и размер одним списком.
-        anim: migrateKeys(clip) ?? {},
-        keys: undefined,
-        mask: migrateMask(clip.mask),
-        // Заливкам прежних версий добираем цвета рамки и тени: без них колонка
-        // показывала бы одно, а программа рисовала бы другое.
-        ...(clip.kind === 'color'
-          ? {
-              strokeColor: clip.strokeColor ?? '#ffffff',
-              shadowColor: clip.shadowColor ?? '#000000',
-            }
-          : {}),
-        // Надписям добираем настройки: проект мог быть записан версией, где
-        // текста ещё не было, а без них сборка не знала бы ни шрифта, ни
-        // цвета. Клипам других видов эти поля не мешают.
-        ...(clip.kind === 'text'
-          ? {
-              ...TEXT_DEFAULTS,
-              ...clip,
-              // Включателей у первых надписей не было: эффект считался
-              // включённым, если у него была толщина или сдвиг.
-              strokeOn: clip.strokeOn ?? (clip.stroke ?? 0) > 0,
-              shadowOn:
-                clip.shadowOn ?? (Math.abs(clip.shadowX ?? 0) + Math.abs(clip.shadowY ?? 0) > 0),
-            }
-          : {}),
-      })),
+      clips: (track.clips ?? []).map((rawClip) => {
+        const clip = { ...rawClip } as ComposeClip & { keys?: unknown }
+        delete clip.keys
+        return migrateEffectDelogo({
+          ...clip,
+          volume: clip.volume ?? 1,
+          fadeIn: clip.fadeIn ?? 0,
+          fadeOut: clip.fadeOut ?? 0,
+          muted: clip.muted ?? false,
+          opacity: clip.opacity ?? 1,
+          zoom: clip.zoom ?? 1,
+          // Монтажи прежних версий не знали про размер и место в кадре.
+          size: clip.size ?? 1,
+          x: clip.x ?? 0.5,
+          y: clip.y ?? 0.5,
+          angle: clip.angle ?? 0,
+          color: clip.color ?? '#000000',
+          sizeY: clip.sizeY ?? 0,
+          ratio: clip.ratio ?? 0,
+          radius: clip.radius ?? 0,
+          effects: clip.effects ?? [],
+          // Ключи прежних версий — место и размер одним списком.
+          anim: migrateKeys(rawClip) ?? {},
+          mask: migrateMask(clip.mask),
+          // Заливкам прежних версий добираем цвета рамки и тени: без них колонка
+          // показывала бы одно, а программа рисовала бы другое.
+          ...(clip.kind === 'color'
+            ? {
+                strokeColor: clip.strokeColor ?? '#ffffff',
+                shadowColor: clip.shadowColor ?? '#000000',
+              }
+            : {}),
+          // Надписям добираем настройки: проект мог быть записан версией, где
+          // текста ещё не было, а без них сборка не знала бы ни шрифта, ни
+          // цвета. Клипам других видов эти поля не мешают.
+          ...(clip.kind === 'text'
+            ? {
+                ...TEXT_DEFAULTS,
+                ...clip,
+                // Включателей у первых надписей не было: эффект считался
+                // включённым, если у него была толщина или сдвиг.
+                strokeOn: clip.strokeOn ?? (clip.stroke ?? 0) > 0,
+                shadowOn:
+                  clip.shadowOn ?? (Math.abs(clip.shadowX ?? 0) + Math.abs(clip.shadowY ?? 0) > 0),
+              }
+            : {}),
+        })
+      }),
     }))
     if (!tracks.some((track) => track.kind === 'audio')) {
       tracks.push({ id: 'a1', kind: 'audio', clips: [], level: 1 })

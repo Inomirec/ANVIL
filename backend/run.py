@@ -324,6 +324,57 @@ _drop_ready = False
 #: остался с обработчиком, который сборщик мусора Python уже убрал.
 _permission_handler = None
 
+#: Обработчик переходов встроенного браузера — не даёт уйти назад на заставку.
+_navigation_handler = None
+
+
+def _lock_navigation(window, url: str) -> None:
+    """Запрещает окну уходить со страницы программы на пустую заставку.
+
+    При запуске окно сначала открывает заставку цвета фона (`_SPLASH`), затем
+    переходит на адрес сервера — и заставка остаётся в истории «Назад». Нажатие
+    боковой кнопки мыши (Mouse 4), Alt+← или свайп возвращали WebView2 на
+    заставку, и интерфейс полностью пропадал за пустым серым экраном.
+    """
+    global _navigation_handler
+
+    log = logging.getLogger("anvil")
+    if _navigation_handler is not None:
+        return
+    form = getattr(window, "native", None)
+    browser = getattr(getattr(form, "browser", None), "webview", None)
+    if form is None or browser is None:
+        return
+    try:
+        from System import Action  # type: ignore[import-not-found]
+
+        origin = url.rstrip("/")
+
+        def allowed(uri: str) -> bool:
+            return uri == origin or uri.startswith(origin + "/") or uri.startswith(origin + "?") or uri.startswith(origin + "#")
+
+        def handler(_sender, args) -> None:
+            try:
+                target = str(args.Uri or "")
+                if not allowed(target):
+                    args.Cancel = True
+                    log.info("отменён переход окна со страницы программы на %s", target)
+            except Exception:
+                log.warning("не удалось проверить переход окна", exc_info=True)
+
+        def attach() -> None:
+            core = browser.CoreWebView2
+            core.NavigationStarting += handler
+            with contextlib.suppress(Exception):
+                core.Settings.IsSwipeNavigationEnabled = False
+            log.info("переход со страницы программы заблокирован")
+
+        _navigation_handler = handler
+        form.Invoke(Action(attach))
+    except Exception:
+        _navigation_handler = None
+        log.warning("защита от ухода со страницы не настроена", exc_info=True)
+
 
 def _allow_microphone(window) -> None:
     """Микрофон своей странице — без вопроса.
@@ -677,6 +728,8 @@ def launch_window(url: str, port: int, server_up, server_failed) -> str:
     # Микрофон для записи голоса в монтаже — без окошка с вопросом.
     if sys.platform == "win32":
         window.events.loaded += _on_app_page(window, url, lambda: _allow_microphone(window))
+        # Боковая кнопка мыши (Mouse 4) и Alt+← не должны уводить на заставку.
+        window.events.loaded += _on_app_page(window, url, lambda: _lock_navigation(window, url))
 
     # Чтобы вторая копия могла попросить это окно показаться.
     from app.core import appwindow

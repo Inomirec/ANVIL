@@ -1206,6 +1206,29 @@ def ocr_checks() -> None:
           and built["fontPx"] < 60,
           f"fontPx={built['fontPx']}, lanes={built['lanes']}, gaps={built['bridgedGaps']}, tracks={track_names}")
 
+    built_retouch = ocr.build_draft_project(
+        MEDIA / "ролик.mp4" if (MEDIA / "ролик.mp4").exists() else Path("sample.mp4"),
+        {"W": W, "H": H, "fps": fps, "duration": 20.0, "audio": True},
+        marked,
+        {"ignore_watermarks": True, "bridge_gap_frames": 2, "cover_mode": "retouch"},
+    )
+    retouch_clips = [
+        c for t in built_retouch["project"]["tracks"] for c in t["clips"] if c.get("kind") == "effect"
+    ]
+    retouch_ok = bool(retouch_clips) and all(
+        c["size"] == 1 and c["sizeY"] == 0 and c["x"] == 0.5 and c["y"] == 0.5
+        and len(c["effects"]) == 1 and c["effects"][0]["type"] == "delogo"
+        and 0 < c["effects"][0]["params"]["width"] < 100
+        and 0 < c["effects"][0]["params"]["height"] < 100
+        and c["effects"][0]["params"].get("show") == 1
+        for c in retouch_clips
+    )
+    check(
+        "OCR retouch создаёт корректирующий слой во весь кадр, а область задаёт в delogo",
+        retouch_ok,
+        str(retouch_clips[:1]),
+    )
+
     from app.core import ocr_worker
 
     geom = ocr_worker._region_geometry(W, H, [0.0, 0.65, 1.0, 1.0])
@@ -1635,6 +1658,53 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
     ok_rect, ok_poly, dl_detail = asyncio.run(_check_anim_delogo())
     check("Анимированная ретушь (прямоугольник) двигается по ключам на видеоклипе", ok_rect, dl_detail)
     check("Анимированная ретушь (полигон) двигается по ключам на корректирующем клипе", ok_poly, dl_detail)
+
+    # 5. Предпросмотр с дробной секунды (at = 4/24 = 0.166667 -> -ss 0.1667) не должен
+    # сдвигать видео на кадр раньше относительно склейки и ретуши.
+    step_vid = WORK / "seek_step_24fps.mp4"
+    subprocess.check_call([
+        binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i",
+        "color=c=black:s=160x120:r=24:d=1.0,"
+        "drawbox=x=40:y=30:w=80:h=60:color=white:t=fill:enable='gte(n,7)'",
+        "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", str(step_vid),
+    ])
+    cut_at = 7 / 24.0
+    seek_proj = ComposeProject(
+        width=160, height=120, fps=24,
+        tracks=[ComposeTrack(id="v1", kind="video", clips=[
+            ComposeClip(
+                id="sk1", source=str(step_vid), kind="video",
+                start=0.0, duration=cut_at, source_in=0.0,
+                source_width=160, source_height=120, source_fps=24.0,
+            ),
+            ComposeClip(
+                id="sk2", source=str(step_vid), kind="video",
+                start=cut_at, duration=1.0 - cut_at, source_in=cut_at,
+                source_width=160, source_height=120, source_fps=24.0,
+                effects=[ClipEffect(id="de1", type="delogo", on=True, params={"left": 20, "top": 20, "width": 60, "height": 60})],
+            ),
+        ])],
+    )
+    out_seek = WORK / "seek_step_draft.mp4"
+    # at = 4/24 = 0.1666667: прежде округление вверх до 0.1667 выбрасывало кадр 4,
+    # и белый кадр 7 попадал на позицию 6 (в клип sk1 без ретуши) — мелькал незакрытый кадр.
+    subprocess.check_call(compose.build_segment(
+        seek_proj, out_seek, at=4 / 24.0, span=0.5, width=160, height=120, preview=True
+    ))
+    lumas = []
+    for idx in range(6):
+        raw = subprocess.check_output([
+            binaries.ffmpeg(), "-hide_banner", "-loglevel", "error",
+            "-i", str(out_seek), "-vf", f"select=eq(n\\,{idx}),crop=40:30:60:45,format=gray",
+            "-vframes", "1", "-f", "rawvideo", "-",
+        ])
+        lumas.append(round(sum(raw) / max(len(raw), 1), 1))
+    check(
+        "Предпросмотр с дробной секунды не сдвигает видео на кадр раньше ретуши (кадр 6 не мелькает белым)",
+        all(v < 35 for v in lumas),
+        f"lumas(f4..f9)={lumas}",
+    )
 
 
 def main() -> int:

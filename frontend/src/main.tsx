@@ -17,6 +17,34 @@ installTooltips()
 // Ползунки не должны начинать перетаскивание выделенного текста.
 guardSliders()
 
+// Боковые кнопки мыши (Mouse 4/5 — «Назад»/«Вперёд») и Alt+←/→ не должны
+// уводить окно со страницы программы на пустую заставку или чужую страницу.
+for (const name of ['mousedown', 'mouseup', 'auxclick'] as const) {
+  window.addEventListener(
+    name,
+    (event) => {
+      if (event.button === 3 || event.button === 4) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    true,
+  )
+}
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (
+      event.key === 'BrowserBack' ||
+      event.key === 'BrowserForward' ||
+      (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))
+    ) {
+      event.preventDefault()
+    }
+  },
+  true,
+)
+
 // Монтаж — из файла автосохранения; ждущая паузы запись уходит сразу, как
 // только окно закрывают или прячут.
 void restoreAutosave()

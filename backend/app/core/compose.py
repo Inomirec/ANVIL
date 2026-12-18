@@ -184,10 +184,18 @@ def _still_seek(clip: ComposeClip, at: float, fps: float) -> float:
     skip = max(0.0, at - clip.start)
     limit = clip.source_in + (skip + 0.5 / max(fps, 1)) * clip.speed
     frame = max(0, math.ceil(limit * rate - 1e-6) - 1)
-    return max(clip.source_in, frame / rate - 0.25 / rate, 0.0)
+    # Не зажимаем снизу по clip.source_in: если source_in лежит на дробной секунде
+    # (например 706/24 = 29.41666...), округление вверх до 29.4167 в `-ss` пропустит
+    # кадр 706 и покажет следующий.
+    return max(frame / rate - 0.25 / rate, 0.0)
 
 
-def fit_filter(width: int, height: int, fps: float) -> str:
+def _fps_filter(fps: float, start_zero: bool = False) -> str:
+    """Фильтр частоты кадров; с ``start_zero`` отбрасывает кадр запаса до ``t = 0``."""
+    return f"fps={rate(fps)}:start_time=0" if start_zero else f"fps={rate(fps)}"
+
+
+def fit_filter(width: int, height: int, fps: float, *, start_zero: bool = False) -> str:
     """Вписать чужой кадр в кадр проекта, добив поля чёрным.
 
     Именно вписать, а не обрезать: человек положил на дорожку свой файл и не
@@ -202,7 +210,7 @@ def fit_filter(width: int, height: int, fps: float) -> str:
     """
     return (
         f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
-        f"format=yuva420p,pad={width}:{height}:-1:-1:color=black@0,setsar=1,fps={rate(fps)}"
+        f"format=yuva420p,pad={width}:{height}:-1:-1:color=black@0,setsar=1,{_fps_filter(fps, start_zero)}"
     )
 
 
@@ -313,7 +321,9 @@ def _rotate_fill_filter(clip: ComposeClip, width: int, height: int, skip: float)
     return f"{pad},rotate={rad:.6f}:ow='rotw({rad:.6f})':oh='roth({rad:.6f})':c=black@0:bilinear=1"
 
 
-def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: float) -> str:
+def animated_place_filter(
+    clip: ComposeClip, width: int, height: int, fps: float, skip: float, *, start_zero: bool = False
+) -> str:
     """Размер по ключам, кадр за кадром.
 
     ``t`` внутри цепочки клипа отсчитывается от начала прочитанного куска, а
@@ -340,7 +350,7 @@ def animated_place_filter(clip: ComposeClip, width: int, height: int, fps: float
         )
     return (
         f"format=gbrap,scale=w='max(2,round({width}*({size})))':h='max(2,round({height}*({tall})))'"
-        f":force_original_aspect_ratio=decrease:eval=frame:flags=bicubic,setsar=1,fps={rate(fps)}"
+        f":force_original_aspect_ratio=decrease:eval=frame:flags=bicubic,setsar=1,{_fps_filter(fps, start_zero)}"
     )
 
 
@@ -383,7 +393,9 @@ def clip_box(clip: ComposeClip, width: int, height: int) -> tuple[int, int]:
     return _even_near(width * clip.size), _even_near(height * tall)
 
 
-def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: float = 0.0) -> str:
+def place_filter(
+    clip: ComposeClip, width: int, height: int, fps: float, skip: float = 0.0, *, start_zero: bool = False
+) -> str:
     """Во весь кадр или своим размером в своём месте.
 
     Нетронутый клип вписывается в кадр как обычно — с чёрными полями, если
@@ -447,7 +459,7 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
         return f"{text_filter(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
 
     if not is_placed(clip):
-        return fit_filter(width, height, fps) + zoom_filter(clip, width, height)
+        return fit_filter(width, height, fps, start_zero=start_zero) + zoom_filter(clip, width, height)
 
     if clip.kind == "color" and clip.fill_image:
         return f"format=rgba{_rotate_fill_filter(clip, width, height, skip)},setsar=1,fps={rate(fps)}"
@@ -462,7 +474,7 @@ def place_filter(clip: ComposeClip, width: int, height: int, fps: float, skip: f
     fit = "" if clip.kind == "color" else ":force_original_aspect_ratio=decrease"
     parts.append(f"scale={box_w}:{box_h}{fit}:flags=lanczos" + _rotate_fill_filter(clip, width, height, skip))
     parts.append("setsar=1")
-    parts.append(f"fps={rate(fps)}")
+    parts.append(_fps_filter(fps, start_zero))
     return ",".join(parts)
 
 
@@ -2460,7 +2472,9 @@ def pan_filter(pan: float) -> str:
     return f"aformat=channel_layouts=stereo,pan=stereo|{route}"
 
 
-def audio_filter(clip: ComposeClip, at: float, offset: float, take: float) -> str:
+def audio_filter(
+    clip: ComposeClip, at: float, offset: float, take: float, *, seek_pad: float = 0.0
+) -> str:
     """Цепочка фильтров для звука одного клипа.
 
     Порядок важен: сначала громкость, потом появление и уход, и только в конце
@@ -2472,7 +2486,10 @@ def audio_filter(clip: ComposeClip, at: float, offset: float, take: float) -> st
     предпросмотре середины клипа форма кривой может немного отличаться — на
     то, каким получится файл, это не влияет.
     """
-    parts = ["aresample=48000", "asetpts=N/SR/TB"]
+    parts: list[str] = []
+    if seek_pad > 0:
+        parts.extend((f"atrim=start={seek_pad:.6f}", "asetpts=PTS-STARTPTS"))
+    parts.extend(("aresample=48000", "asetpts=N/SR/TB"))
     # Эффекты звука и «задом наперёд» — первыми: громкость и затухания
     # относятся уже к тому, что получилось.
     extra = effects.audio_chain(clip)
@@ -2690,6 +2707,7 @@ def build_segment(
         if audio_only and not sound:
             continue
 
+        seek_pad = 0.0
         if clip.kind == "text" and clip.text_image.endswith(".mkv"):
             # Надпись с выделениями по времени — ролик по кадру на состояние
             # (`_render_text_states`). Перематывать его входом нельзя: кадр
@@ -2735,8 +2753,23 @@ def build_segment(
             source = clip.stable_source or clip.source
             if still and not clip.reverse and clip.source_fps > 0:
                 seek = _still_seek(clip, at, fps)
-            # Из файла берём столько, сколько пройдёт за окно с этой скоростью.
-            inputs += ["-ss", f"{seek:.4f}", "-t", f"{take * clip.speed:.3f}", "-i", source]
+            if clip.kind == "video" and not still and not clip.reverse and seek > 1e-6:
+                # `-ss` на дробной секунде (например 703/24 -> 29.2917 > 29.291667)
+                # отбрасывает кадр, лежащий прямо на точке старта, а `PTS-STARTPTS`
+                # затем сдвигает весь клип на кадр раньше относительно ретуши и
+                # надписей. Читаем с запасом в кадр исходника, сдвигаем PTS на
+                # точный `seek_pad` и отсекаем лишнее в `fps=...:start_time=0`.
+                src_fps = clip.source_fps if clip.source_fps > 0 else fps
+                pre = round(max(0.0, seek - (1.0 / max(src_fps, 1.0) + 0.005)), 6)
+                seek_pad = seek - pre
+                inputs += [
+                    "-ss", f"{pre:.6f}",
+                    "-t", f"{take * clip.speed + seek_pad + 0.001:.4f}",
+                    "-i", source,
+                ]
+            else:
+                # Из файла берём столько, сколько пройдёт за окно с этой скоростью.
+                inputs += ["-ss", f"{seek:.4f}", "-t", f"{take * clip.speed:.3f}", "-i", source]
 
         if clip.kind != "audio" and not audio_only:
             fades = video_fades(
@@ -2772,6 +2805,8 @@ def build_segment(
                 # HDR без перевода лёг бы в кадр серым и бледным — переводим
                 # сразу, до масок и эффектов: они рассчитаны на обычный цвет.
                 shrink += encode.TONEMAP + ","
+            if seek_pad > 0:
+                shrink = f"setpts=PTS-round({seek_pad:.6f}/TB)," + shrink
             timing = effects.Timing(
                 skip=max(0.0, at - clip.start), take=take, fps=fps, tag=f"k{index}"
             )
@@ -2797,11 +2832,12 @@ def build_segment(
                 chain.append(effects.clip_graph(
                     clip, pre_label + shrink, f"[pre{index}]", f"k{index}",
                     shape=shape, preview=preview, timing=timing, delogo_masks=delogo_masks,
+                    seek_pad=seek_pad,
                 ))
                 pre_label = f"[pre{index}]"
                 pre_chain = ""
             else:
-                pre_chain = shrink + effects.video_chain(clip, preview=preview, timing=timing)
+                pre_chain = shrink + effects.video_chain(clip, preview=preview, timing=timing, seek_pad=seek_pad)
             fill = effects.blurred_fill(clip) if clip.kind in {"video", "image"} else None
             if fill:
                 # Размытый фон: под клипом он сам же, растянутый на весь кадр
@@ -2826,18 +2862,18 @@ def build_segment(
                     # разы сильнее, чем готовый файл.
                     f"crop={width}:{height},gblur=sigma={max(0.3, sigma * height / project.height):.2f},"
                     f"eq=brightness={-dim * 0.5:.3f},format=yuva420p[fbg{index}];"
-                    f"[fb{index}]{place_filter(clip, width, height, fps, max(0.0, at - clip.start))}"
+                    f"[fb{index}]{place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)}"
                     f"[ffg{index}];"
                     f"[fbg{index}][ffg{index}]overlay={spot}:format=auto,"
-                    f"format=yuva420p,setsar=1,fps={rate(fps)}{fades},"
+                    f"format=yuva420p,setsar=1,{_fps_filter(fps, seek_pad > 0)}{fades},"
                     f"{_frames_trim(offset, take, fps)}setpts={_place_in_time(offset)}[v{index}]"
                 )
             else:
                 # Эффекты — до вписывания в кадр: они работают с самим файлом.
                 placement = (
-                    animated_place_filter(clip, width, height, fps, max(0.0, at - clip.start))
+                    animated_place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)
                     if animated(clip)
-                    else place_filter(clip, width, height, fps, max(0.0, at - clip.start))
+                    else place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)
                 )
                 chain.append(
                     f"{pre_label}{pre_chain}{placement}"
@@ -2851,7 +2887,7 @@ def build_segment(
         # отвечает «Stream specifier ':a' matches no streams» и падает.
         if sound and not still:
             chain.append(
-                f"[{index}:a]" + audio_filter(clip, at, offset, take) + f"[a{index}]"
+                f"[{index}:a]" + audio_filter(clip, at, offset, take, seek_pad=seek_pad) + f"[a{index}]"
             )
             audio_labels.append(f"[a{index}]")
         index += 1
