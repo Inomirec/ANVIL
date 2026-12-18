@@ -29,7 +29,6 @@ export function GifView({ file }: { file: FileInfo }) {
           </button>
         )}
         <img
-          key={file.path}
           src={mediaUrl(file.path)}
           alt=""
           draggable={false}

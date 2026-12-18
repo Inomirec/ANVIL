@@ -76,7 +76,13 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
               onChange={setLanguage}
             />
           )}
-          <Button tone="primary" onClick={() => void run()} className="w-full py-2.5 font-medium">
+          <Button
+            tone="primary"
+            disabled={sources.length === 0}
+            title={sources.length === 0 ? 'Выберите файл в списке слева' : undefined}
+            onClick={() => void run()}
+            className="w-full py-2.5 font-medium"
+          >
             <FileText size={14} />
             {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}
           </Button>

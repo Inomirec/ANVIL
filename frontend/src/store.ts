@@ -298,19 +298,25 @@ export const useStore = create<State>((set, get) => ({
 
   async select(path) {
     if (!path) {
-      set({ activePath: null, activeInfo: null })
+      set({ activePath: null, activeInfo: null, infoLoading: false })
       return
     }
-    set({ activePath: path, infoLoading: true, activeInfo: null })
+    if (get().activePath === path && get().activeInfo) return
+    // Не обнуляем activeInfo во время загрузки нового файла: иначе на каждом
+    // переключении пропадают центральный редактор и правая колонка, а экран
+    // мигает пустым спиннером.
+    set({ activePath: path, infoLoading: true })
     try {
       const info = await api.fileInfo(path)
       // Пока грузили — пользователь мог кликнуть другой файл.
       if (get().activePath === path) set({ activeInfo: info })
     } catch (error) {
-      get().toast((error as Error).message, 'error')
-      set({ activePath: null })
+      if (get().activePath === path) {
+        get().toast((error as Error).message, 'error')
+        set({ activePath: null })
+      }
     } finally {
-      set({ infoLoading: false })
+      if (get().activePath === path) set({ infoLoading: false })
     }
   },
 

@@ -295,6 +295,13 @@ export function ImagePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.path, encodeKey(options), speed, editPayload, showPreview])
 
+  useEffect(() => {
+    setAskSwitch(false)
+    setPreview(null)
+    onPreview(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.path])
+
   // Панель живёт до конца выбора файла — прибираем превью за собой.
   useEffect(() => () => onPreview(null), [onPreview])
 
@@ -423,7 +430,7 @@ export function ImagePanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [encodeKey(options), speed, editPayload, intoSubfolder])
+  }, [file.path, encodeKey(options), speed, editPayload, intoSubfolder])
 
   async function runRaw() {
     if (!command?.trim()) return

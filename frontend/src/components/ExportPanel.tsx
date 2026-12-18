@@ -121,7 +121,7 @@ export function ExportPanel({
   trackVolume,
   onDone,
 }: {
-  file: FileInfo
+  file: FileInfo | null
   trim: TrimState
   fades: Fades
   /** Громкость дорожки с таймлайна: 1 — как есть, 0 — без звука. */
@@ -135,10 +135,10 @@ export function ExportPanel({
   const revealQueue = useStore((state) => state.revealQueue)
   const status = useStore((state) => state.status)
 
-  const isAudio = file.kind === 'audio'
+  const isAudio = file?.kind === 'audio'
   // GIF обрабатывается как ролик: звука нет, обрезать незачем, а пресеты —
   // видео плюс движущийся WebP.
-  const gif = file.kind === 'image' && file.ext.toLowerCase() === 'gif'
+  const gif = file?.kind === 'image' && file.ext.toLowerCase() === 'gif'
   const kindPresets: Preset[] = useMemo(
     () =>
       gif
@@ -192,12 +192,18 @@ export function ExportPanel({
   const [deleteOriginal, setDeleteOriginal] = useState(() => loadPrefs().mediaReplace ?? false)
   // Дорожки и субтитры — свои у каждого файла, поэтому не запоминаются и
   // пресет их не трогает.
-  const [tracksChoice, setTracksChoice] = useState<TrackChoice>(() => initialTracks(file.media))
-  const trackCount = (file.media?.audioTracks?.length ?? 0) + (file.media?.subtitleTracks?.length ?? 0)
+  const [tracksChoice, setTracksChoice] = useState<TrackChoice>(() => initialTracks(file?.media))
+  const trackCount = (file?.media?.audioTracks?.length ?? 0) + (file?.media?.subtitleTracks?.length ?? 0)
   useEffect(() => {
-    setTracksChoice(initialTracks(file.media))
+    setTracksChoice(initialTracks(file?.media))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackCount])
+  }, [file?.path, trackCount])
+
+  // Частота кадров — своя у каждого файла; при переключении сбрасываем без пересоздания панели.
+  useEffect(() => {
+    setFpsCap(0)
+    if (!file) setCommand(null)
+  }, [file?.path])
 
   // При первом показе (и при смене типа файла) берём пресет по умолчанию.
   useEffect(() => {
@@ -260,11 +266,11 @@ export function ExportPanel({
   const webmFits = video.codec.startsWith('av1') && (audio.codec === 'opus' || audio.codec === 'none')
 
   // Кадр результата — по нему считается шкала битрейта у ручных настроек.
-  const sourceWidth = file.media?.width ?? 0
+  const sourceWidth = file?.media?.width ?? 0
   const frameHeight =
-    (video.max_height && file.media?.height ? Math.min(video.max_height, file.media.height) : file.media?.height) || 1080
+    (video.max_height && file?.media?.height ? Math.min(video.max_height, file.media.height) : file?.media?.height) || 1080
   const outputFrame: Frame = {
-    width: sourceWidth && file.media?.height ? Math.round((sourceWidth * frameHeight) / file.media.height) : Math.round((frameHeight * 16) / 9),
+    width: sourceWidth && file?.media?.height ? Math.round((sourceWidth * frameHeight) / file.media.height) : Math.round((frameHeight * 16) / 9),
     height: frameHeight,
   }
   const shownContainer = container === 'webm' && !webmFits ? 'mp4' : container
@@ -273,7 +279,7 @@ export function ExportPanel({
   // и названию — номер у них может значить другое.
   function audioTracks() {
     if (tracksChoice.track < 0) return { track: 0, tracks: [-1] }
-    const chosen = file.media?.audioTracks?.find((item) => item.index === tracksChoice.track)
+    const chosen = file?.media?.audioTracks?.find((item) => item.index === tracksChoice.track)
     return {
       track: tracksChoice.track,
       tracks: [],
@@ -285,13 +291,14 @@ export function ExportPanel({
   function subtitleRequest() {
     const { embed, extract, subtitle } = tracksChoice
     if (!embed && !extract) return { tracks: [], embed: false, extract: false }
-    const chosen = file.media?.subtitleTracks?.find((item) => item.index === subtitle)
+    const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
     return { tracks: [subtitle], embed, extract, language: chosen?.language ?? null, title: chosen?.title ?? null }
   }
 
+  const targetKind = file ? file.kind : 'video'
   const buildRequest = (source: string, withTrim: boolean) => ({
     source,
-    kind: gif ? (toWebp ? ('image' as const) : ('video' as const)) : file.kind,
+    kind: gif ? (toWebp ? ('image' as const) : ('video' as const)) : targetKind,
     ...(toWebp ? { image: { ...GIF_WEBP.options.image, boxes: [], box_color: 'black', crop: null } } : {}),
     // Без подпапки результат кладём прямо в папку исходника.
     output_dir: intoSubfolder ? null : parentDir(source),
@@ -328,8 +335,8 @@ export function ExportPanel({
   // Отмеченные в медиатеке файлы того же типа обрабатываются одной кнопкой.
   const others = checked.filter(
     (path) =>
-      path !== file.path &&
-      (files.find((item) => item.path === path)?.kind ?? '') === file.kind &&
+      path !== file?.path &&
+      (files.find((item) => item.path === path)?.kind ?? '') === targetKind &&
       // К гифке в пачку идут только гифки: обычные картинки в видео не
       // перегоняют.
       (!gif || path.toLowerCase().endsWith('.gif')),
@@ -337,19 +344,21 @@ export function ExportPanel({
   // Снятая галочка означает «этот файл не трогать» — даже если он открыт.
   // Раньше открытый файл попадал в обработку всегда, и при включённом
   // удалении оригинала терялся файл, который человек намеренно оставил.
-  const openChecked = checked.includes(file.path)
-  const batch = openChecked ? [file.path, ...others] : others
+  const openChecked = Boolean(file && checked.includes(file.path))
+  const batch = file && openChecked ? [file.path, ...others] : others
   // Ничего не отмечено — кнопка обрабатывает открытый файл.
   const single = batch.length === 0
+  const hasTarget = Boolean(file) || batch.length > 0
 
   async function run() {
+    if (!hasTarget) return
     setBusy(true)
     try {
-      if (single) {
+      if (single && file) {
         await api.export(buildRequest(file.path, true))
       } else {
         // Метки и затухания относятся к открытому файлу, к остальным — нет.
-        const items = batch.map((path) => buildRequest(path, path === file.path))
+        const items = batch.map((path) => buildRequest(path, Boolean(file && path === file.path)))
         const result = await api.exportBatch(items)
         if (result.errors.length) toast(result.errors[0].error, 'error')
         toast(
@@ -372,6 +381,7 @@ export function ExportPanel({
   }
 
   async function loadCommand() {
+    if (!file) return
     if (command !== null) {
       setCommand(null)
       return
@@ -388,7 +398,7 @@ export function ExportPanel({
   // Это же и способ вернуть всё как было: сломали строку — переключите
   // пресет, и появится рабочая.
   useEffect(() => {
-    if (command === null) return
+    if (command === null || !file) return
     let cancelled = false
     api
       .exportPreview(buildRequest(file.path, true))
@@ -398,11 +408,11 @@ export function ExportPanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presetId, video, audio, streamCopy, trim.in, trim.out, intoSubfolder, tracksChoice])
+  }, [file?.path, presetId, video, audio, streamCopy, trim.in, trim.out, intoSubfolder, tracksChoice])
 
   /** Запускает команду в том виде, в каком её оставил пользователь. */
   async function runRaw() {
-    if (!command?.trim()) return
+    if (!file || !command?.trim()) return
     setBusy(true)
     try {
       await api.exportRaw(command, file.path)
@@ -414,8 +424,8 @@ export function ExportPanel({
     }
   }
 
-  const sourceHeight = file.media?.height ?? 0
-  const total = file.media?.duration ?? 0
+  const sourceHeight = file?.media?.height ?? 0
+  const total = file?.media?.duration ?? 0
   const cutting =
     (trim.in !== null && trim.in > 0.05) ||
     (trim.out !== null && total > 0 && trim.out < total - 0.05)
@@ -446,7 +456,7 @@ export function ExportPanel({
     (video.max_height ? `${video.max_height}p` : 'Оригинал') + (fpsCap ? ` · ${fpsLabel(fpsCap)} к/с` : '')
   // Частоты ниже, чем у файла: повышать частоту программа не берётся —
   // кадров от этого не прибавится, только веса.
-  const sourceFps = file.media?.fps ?? 0
+  const sourceFps = file?.media?.fps ?? 0
   const fpsOptions = FPS_STEPS.filter((value) => value < sourceFps - 0.01)
   // Кодек, который HDR не держит, переводит цвет в любом случае.
   const hdrKeepable = !video.codec.startsWith('h264')
@@ -463,7 +473,7 @@ export function ExportPanel({
         {tools ? (
           <>
           {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
-          <MediaSubtitles sources={single ? [file.path] : batch} beside={!intoSubfolder} />
+          <MediaSubtitles sources={file ? (single ? [file.path] : batch) : batch} beside={!intoSubfolder} />
           {/* GIF / WebP скрыт из инструментов до переноса в ручные настройки видеокодеков */}
           </>
         ) : (
@@ -647,7 +657,7 @@ export function ExportPanel({
           />
         )}
 
-        {!gif && (
+        {!gif && file && (
           <TracksSection
             media={isAudio && file.media ? { ...file.media, subtitleTracks: [] } : file.media}
             value={tracksChoice}
@@ -668,7 +678,7 @@ export function ExportPanel({
                 ...(!streamCopy && !isAudio && status?.gpuAvailable && video.use_gpu
                   ? [{ icon: Zap, label: 'Кодировать на видеокарте' }]
                   : []),
-                ...(!streamCopy && !isAudio && file.media?.hdr && (!hdrToSdr && hdrKeepable)
+                ...(!streamCopy && !isAudio && file?.media?.hdr && (!hdrToSdr && hdrKeepable)
                   ? [{ icon: Sun, label: 'HDR останется HDR' }]
                   : []),
                 ...(!streamCopy && !gif && audio.loudnorm ? [{ icon: AudioLines, label: 'Выравнивание звука' }] : []),
@@ -692,7 +702,7 @@ export function ExportPanel({
                 hint="Высокая скорость, но в теории могут появиться незначительные артефакты. Полезно для больших видео, когда важно время."
               />
             )}
-            {!streamCopy && !isAudio && file.media?.hdr && (
+            {!streamCopy && !isAudio && file?.media?.hdr && (
               <Toggle
                 checked={hdrToSdr || !hdrKeepable}
                 onChange={(value) => {
@@ -762,6 +772,7 @@ export function ExportPanel({
             />
             <Toggle
               checked={command !== null}
+              disabled={!file}
               onChange={(value) => (value ? void loadCommand() : setCommand(null))}
               label="Задать параметры в консоли ffmpeg"
               hint="Для тех, кто знает ffmpeg: показывает готовую команду, её можно поправить и запустить как есть."
@@ -821,7 +832,13 @@ export function ExportPanel({
           </p>
         )}
 
-        <Button tone="primary" onClick={() => void run()} disabled={busy} className="w-full py-2.5">
+        <Button
+          tone="primary"
+          onClick={() => void run()}
+          disabled={busy || !hasTarget}
+          title={!hasTarget ? 'Выберите файл в списке слева' : undefined}
+          className="w-full py-2.5"
+        >
           <Play size={15} />
           {!single
             ? `Обработать ${batch.length} ${plural(batch.length, ['файл', 'файла', 'файлов'])}`
@@ -836,9 +853,8 @@ export function ExportPanel({
 
         {others.length > 0 && (
           <p className="text-center text-[11px] leading-snug text-ink-faint">
-            К отмеченным файлам применится тот же пресет, но без обрезки — метки стоят
-            только на открытом файле.
-            {!openChecked && ' Открытый файл не отмечен, его программа не тронет.'}
+            К отмеченным файлам применится тот же пресет{file ? ', но без обрезки — метки стоят только на открытом файле' : ''}.
+            {file && !openChecked && ' Открытый файл не отмечен, его программа не тронет.'}
           </p>
         )}
       </div>

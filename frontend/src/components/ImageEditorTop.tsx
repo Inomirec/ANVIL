@@ -1230,7 +1230,6 @@ export function ImageEditor({
           } as React.CSSProperties}
         >
           <img
-            key={file.path}
             ref={imageRef}
             src={mediaUrl(file.path)}
             alt={file.name}

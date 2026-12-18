@@ -152,14 +152,19 @@ export default function App() {
   // Наша верхняя панель — она же строка заголовка окна.
   const chrome = useWindowChrome()
 
-  // Метки In/Out и правки кадра привязаны к конкретному файлу — при смене сбрасываем.
+  // Метки In/Out и правки кадра привязаны к конкретному файлу — сбрасываем
+  // ровно в момент смены открытого файла (activeInfo), чтобы старый редактор
+  // не дёргался, пока грузятся сведения нового.
   useEffect(() => {
-    setTrim({ in: null, out: null })
+    const total = activeInfo?.media?.duration ?? 0
+    setTrim(total > 0 ? { in: 0, out: total } : { in: null, out: null })
     setImageEdit(emptyImageEdit)
+    setImageFocus(null)
+    setImagePreview(null)
     setActiveLayerId('base')
     setFades(emptyFades)
     setTrackVolume(1)
-  }, [activePath])
+  }, [activeInfo?.path, activeInfo?.media?.duration])
 
   // Выбор файла в медиатеке всегда возвращает на вкладку редактора.
   useEffect(() => {
@@ -271,10 +276,6 @@ export default function App() {
             <DownloadPanel />
           ) : tab === 'compose' ? (
             <ComposeTab />
-          ) : infoLoading ? (
-            <div className="flex h-full items-center justify-center">
-              <Spinner size={20} />
-            </div>
           ) : activeInfo ? (
             <div className="h-full">
               {isGif(activeInfo) ? (
@@ -303,6 +304,10 @@ export default function App() {
                 />
               )}
             </div>
+          ) : infoLoading ? (
+            <div className="flex h-full items-center justify-center">
+              <Spinner size={20} />
+            </div>
           ) : (
             <Empty
               icon={<Clapperboard size={44} />}
@@ -312,10 +317,11 @@ export default function App() {
           )}
         </main>
 
-        {/* Правая панель настроек экспорта */}
-        {tab === 'library' && activeInfo && (
+        {/* Правая панель настроек экспорта: видна на вкладке «Обработка» всегда
+            и не пересоздаётся при смене файла — без скачков ширины и мигания. */}
+        {tab === 'library' && (
           <SideColumn side="right" min={260} max={340} className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
-            {activeInfo.kind === 'image' && !isGif(activeInfo) ? (
+            {activeInfo && activeInfo.kind === 'image' && !isGif(activeInfo) ? (
               <>
                 <ImageObjectColumn
                   file={activeInfo}
@@ -330,7 +336,6 @@ export default function App() {
                     держит просчитанное превью и выбор человека. */}
                 <div className={imageFocus ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
                   <ImagePanel
-                    key={activeInfo.path}
                     file={activeInfo}
                     edit={imageEdit}
                     activeLayerId={activeLayerId}
@@ -344,7 +349,6 @@ export default function App() {
               </>
             ) : (
               <ExportPanel
-                key={activeInfo.path}
                 file={activeInfo}
                 trim={trim}
                 fades={fades}

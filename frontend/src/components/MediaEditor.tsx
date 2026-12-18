@@ -147,6 +147,11 @@ export function MediaEditor({
     setTime(0)
     setPlaying(false)
     setError(null)
+    const media = mediaRef.current
+    if (media) {
+      media.pause()
+      if (media instanceof HTMLVideoElement) media.style.filter = ''
+    }
     const total = file.media?.duration ?? 0
     setDuration(total)
     ensureTrimRef.current(total)
@@ -559,7 +564,6 @@ export function MediaEditor({
 
         {isVideo ? (
           <video
-            key={file.path}
             ref={mediaRef as React.RefObject<HTMLVideoElement>}
             src={mediaUrl(file.path)}
             className="max-h-full max-w-full bg-black shadow-xl ring-1 ring-line"
@@ -590,7 +594,6 @@ export function MediaEditor({
             </div>
             <p className="max-w-full truncate text-center text-[14px] text-ink-dim">{file.name}</p>
             <audio
-              key={file.path}
               ref={mediaRef as React.RefObject<HTMLAudioElement>}
               src={mediaUrl(file.path)}
               onLoadedMetadata={(event) => {
