@@ -463,7 +463,7 @@ export function Ruler({
           style={{
             left: from * scale,
             width: Math.max((to - from) * scale, 2),
-            borderTop: '2px solid rgba(63, 193, 181, 0.55)',
+            borderTop: '2px solid rgba(90, 166, 158, 0.55)',
           }}
         />
       )}

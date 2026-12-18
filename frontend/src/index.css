@@ -14,11 +14,11 @@
   --color-ink: #f4f4f4;
   --color-ink-dim: #b5b5b5;
   --color-ink-faint: #8b8b8b;
-  --color-accent: #169c91;
-  /* Под белым текстом бирюза чуть темнее: на #169c91 мелкие буквы читаются хуже. */
-  --color-accent-strong: #12857b;
-  --color-accent-soft: #3fc1b5;
-  --color-ok: #3fc1b5;
+  --color-accent: #237c75;
+  /* Под светлым текстом бирюза чуть темнее и спокойнее: не слепит и хорошо читается. */
+  --color-accent-strong: #1f6a64;
+  --color-accent-soft: #5aa69e;
+  --color-ok: #5aa69e;
   --color-warn: #f0a35e;
   --color-danger: #ef7a73;
 

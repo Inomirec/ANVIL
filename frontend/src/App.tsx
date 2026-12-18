@@ -429,7 +429,7 @@ function TabButton({
       type="button"
       onClick={onClick}
       className={`relative isolate flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
-        active ? 'text-white' : 'text-ink-faint hover:bg-surface-2 hover:text-ink-dim'
+        active ? 'text-ink' : 'text-ink-faint hover:bg-surface-2 hover:text-ink-dim'
       }`}
     >
       {/* Открытая вкладка выделена маркером, как слово в роликах. */}

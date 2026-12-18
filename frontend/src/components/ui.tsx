@@ -61,7 +61,7 @@ export function Button({
 }) {
   const tones: Record<ButtonTone, string> = {
     primary:
-      'bg-accent-strong text-white hover:bg-accent shadow-[0_0_10px_rgba(22,156,145,0.14),inset_0_1px_0_rgba(255,255,255,0.1)]',
+      'bg-accent-strong text-ink hover:bg-accent shadow-[0_0_10px_rgba(35,124,117,0.14),inset_0_1px_0_rgba(255,255,255,0.08)]',
     subtle: 'bg-surface-3 text-ink hover:bg-line',
     ghost: 'bg-transparent text-ink-dim hover:bg-surface-3 hover:text-ink',
     danger: 'bg-danger/15 text-danger hover:bg-danger/25',
@@ -145,8 +145,8 @@ export function Toggle({
         }`}
       >
         <span
-          className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white transition-[left] ${
-            checked ? 'left-[16px]' : 'left-[2px]'
+          className={`absolute top-[2px] h-[14px] w-[14px] rounded-full transition-[left,background-color] ${
+            checked ? 'left-[16px] bg-[#e8efee]' : 'left-[2px] bg-ink-dim'
           }`}
         />
       </button>

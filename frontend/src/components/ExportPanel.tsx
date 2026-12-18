@@ -573,7 +573,7 @@ export function ExportPanel({
                 }
                 className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                   presetId === preset.id
-                    ? 'border-accent/60 bg-accent/10 shadow-[0_0_8px_rgba(22,156,145,0.1)]'
+                    ? 'border-accent/60 bg-accent/10 shadow-[0_0_8px_rgba(35,124,117,0.12)]'
                     : 'border-line-soft bg-surface-2 hover:border-line hover:bg-surface-3'
                 }`}
               >

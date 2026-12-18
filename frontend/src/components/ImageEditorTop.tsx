@@ -1455,7 +1455,7 @@ export function ImageEditor({
                 onClick={() => setShowAfter(item.value)}
                 className={`px-2.5 py-1 text-[11px] transition-colors ${
                   showAfter === item.value
-                    ? 'bg-[#1c524d] text-ink'
+                    ? 'bg-[#1d544f] text-ink'
                     : 'bg-surface/90 text-ink-faint hover:text-ink-dim'
                 }`}
               >
