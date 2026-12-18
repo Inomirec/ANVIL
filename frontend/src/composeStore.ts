@@ -360,6 +360,21 @@ export function waveHeight(value: number, floor: number): number {
 }
 
 /**
+ * Высота волны клипа с учётом громкости ``gain`` (клип × дорожка).
+ *
+ * Усиление (> 1) идёт внутрь децибельной шкалы, а ослабление (< 1) сжимает
+ * нарисованную волну пропорционально положению шторки громкости (`volumeShare`):
+ * на половине клипа волна ровно вполовину ниже, при −18…−48 дБ всё ещё хорошо
+ * читается и сходит в ноль только у самого дна (−∞), независимо от нижней
+ * границы шкалы ``floor``.
+ */
+export function scaledWaveHeight(value: number, gain: number, floor: number): number {
+  if (!(value > 0) || !(gain > 0)) return 0
+  if (gain >= 1) return waveHeight(value * gain, floor)
+  return waveHeight(value, floor) * volumeShare(gain)
+}
+
+/**
  * Слышна ли (видна ли) дорожка: не выключена кнопкой M и не заглушена чужим
  * S. Соло действует внутри своего вида: соло звука не прячет картинку.
  */

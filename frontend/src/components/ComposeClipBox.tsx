@@ -13,11 +13,11 @@ import { SceneStrip } from './SceneStrip'
 import {
   type ComposeClip,
   isCropped,
+  scaledWaveHeight,
   speedOf,
   useCompose,
   volumeLabel,
   volumeShare,
-  waveHeight,
 } from '../composeStore'
 import { fadeClip } from '../lib/fades'
 import { FADE_CORNER, GRIP_PIXELS, TRACK_HEIGHT } from './ComposeTimelineShared'
@@ -88,9 +88,10 @@ function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
 }
 
 /**
- * Звуковая волна внутри клипа — в общей шкале децибел (`waveHeight`), с
- * громкостью клипа и дорожки: убавленный клип и выглядит тише. При включённой
- * стерео-волне у стереодорожек рисуются два канала (сверху левый, снизу правый).
+ * Звуковая волна внутри клипа — в общей шкале децибел (`scaledWaveHeight`), с
+ * громкостью клипа и дорожки: при опускании шторки волна плавно сжимается до
+ * самого дна (−∞), а посередине всегда остаётся тонкая базовая линия 1 px.
+ * При включённой стерео-волне у стереодорожек рисуются два канала (левый/правый).
  */
 export function WaveFill({
   clip,
@@ -104,35 +105,26 @@ export function WaveFill({
   stereo?: boolean
 }) {
   const floor = useCompose((state) => state.waveFloor)
-  const levelShare = volumeShare(clip.volume)
-  const lineOpacity = gain <= 0 || clip.muted ? 0 : Math.min(0.45, Math.max(0.08, levelShare * 0.45))
+  const silent = gain <= 0 || clip.muted
+  const axisClass = silent ? 'bg-ok/30' : 'bg-ok/45'
+  const fillClass = clip.muted ? 'fill-ok/30' : 'fill-ok/70'
 
   if (stereo && wave.left?.length && wave.right?.length) {
     const leftSlice = slicePeaks(clip, wave.left)
     const rightSlice = slicePeaks(clip, wave.right)
     if (!leftSlice.length && !rightSlice.length) return null
-    const leftH = leftSlice.map((value) => waveHeight(value * gain, floor))
-    const rightH = rightSlice.map((value) => waveHeight(value * gain, floor))
+    const leftH = leftSlice.map((value) => scaledWaveHeight(value, gain, floor))
+    const rightH = rightSlice.map((value) => scaledWaveHeight(value, gain, floor))
     return (
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
-          {lineOpacity > 0 && (
-            <div
-              className="absolute inset-x-0 top-1/2 h-px bg-ok"
-              style={{ opacity: lineOpacity }}
-            />
-          )}
-          <WaveShape heights={leftH} />
+          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
+          <WaveShape heights={leftH} className={fillClass} />
         </div>
         <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
         <div className="absolute inset-x-0 bottom-0 h-1/2">
-          {lineOpacity > 0 && (
-            <div
-              className="absolute inset-x-0 top-1/2 h-px bg-ok"
-              style={{ opacity: lineOpacity }}
-            />
-          )}
-          <WaveShape heights={rightH} />
+          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
+          <WaveShape heights={rightH} className={fillClass} />
         </div>
       </div>
     )
@@ -140,16 +132,11 @@ export function WaveFill({
 
   const slice = slicePeaks(clip, wave.peaks)
   if (!slice.length) return null
-  const heights = slice.map((value) => waveHeight(value * gain, floor))
+  const heights = slice.map((value) => scaledWaveHeight(value, gain, floor))
   return (
     <div className="pointer-events-none absolute inset-0">
-      {lineOpacity > 0 && (
-        <div
-          className="absolute inset-x-0 top-1/2 h-px bg-ok"
-          style={{ opacity: lineOpacity }}
-        />
-      )}
-      <WaveShape heights={heights} />
+      <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
+      <WaveShape heights={heights} className={fillClass} />
     </div>
   )
 }
