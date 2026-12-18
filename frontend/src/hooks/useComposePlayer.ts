@@ -196,6 +196,68 @@ function changedSpans(prev: ComposeTrack[], next: ComposeTrack[]): [number, numb
   return spans
 }
 
+/**
+ * Ищет среди уже собранных кусков тот, который покрывает секунду ``at`` и
+ * может сразу пойти в просмотр без повторной сборки.
+ *
+ * Кусок годится, если ``at`` внутри него и до его конца остаётся достаточно
+ * времени (≥ 0.5 с), либо он доходит до конца монтажа / круга повтора, либо
+ * сразу за ним без зазора уже лежит следующий собранный кусок.
+ */
+function findReadyCovering(
+  ranges: { at: number; span: number }[],
+  at: number,
+  maxEnd: number,
+  finish: number,
+): { at: number; span: number } | null {
+  const endLimit = Math.min(maxEnd, finish)
+  const hasNext = (edge: number) =>
+    ranges.some((other) => other.at <= edge + 0.02 && other.at + other.span > edge + 0.05)
+  let best: { at: number; span: number } | null = null
+  for (const range of ranges) {
+    const end = range.at + range.span
+    if (at < range.at - 0.01 || at >= end - 0.05) continue
+    if (maxEnd < Infinity && end > maxEnd + 0.05) continue
+    const left = end - at
+    const reachesEnd = end >= endLimit - 0.05
+    if (left < 0.5 && !reachesEnd && !hasNext(end)) continue
+    if (
+      !best ||
+      end > best.at + best.span + 0.01 ||
+      (Math.abs(end - (best.at + best.span)) <= 0.01 && range.span > best.span)
+    ) {
+      best = range
+    }
+  }
+  return best
+}
+
+/** Ищет уже собранный кусок, начинающийся ровно в ``at`` (для подхвата в `fill`). */
+function findReadyStarting(
+  ranges: { at: number; span: number }[],
+  at: number,
+  maxEnd: number,
+): { at: number; span: number } | null {
+  let best: { at: number; span: number } | null = null
+  for (const range of ranges) {
+    if (Math.abs(range.at - at) > 0.02) continue
+    if (maxEnd < Infinity && range.at + range.span > maxEnd + 0.05) continue
+    if (!best || range.span > best.span) best = range
+  }
+  return best
+}
+
+/** Обрезает новый кусок до начала ближайшего уже собранного, чтобы не рендерить поверх. */
+function clipToNextReady(ranges: { at: number; span: number }[], at: number, span: number): number {
+  let nextAt = Infinity
+  for (const range of ranges) {
+    if (range.at >= at + 0.5 && range.at < at + span - 0.05 && range.at < nextAt) {
+      nextAt = range.at
+    }
+  }
+  return Number.isFinite(nextAt) ? nextAt - at : span
+}
+
 type VideoRef = React.RefObject<HTMLVideoElement | null>
 
 interface Graph {
@@ -419,12 +481,12 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         // заново, уже мельче, а просмотр всё это время стоял на чёрном.
         const spent = (performance.now() - started) / 1000
         // Во сколько раз сборка быстрее показа — по ней растут куски разгона.
-        // Пустой кусок без клипов собирается мгновенно и не должен ложно
-        // разгонять длину следующего куска, где уже лежит видео.
-        if (proj.tracks.some((track) => track.clips.length > 0)) {
+        // Кэшированный и пустой кусок приходят мгновенно и не должны искажать
+        // замер скорости или ошибочно понижать качество.
+        if (!data.cached && proj.tracks.some((track) => track.clips.length > 0)) {
           speed.current = data.span / Math.max(spent, 0.05)
         }
-        if (asked === 'auto' && spent > data.span * SLOW_SHARE && height.current > MIN_HEIGHT) {
+        if (!data.cached && asked === 'auto' && spent > data.span * SLOW_SHARE && height.current > MIN_HEIGHT) {
           height.current = Math.max(MIN_HEIGHT, Math.round(height.current / 1.5))
           // Следующие куски будут мельче; этот — играет как есть.
           usePreviewReady.getState().forget()
@@ -543,20 +605,26 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   }, [])
 
   /**
-   * Первый кусок просмотра с секунды ``at``: собранный кусок сетки, если он
-   * есть, иначе короткий кусок прямо с иглы. Одна функция и для «Смотреть»,
-   * и для сборки заранее — иначе заранее собиралось бы не то, что попросят.
+   * Первый кусок просмотра с секунды ``at``: любой уже собранный кусок,
+   * который покрывает ``at`` (короткий, разгонный, по сетке или последний),
+   * иначе короткий кусок прямо с иглы (обрезанный до ближайшего готового).
+   * Одна функция и для «Смотреть», и для предсборки.
    */
-  const firstPiece = useCallback((at: number) => {
-    const cell = Math.floor(at / CHUNK_SECONDS) * CHUNK_SECONDS
-    const ready = usePreviewReady
-      .getState()
-      .ranges.some((range) => Math.abs(range.at - cell) < 0.01 && Math.abs(range.span - CHUNK_SECONDS) < 0.01)
-    let edge = cell + CHUNK_SECONDS
-    if (edge - at < 1) edge += CHUNK_SECONDS
-    const span = edge - at <= FIRST_SECONDS + 1 ? edge - at : FIRST_SECONDS
-    return { ready, cell, edge, span }
-  }, [])
+  const firstPiece = useCallback(
+    (at: number) => {
+      const finish = useCompose.getState().duration()
+      const maxEnd = loopRange(at)?.end ?? Infinity
+      const ranges = usePreviewReady.getState().ranges
+      const ready = findReadyCovering(ranges, at, maxEnd, finish)
+      const cell = Math.floor(at / CHUNK_SECONDS) * CHUNK_SECONDS
+      let edge = cell + CHUNK_SECONDS
+      if (edge - at < 1) edge += CHUNK_SECONDS
+      let span = edge - at <= FIRST_SECONDS + 1 ? edge - at : FIRST_SECONDS
+      if (!ready) span = clipToNextReady(ranges, at, span)
+      return { ready, cell, edge, span }
+    },
+    [loopRange],
+  )
 
   /** Чем отличается кусок, собранный заранее, от того, что нужен сейчас. */
   const pieceKey = useCallback((at: number, span: number) => {
@@ -605,9 +673,14 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         const at = nextStart()
         if (at === null) break
         const version = usePreviewReady.getState().version
-        const length = pieceLength(at)
-        // Пока собирается этот кусок — рисуем надписи следующего.
-        warm(at + length, CHUNK_SECONDS)
+        const ranges = usePreviewReady.getState().ranges
+        const maxEnd = loopRange(at)?.end ?? Infinity
+        const cachedNext = findReadyStarting(ranges, at, maxEnd)
+        const length = cachedNext ? cachedNext.span : clipToNextReady(ranges, at, pieceLength(at))
+        // Пока собирается этот кусок — прогреваем следующий, если он ещё не собран.
+        if (!cachedNext && !findReadyStarting(ranges, at + length, maxEnd)) {
+          warm(at + length, CHUNK_SECONDS)
+        }
         const next = await fetchChunk(at, mine, at, length)
         if (!next || mine !== run.current || !alive.current) break
         if (next.at >= ramp.current.from - 0.01 && next.at < ramp.current.edge - 0.01) {
@@ -627,7 +700,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     } finally {
       filling.current = false
     }
-  }, [fetchChunk, nextStart, schedule, preload, pieceLength, warm])
+  }, [fetchChunk, nextStart, schedule, preload, pieceLength, warm, loopRange])
 
   const fillRef = useRef(fill)
   fillRef.current = fill
@@ -724,13 +797,16 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     // иглой уже собран — его и берём, с нужного места. Собран заранее, пока
     // человек думал, — берём готовый.
     const plan = firstPiece(at)
-    ramp.current = { from: at, edge: plan.edge, last: plan.span }
-    // Пока собирается первый кусок — надписи того, что пойдёт за ним.
-    warm(at + plan.span, CHUNK_SECONDS)
+    ramp.current = { from: at, edge: plan.edge, last: plan.ready ? plan.ready.span : plan.span }
+    const nextAfterFirst = plan.ready ? plan.ready.at + plan.ready.span : at + plan.span
+    // Пока собирается первый кусок — прогреваем следующий, если он ещё не собран.
+    if (!findReadyStarting(usePreviewReady.getState().ranges, nextAfterFirst, loopRange(at)?.end ?? Infinity)) {
+      warm(nextAfterFirst, CHUNK_SECONDS)
+    }
     let first: Chunk | null
     const early = prebuilt.current
     if (plan.ready) {
-      first = await fetchChunk(plan.cell, mine, at)
+      first = await fetchChunk(plan.ready.at, mine, at, plan.ready.span)
     } else if (early && early.key === pieceKey(at, plan.span)) {
       first = await early.promise
       // Сборка заранее могла оборваться — тогда собираем как обычно.
@@ -792,7 +868,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     useCompose.getState().setPlayback(true)
     setPlaying(true)
     void fill()
-  }, [fetchChunk, graph, load, element, sound, reveal, fill, firstPiece, pieceKey, warm])
+  }, [fetchChunk, graph, load, element, sound, reveal, fill, firstPiece, pieceKey, warm, loopRange])
 
   /** Пока играет — двигаем иглу, держим видео вровень со звуком, снимаем уровень. */
   useEffect(() => {
@@ -921,16 +997,28 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         if (finish <= 0) return
         const at = state.playhead >= finish - 0.05 ? 0 : state.playhead
         const piece = firstPiece(at)
-        if (piece.ready) return
+        if (piece.ready) {
+          // Под иглой уже есть готовый кусок — лишнюю предсборку отменяем.
+          prebuilt.current?.control.abort()
+          prebuilt.current = null
+          return
+        }
         const key = pieceKey(at, piece.span)
         if (prebuilt.current?.key === key) return
         prebuilt.current?.control.abort()
         const control = new AbortController()
         // Номер -1: ошибка сборки заранее никому не показывается.
         prebuilt.current = { key, control, promise: fetchChunk(at, -1, at, piece.span, control.signal) }
-        // И надписи того, что пойдёт следом: иначе просмотр начинался сразу,
-        // но через пару секунд вставал на холодной надписи следующего куска.
-        warm(at + piece.span, CHUNK_SECONDS, control.signal)
+        // Прогреваем следующий кусок, только если он ещё не собран.
+        if (
+          !findReadyStarting(
+            usePreviewReady.getState().ranges,
+            at + piece.span,
+            loopRange(at)?.end ?? Infinity,
+          )
+        ) {
+          warm(at + piece.span, CHUNK_SECONDS, control.signal)
+        }
       }, PREBUILD_DELAY)
     }
     const offCompose = useCompose.subscribe((state, prev) => {
@@ -952,7 +1040,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       prebuilt.current?.control.abort()
       prebuilt.current = null
     }
-  }, [fetchChunk, firstPiece, pieceKey, warm])
+  }, [fetchChunk, firstPiece, pieceKey, warm, loopRange])
 
   useEffect(
     () =>

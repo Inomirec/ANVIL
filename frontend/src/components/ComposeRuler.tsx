@@ -432,6 +432,18 @@ export function Ruler({
   const to = renderOut ?? duration
   const marked = renderIn !== null || renderOut !== null
   const ready = usePreviewReady((state) => state.ranges)
+  // Склеиваем соприкасающиеся и пересекающиеся куски в единые отрезки, чтобы
+  // полупрозрачные полосы не накладывались друг на друга с разницей в яркости.
+  const mergedReady: { at: number; span: number }[] = []
+  for (const range of [...ready].sort((a, b) => a.at - b.at)) {
+    const last = mergedReady[mergedReady.length - 1]
+    if (last && range.at <= last.at + last.span + 0.02) {
+      const end = Math.max(last.at + last.span, range.at + range.span)
+      last.span = end - last.at
+    } else {
+      mergedReady.push({ at: range.at, span: range.span })
+    }
+  }
 
   return (
     <div
@@ -481,13 +493,13 @@ export function Ruler({
           }}
         />
       )}
-      {/* Собранные для просмотра куски — тонкой полоской по верху линейки
-          (по низу она закрывала подписи времени):
-          здесь просмотр пойдёт без ожидания. Правка монтажа её сбрасывает. */}
-      {ready.map((range) => (
+      {/* Собранные для просмотра куски — приглушённой тонкой полоской по верху
+          линейки (по низу она закрывала подписи времени): здесь просмотр пойдёт
+          без ожидания. Правка монтажа сбрасывает задетый участок. */}
+      {mergedReady.map((range, index) => (
         <div
-          key={range.at}
-          className="pointer-events-none absolute top-0 h-[2px] bg-ok/80"
+          key={`${range.at.toFixed(3)}-${index}`}
+          className="pointer-events-none absolute top-0 h-[2px] bg-accent/45"
           style={{ left: range.at * scale, width: Math.max(range.span * scale, 1) }}
           title="Собрано для просмотра — сыграет без ожидания"
         />

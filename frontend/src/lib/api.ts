@@ -386,6 +386,7 @@ export const api = {
       at: number
       span: number
       size: number
+      cached?: boolean
       missing?: string[]
     }>('/api/compose/draft', { method: 'POST', body: JSON.stringify(payload), signal }),
 

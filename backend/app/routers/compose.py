@@ -238,7 +238,8 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
     key = hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:20]
     target = _draft_dir() / f"{key}.mp4"
 
-    if target.exists():
+    cached = target.exists()
+    if cached:
         # Кусок снова понадобился — он свежий: чистка убирает давно не нужные,
         # а не давно собранные.
         with contextlib.suppress(OSError):
@@ -251,7 +252,9 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
             if not target.exists() and await http.is_disconnected():
                 raise HTTPException(409, "Кусок больше не нужен")
             # Пока ждали очереди, соседний запрос мог всё собрать за нас.
-            if not target.exists():
+            if target.exists():
+                cached = True
+            else:
                 width = round(request.height * project.width / project.height)
                 await compose.prepare_fills(project, width, request.height, at=at, span=span)
                 args = compose.build_segment(
@@ -298,6 +301,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
         "at": at,
         "span": span,
         "size": target.stat().st_size,
+        "cached": cached,
         "missing": lost,
     }
 
