@@ -243,12 +243,12 @@ function Marks() {
   )
 }
 
-/** Заливка по уровню: зелёная, ближе к потолку — жёлтая и красная. */
+/** Заливка по уровню: приглушённая бирюза, ближе к потолку — янтарная и красная. */
 function Fill({ db }: { db: number }) {
   return (
     <div
       className={`absolute inset-x-0 bottom-0 transition-[height] duration-75 ${
-        db > -1 ? 'bg-danger' : db > -6 ? 'bg-warn' : 'bg-ok'
+        db > -1 ? 'bg-danger/70' : db > -6 ? 'bg-warn/65' : 'bg-accent/55'
       }`}
       style={{ height: `${share(db) * 100}%` }}
     />
@@ -260,7 +260,7 @@ function Peak({ db }: { db: number }) {
   if (db <= FLOOR) return null
   return (
     <div
-      className={`absolute inset-x-0 h-px ${db > -1 ? 'bg-danger' : 'bg-ink-dim'}`}
+      className={`absolute inset-x-0 h-px ${db > -1 ? 'bg-danger/75' : 'bg-ink-dim/75'}`}
       style={{ bottom: `${share(db) * 100}%` }}
     />
   )
