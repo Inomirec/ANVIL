@@ -39,8 +39,8 @@ def cache_dir() -> Path:
     return data_dir() / "waveforms"
 
 
-def _cache_path(source: Path, buckets: int, raw: bool = False) -> Path:
-    tag = "|raw" if raw else ""
+def _cache_path(source: Path, buckets: int, raw: bool = False, stereo: bool = False) -> Path:
+    tag = ("|raw" if raw else "") + ("|st" if stereo else "")
     try:
         stat = source.stat()
         signature = f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{buckets}{tag}"
@@ -49,15 +49,19 @@ def _cache_path(source: Path, buckets: int, raw: bool = False) -> Path:
     return cache_dir() / f"{hashlib.sha1(signature.encode('utf-8')).hexdigest()}.json"
 
 
-async def peaks(source: Path, buckets: int = DEFAULT_BUCKETS, raw: bool = False) -> dict[str, object]:
+async def peaks(
+    source: Path,
+    buckets: int = DEFAULT_BUCKETS,
+    raw: bool = False,
+    stereo: bool = False,
+) -> dict[str, object]:
     """Возвращает ``{peaks: [0..1], duration, buckets}`` для файла.
 
     ``raw`` — пики как есть, в долях полной шкалы, без подгонки под самый
-    громкий момент файла. Монтажу нужны именно такие: по ним видно, где
-    тишина, а где голос, одинаково у всех файлов. Подогнанная волна у
-    записи тишины с лёгким шумом выглядела как громкий звук.
+    громкий момент файла. ``stereo`` — для стереофайлов дополнительно отдаёт
+    ``left`` и ``right`` по отдельности (два канала сверху и снизу).
     """
-    cache = _cache_path(source, buckets, raw)
+    cache = _cache_path(source, buckets, raw, stereo)
     if cache.exists():
         try:
             return json.loads(cache.read_text("utf-8"))
@@ -74,20 +78,34 @@ async def peaks(source: Path, buckets: int = DEFAULT_BUCKETS, raw: bool = False)
 
         info = await probe(source)
         if not info.has_audio:
-            result = {"peaks": [], "duration": info.duration or 0.0, "hasAudio": False}
+            result: dict[str, object] = {"peaks": [], "duration": info.duration or 0.0, "hasAudio": False, "channels": 0}
             _store(cache, result)
             return result
 
         duration = info.duration or 0.0
         rate = SAMPLE_RATE if duration <= LONG_FILE_SECONDS else SAMPLE_RATE // 2
-        values = await _decode(source, rate, buckets, normalize=not raw)
-
-        result = {
-            "peaks": values,
-            "duration": duration,
-            "buckets": len(values),
-            "hasAudio": True,
-        }
+        want_stereo = stereo and (info.audio.channels or 1) >= 2 if info.audio else False
+        if want_stereo:
+            left, right = await _decode_stereo(source, rate, buckets, normalize=not raw)
+            combined = [max(a, b) for a, b in zip(left, right)]
+            result = {
+                "peaks": combined,
+                "left": left,
+                "right": right,
+                "channels": 2,
+                "duration": duration,
+                "buckets": len(combined),
+                "hasAudio": True,
+            }
+        else:
+            values = await _decode(source, rate, buckets, normalize=not raw)
+            result = {
+                "peaks": values,
+                "channels": 1,
+                "duration": duration,
+                "buckets": len(values),
+                "hasAudio": True,
+            }
         _store(cache, result)
         return result
 
@@ -165,3 +183,70 @@ async def _decode(source: Path, rate: int, buckets: int, *, normalize: bool = Tr
     if loudest > 0:
         result = [round(min(value / loudest, 1.0), 4) for value in result]
     return result
+
+
+def _bucket_peaks(samples: array.array, buckets: int) -> list[float]:
+    total = len(samples)
+    if not total:
+        return []
+    per_bucket = max(total // max(buckets, 1), 1)
+    result: list[float] = []
+    for start in range(0, total, per_bucket):
+        segment = samples[start : start + per_bucket]
+        if not segment:
+            continue
+        peak = max(max(segment), -min(segment))
+        result.append(round(peak / 32768, 5))
+    return result
+
+
+async def _decode_stereo(
+    source: Path, rate: int, buckets: int, *, normalize: bool = True
+) -> tuple[list[float], list[float]]:
+    """Гоняет звук в стерео-PCM и сворачивает отдельно левый и правый каналы."""
+    args = [
+        binaries.ffmpeg(),
+        "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-i", str(source),
+        "-vn",
+        "-map", "0:a:0",
+        "-ac", "2",
+        "-ar", str(rate),
+        "-f", "s16le",
+        "-",
+    ]
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        limit=1024 * 1024,
+        creationflags=binaries.BACKGROUND,
+        env=binaries.subprocess_env(),
+    )
+    assert process.stdout is not None
+    raw = bytearray()
+    while True:
+        chunk = await process.stdout.read(1 << 18)
+        if not chunk:
+            break
+        raw += chunk
+    await process.wait()
+
+    # Стерео-пара — 4 байта (2 отсчёта по 2 байта).
+    rem = len(raw) % 4
+    if rem:
+        del raw[-rem:]
+    samples = array.array("h")
+    samples.frombytes(bytes(raw))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if not samples:
+        return [], []
+    left = _bucket_peaks(samples[0::2], buckets)
+    right = _bucket_peaks(samples[1::2], buckets)
+    if normalize:
+        loudest = max(max(left, default=0.0), max(right, default=0.0))
+        if loudest > 0:
+            left = [round(min(v / loudest, 1.0), 4) for v in left]
+            right = [round(min(v / loudest, 1.0), 4) for v in right]
+    return left, right

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { Link2, Music2, Type, VolumeX } from 'lucide-react'
 import { api } from '../lib/api'
 import { plural, timecode } from '../lib/format'
+import { loadPrefs, onPrefs } from '../lib/prefs'
 import { useFrames } from '../lib/scenes'
 import { groupOf, hasKeys, KEY_NEAR, keyPlayhead, keyTimes, valueAt } from '../composeAnim'
 import { SceneStrip } from './SceneStrip'
@@ -22,7 +23,19 @@ import { fadeClip } from '../lib/fades'
 import { FADE_CORNER, GRIP_PIXELS, TRACK_HEIGHT } from './ComposeTimelineShared'
 import { KeyMenu } from './ComposeTimelineMenus'
 
-export const waveCache = new Map<string, number[] | null>()
+export interface WaveData {
+  peaks: number[]
+  left?: number[]
+  right?: number[]
+}
+
+export const waveCache = new Map<string, WaveData | null>()
+
+function useStereoWavePref(): boolean {
+  const [stereo, setStereo] = useState(() => loadPrefs().stereoWaveform === true)
+  useEffect(() => onPrefs(() => setStereo(loadPrefs().stereoWaveform === true)), [])
+  return stereo
+}
 
 /**
  * Точек волны просим по длине файла, а не поровну на все.
@@ -35,44 +48,110 @@ export function wavePoints(seconds: number): number {
   return Math.min(12000, Math.max(900, Math.round((seconds || 30) * 40)))
 }
 
-export function useWave(path: string, enabled: boolean, seconds: number): number[] | null {
-  const [peaks, setPeaks] = useState<number[] | null>(() => waveCache.get(path) ?? null)
+export function useWave(path: string, enabled: boolean, seconds: number, stereo = false): WaveData | null {
+  const key = stereo ? `${path}#st` : path
+  const [wave, setWave] = useState<WaveData | null>(() => waveCache.get(key) ?? null)
   useEffect(() => {
-    if (!enabled || waveCache.has(path)) {
-      setPeaks(waveCache.get(path) ?? null)
+    if (!enabled) {
+      setWave(waveCache.get(key) ?? null)
+      return
+    }
+    if (waveCache.has(key)) {
+      setWave(waveCache.get(key) ?? null)
       return
     }
     let alive = true
     // Пики как есть, без подгонки под файл: высоту задаёт общая шкала в
-    // децибелах (`waveHeight`).
+    // децибелах (`waveHeight`). При включённой настройке просим 2 канала.
     api
-      .waveform(path, wavePoints(seconds), true)
+      .waveform(path, wavePoints(seconds), true, stereo)
       .then((data) => {
-        waveCache.set(path, data.peaks ?? null)
-        if (alive) setPeaks(data.peaks ?? null)
+        const entry: WaveData | null = data.peaks
+          ? { peaks: data.peaks, left: data.left, right: data.right }
+          : null
+        waveCache.set(key, entry)
+        if (alive) setWave(entry)
       })
-      .catch(() => waveCache.set(path, null))
+      .catch(() => waveCache.set(key, null))
     return () => {
       alive = false
     }
-  }, [path, enabled, seconds])
-  return peaks
+  }, [path, key, enabled, seconds, stereo])
+  return wave
+}
+
+function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
+  const whole = clip.sourceDuration || clip.duration
+  const from = Math.floor((clip.sourceIn / whole) * peaks.length)
+  const to = Math.ceil(((clip.sourceIn + clip.duration * speedOf(clip)) / whole) * peaks.length)
+  return peaks.slice(Math.max(0, from), Math.max(from + 1, to))
 }
 
 /**
  * Звуковая волна внутри клипа — в общей шкале децибел (`waveHeight`), с
- * громкостью клипа и дорожки: убавленный клип и выглядит тише. Эффекты на
- * волну не влияют — её считают по самому файлу.
+ * громкостью клипа и дорожки: убавленный клип и выглядит тише. При включённой
+ * стерео-волне у стереодорожек рисуются два канала (сверху левый, снизу правый).
  */
-export function WaveFill({ clip, peaks, gain = 1 }: { clip: ComposeClip; peaks: number[]; gain?: number }) {
+export function WaveFill({
+  clip,
+  wave,
+  gain = 1,
+  stereo = false,
+}: {
+  clip: ComposeClip
+  wave: WaveData
+  gain?: number
+  stereo?: boolean
+}) {
   const floor = useCompose((state) => state.waveFloor)
-  const whole = clip.sourceDuration || clip.duration
-  const from = Math.floor((clip.sourceIn / whole) * peaks.length)
-  const to = Math.ceil(((clip.sourceIn + clip.duration * speedOf(clip)) / whole) * peaks.length)
-  const slice = peaks.slice(Math.max(0, from), Math.max(from + 1, to))
+  const levelShare = volumeShare(clip.volume)
+  const lineOpacity = gain <= 0 || clip.muted ? 0 : Math.min(0.45, Math.max(0.08, levelShare * 0.45))
+
+  if (stereo && wave.left?.length && wave.right?.length) {
+    const leftSlice = slicePeaks(clip, wave.left)
+    const rightSlice = slicePeaks(clip, wave.right)
+    if (!leftSlice.length && !rightSlice.length) return null
+    const leftH = leftSlice.map((value) => waveHeight(value * gain, floor))
+    const rightH = rightSlice.map((value) => waveHeight(value * gain, floor))
+    return (
+      <div className="pointer-events-none absolute inset-0">
+        <div className="absolute inset-x-0 top-0 h-1/2">
+          {lineOpacity > 0 && (
+            <div
+              className="absolute inset-x-0 top-1/2 h-px bg-ok"
+              style={{ opacity: lineOpacity }}
+            />
+          )}
+          <WaveShape heights={leftH} />
+        </div>
+        <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
+        <div className="absolute inset-x-0 bottom-0 h-1/2">
+          {lineOpacity > 0 && (
+            <div
+              className="absolute inset-x-0 top-1/2 h-px bg-ok"
+              style={{ opacity: lineOpacity }}
+            />
+          )}
+          <WaveShape heights={rightH} />
+        </div>
+      </div>
+    )
+  }
+
+  const slice = slicePeaks(clip, wave.peaks)
   if (!slice.length) return null
   const heights = slice.map((value) => waveHeight(value * gain, floor))
-  return <WaveShape heights={heights} />
+  return (
+    <div className="pointer-events-none absolute inset-0">
+      {lineOpacity > 0 && (
+        <div
+          className="absolute inset-x-0 top-1/2 h-px bg-ok"
+          style={{ opacity: lineOpacity }}
+        />
+      )}
+      <WaveShape heights={heights} />
+    </div>
+  )
 }
 
 /** Волна по готовым высотам 0..1 — у клипа и у идущей записи. */
@@ -155,7 +234,8 @@ export function ClipBox({
   // Растянутой дорожке — кадры покрупнее: мелкие на ней мылятся.
   // Как и сколько — по настройке «Кадры на таймлайне», общей с медиатекой.
   const { frames: scenes } = useFrames(clip.source, detailed && clip.kind === 'video', height > 110)
-  const peaks = useWave(clip.source, detailed && sound, clip.sourceDuration || clip.duration)
+  const stereoWave = useStereoWavePref()
+  const wave = useWave(clip.source, detailed && sound, clip.sourceDuration || clip.duration, stereoWave)
   const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
   // Чьи ключи показывать — группа, выбранная в колонке справа.
   const focus = useCompose((state) => state.animFocus)
@@ -282,7 +362,7 @@ export function ClipBox({
       ) : sound ? (
         <>
           <div className="absolute inset-0 bg-ok/12" />
-          {peaks && <WaveFill clip={clip} peaks={peaks} gain={clip.volume * trackLevel} />}
+          {wave && <WaveFill clip={clip} wave={wave} gain={clip.volume * trackLevel} stereo={stereoWave} />}
         </>
       ) : scenes ? (
         <SceneStrip

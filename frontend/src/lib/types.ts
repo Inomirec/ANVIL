@@ -337,6 +337,9 @@ export interface BrowseResponse {
 
 export interface Waveform {
   peaks: number[]
+  left?: number[]
+  right?: number[]
+  channels?: number
   duration: number
   buckets?: number
   hasAudio: boolean

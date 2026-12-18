@@ -180,11 +180,12 @@ export const api = {
   movingImages: (paths: string[]) => post<{ moving: string[] }>('/api/library/moving', { paths }),
   fileInfo: (path: string) => request<FileInfo>(`/api/library/info?path=${encodeURIComponent(path)}`),
   /** ``raw`` — пики как есть, без подгонки под самый громкий момент файла. */
-  waveform: (path: string, buckets?: number, raw = false) =>
+  waveform: (path: string, buckets?: number, raw = false, stereo = false) =>
     request<Waveform>(
       `/api/library/waveform?path=${encodeURIComponent(path)}` +
         (buckets ? `&buckets=${Math.round(buckets)}` : '') +
-        (raw ? '&raw=1' : ''),
+        (raw ? '&raw=1' : '') +
+        (stereo ? '&stereo=1' : ''),
     ),
   filmstrip: (path: string, frames?: number, height?: number) =>
     request<FilmstripInfo>(

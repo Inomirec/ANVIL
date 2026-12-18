@@ -379,8 +379,8 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
       const splitter = ctx.createChannelSplitter(2)
       const left = ctx.createAnalyser()
       const right = ctx.createAnalyser()
-      left.fftSize = 1024
-      right.fftSize = 1024
+      left.fftSize = 2048
+      right.fftSize = 2048
       const gain = ctx.createGain()
       gain.gain.value = volumeRef.current
       splitter.connect(left, 0)
@@ -879,13 +879,17 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     // сам монтаж, а не то, насколько тихо человек сделал себе в наушниках.
     gain.gain.value = volume
 
-    const buffer = new Float32Array(1024)
+    const buffer = new Float32Array(2048)
     const read = (node: AnalyserNode): number => {
       node.getFloatTimeDomainData(buffer)
-      let sum = 0
-      for (const value of buffer) sum += value * value
-      const rms = Math.sqrt(sum / buffer.length)
-      return rms > 0 ? Math.max(-60, 20 * Math.log10(rms)) : -60
+      // Пиковый уровень (dBFS), как на индикаторах в монтажных программах:
+      // RMS даже на предельном клиппинге не доходит до 0 дБ.
+      let peak = 0
+      for (const value of buffer) {
+        const abs = Math.abs(value)
+        if (abs > peak) peak = abs
+      }
+      return peak > 0 ? Math.max(-60, 20 * Math.log10(peak)) : -60
     }
 
     let swapTimer: ReturnType<typeof setTimeout> | null = null

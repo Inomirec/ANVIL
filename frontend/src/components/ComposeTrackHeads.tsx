@@ -141,16 +141,14 @@ export function TrackHeads({
 
   const roomy = width >= NAME_FROM
 
-  // Высоту дорожки тянут за верхний или нижний край её колонки: вверх за
-  // верхний — дорожка выше, вниз — ниже; за нижний — наоборот. Двойное
-  // нажатие по краю возвращает обычную высоту.
-  const resize = useRef<{ id: string; from: number; height: number; side: 'top' | 'bottom' } | null>(null)
+  // Высоту дорожки тянут только за нижний край её колонки: вниз — дорожка
+  // выше, вверх — ниже. Двойное нажатие по краю возвращает обычную высоту.
+  const resize = useRef<{ id: string; from: number; height: number } | null>(null)
   useEffect(() => {
     const move = (event: MouseEvent) => {
       const held = resize.current
       if (!held) return
-      const moved = event.clientY - held.from
-      const next = held.side === 'top' ? held.height - moved : held.height + moved
+      const next = held.height + (event.clientY - held.from)
       useCompose
         .getState()
         .setTrackHeight(held.id, Math.round(Math.min(TRACK_MAX, Math.max(TRACK_MIN, next))))
@@ -165,13 +163,11 @@ export function TrackHeads({
       window.removeEventListener('mouseup', drop)
     }
   }, [])
-  const edge = (track: ComposeTrack, side: 'top' | 'bottom') =>
+  const bottomEdge = (track: ComposeTrack) =>
     compact ? null : (
       <div
-        className={`absolute inset-x-0 z-10 h-[5px] cursor-ns-resize hover:bg-accent/40 ${
-          side === 'top' ? 'top-0' : 'bottom-0'
-        }`}
-        title="Потяните, чтобы сделать дорожку выше или ниже. Двойное нажатие — обычная высота"
+        className="absolute inset-x-0 bottom-0 z-10 h-[5px] cursor-ns-resize hover:bg-accent/40"
+        title="Потяните за нижний край, чтобы сделать дорожку выше или ниже. Двойное нажатие — обычная высота"
         onMouseDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
@@ -180,7 +176,7 @@ export function TrackHeads({
             useCompose.getState().setTrackHeight(track.id, undefined)
             return
           }
-          resize.current = { id: track.id, from: event.clientY, height: heightOf(track, false), side }
+          resize.current = { id: track.id, from: event.clientY, height: heightOf(track, false) }
         }}
       />
     )
@@ -242,8 +238,7 @@ export function TrackHeads({
             >
               {trackNumber(tracks, track.id)}
             </span>
-            {edge(track, 'top')}
-            {edge(track, 'bottom')}
+            {bottomEdge(track)}
 
             {roomy && (
               /* В обычной высоте название и ползунок стоят друг под другом, а

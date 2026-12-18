@@ -296,7 +296,7 @@ export function ImageLayersSection({
             type="button"
             onClick={handleAddLayer}
             title="Добавить новый пустой слой"
-            className="flex h-6 w-6 items-center justify-center rounded-md border border-accent/45 bg-accent/15 text-accent-soft transition-colors hover:bg-accent/25"
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-surface-2 text-ink-dim transition-colors hover:border-line hover:bg-surface-3 hover:text-ink"
           >
             <Plus size={13} />
           </button>

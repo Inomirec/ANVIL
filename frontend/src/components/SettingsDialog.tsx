@@ -1331,6 +1331,7 @@ function TimelineFrames() {
 function PreviewOptions() {
   const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
   const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
+  const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
   // Описания — в подсказках: с ними глава не влезала в окно 1150 × 720.
   return (
     <QuietHints>
@@ -1352,6 +1353,15 @@ function PreviewOptions() {
         }}
         label="Просмотр в половинной частоте кадров"
         hint="Монтаж в 60 кадров в секунду смотрится в 30 (50 — в 25): просмотр собирается быстрее и реже встаёт на слабом компьютере. Готовый файл, кадр под иглой и снимок — в частоте проекта. Проекты в 30 кадров и меньше смотрятся как есть"
+      />
+      <Toggle
+        checked={stereoWave}
+        onChange={(value) => {
+          setStereoWave(value)
+          savePrefs({ stereoWaveform: value })
+        }}
+        label="Стерео-волна звука (2 канала)"
+        hint="Показывать на звуковых дорожках левый и правый каналы раздельно — сверху и снизу. Для моно-записей остаётся одна волна"
       />
     </div>
     </QuietHints>

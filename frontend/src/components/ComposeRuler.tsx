@@ -198,15 +198,11 @@ export function MarkerLane({
           ? Math.max(x2 - w, mid + 0.5)
           : x2 - w
         : x1
-    // Если внутри отрезка есть место после левого и перед правым флажком — подпись внутри;
-    // если отрезок узкий или сомкнут — подпись сразу справа от правого флажка.
-    const labelInside = marker.kind === 'range' && !flagsCollapsed && rightBoxX - (leftBoxX + w) >= 22
-    const labelX =
-      marker.kind === 'point'
-        ? x1 + w + 4
-        : labelInside
-          ? leftBoxX + w + 5
-          : rightBoxX + w + 5
+    // Подпись маркера области всегда живёт строго внутри между левым и правым
+    // флажками (при сильном отдалении аккуратно обрезается или скрывается, но
+    // никогда не вылезает наружу за правый флажок).
+    const labelInside = marker.kind === 'range' && !flagsCollapsed
+    const labelX = marker.kind === 'point' ? x1 + w + 4 : leftBoxX + w + 5
     return { marker, num, w, x1, x2, spanPx, flagsCollapsed, leftBoxX, rightBoxX, labelInside, labelX }
   })
 
@@ -246,8 +242,16 @@ export function MarkerLane({
       {meta.map(({ marker, num, w, x1, x2, spanPx, flagsCollapsed, leftBoxX, rightBoxX, labelInside, labelX }) => {
         const isSelected = selectedId === marker.id
         const isEditing = editingId === marker.id
-        const maxW = maxWidthFor(marker.id, labelX, labelInside ? rightBoxX : undefined)
-        const showLabel = Boolean(marker.label) && !isEditing && (maxW === undefined || maxW >= 12)
+        const maxW =
+          marker.kind === 'range'
+            ? labelInside
+              ? maxWidthFor(marker.id, labelX, rightBoxX)
+              : 0
+            : maxWidthFor(marker.id, labelX, undefined)
+        const showLabel =
+          Boolean(marker.label) &&
+          !isEditing &&
+          (marker.kind === 'range' ? labelInside && (maxW ?? 0) >= 12 : maxW === undefined || maxW >= 12)
 
         if (marker.kind === 'point') {
           return (

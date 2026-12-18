@@ -243,14 +243,27 @@ function Marks() {
   )
 }
 
-/** Заливка по уровню: приглушённая бирюза, ближе к потолку — янтарная и красная. */
+/**
+ * Заливка по уровню фиксированными секторами:
+ * -60…-6 дБ — приглушённая бирюза, -6…-3 дБ — мягкий оранжевый, -3…0 дБ — красный.
+ * Секторы не меняют цвет всей шкалы, а просто открываются по мере роста уровня.
+ */
 function Fill({ db }: { db: number }) {
+  const pct = share(db) * 100
   return (
     <div
-      className={`absolute inset-x-0 bottom-0 transition-[height] duration-75 ${
-        db > -1 ? 'bg-danger/70' : db > -6 ? 'bg-warn/65' : 'bg-accent/55'
-      }`}
-      style={{ height: `${share(db) * 100}%` }}
+      className="absolute inset-0 transition-[clip-path] duration-75"
+      style={{
+        clipPath: `inset(${(100 - pct).toFixed(2)}% 0 0 0)`,
+        background:
+          'linear-gradient(to top,' +
+          ' color-mix(in srgb, var(--color-accent) 55%, transparent) 0%,' +
+          ' color-mix(in srgb, var(--color-accent) 55%, transparent) 90%,' +
+          ' color-mix(in srgb, var(--color-warn) 68%, transparent) 90%,' +
+          ' color-mix(in srgb, var(--color-warn) 68%, transparent) 95%,' +
+          ' color-mix(in srgb, var(--color-danger) 75%, transparent) 95%,' +
+          ' color-mix(in srgb, var(--color-danger) 75%, transparent) 100%)',
+      }}
     />
   )
 }
@@ -260,7 +273,9 @@ function Peak({ db }: { db: number }) {
   if (db <= FLOOR) return null
   return (
     <div
-      className={`absolute inset-x-0 h-px ${db > -1 ? 'bg-danger/75' : 'bg-ink-dim/75'}`}
+      className={`absolute inset-x-0 h-px ${
+        db > -3 ? 'bg-danger/80' : db > -6 ? 'bg-warn/80' : 'bg-ink-dim/75'
+      }`}
       style={{ bottom: `${share(db) * 100}%` }}
     />
   )

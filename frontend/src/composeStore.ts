@@ -351,13 +351,12 @@ export const WAVE_FLOOR = -60
 export const WAVE_FLOOR_MIN = -96
 export const WAVE_FLOOR_MAX = -18
 
-/** Высота волны 0..1 для пика ``value`` (доля полной шкалы). Любой звук,
- *  даже тише нижней границы, остаётся видимой ниточкой: пусто — только там,
- *  где в файле ровно ноль. */
+/** Высота волны 0..1 для пика ``value`` (доля полной шкалы). Тише нижней
+ *  границы — 0 (тонкую базовую линию в 1 px рисует сам клип, без раздутой полосы). */
 export function waveHeight(value: number, floor: number): number {
   if (!(value > 0)) return 0
   const db = 20 * Math.log10(value)
-  return Math.min(1, Math.max(0.035, (db - floor) / -floor))
+  return Math.min(1, Math.max(0, (db - floor) / -floor))
 }
 
 /**
@@ -482,16 +481,20 @@ export function dbToGain(db: number): number {
 /**
  * Положение на шторке клипа, 0..1: снизу тишина, сверху обычная громкость.
  *
- * Усиливать шторкой нельзя: её тянут на глаз, мимоходом, и случайно поднять
- * громкость выше исходной куда проще, чем заметить это потом. Усиление живёт
- * на дорожке, где у него есть число и подпись.
+ * Шкала квадратичная по децибелам (как на настоящих аудиофейдерах): в верхней
+ * половине — плавный диапазон 0…−15 дБ (волна видна и на середине клипа), в
+ * нижней — мягкий уход от −15 дБ до тишины у самого дна.
  */
 export function volumeShare(gain: number): number {
-  return Math.min(1, Math.max(0, (gainToDb(Math.min(gain, 1)) - MIN_DB) / -MIN_DB))
+  const db = gainToDb(Math.min(gain, 1))
+  if (db <= MIN_DB) return 0
+  return Math.min(1, Math.max(0, 1 - Math.sqrt(Math.max(0, -db / -MIN_DB))))
 }
 
 export function shareToVolume(share: number): number {
-  const db = MIN_DB + Math.min(1, Math.max(0, share)) * -MIN_DB
+  const s = Math.min(1, Math.max(0, share))
+  if (s <= 0) return 0
+  const db = MIN_DB * (1 - s) * (1 - s)
   return dbToGain(db)
 }
 
