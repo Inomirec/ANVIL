@@ -373,7 +373,13 @@ export async function addOcrToTimeline(options: {
   }
   if (!answer) return
   if (!answer.events.length) {
-    toast('В кадре не нашлось текста', 'error', 'ocr')
+    toast(
+      answer.watermarks > 0 && options.ignoreWatermarks
+        ? 'Найдены только вотермарки — отключите «Игнорировать вотермарки», если нужный текст отфильтровался'
+        : 'В кадре не нашлось текста',
+      'error',
+      'ocr',
+    )
     return
   }
 

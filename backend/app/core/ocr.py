@@ -653,13 +653,26 @@ def detect_watermarks(
         spread_x = max(cxs) - min(cxs)
         spread_y = max(cys) - min(cys)
         sample_txt = max((e.get("text", "") for e in grp), key=len)
+        avg_bw = sum(e["box"][2] - e["box"][0] for e in grp) / len(grp)
+        avg_cx = sum(cxs) / len(cxs)
+        max_lines = max(
+            int(e.get("lines") or (e.get("text", "").count("\n") + 1)) for e in grp
+        )
+        words = norm_txt.split()
+        # Многострочный текст, фраза из 4+ слов или крупная центрированная шапка
+        # (≥50% ширины кадра) — это заголовок/мем-подпись, а не статичная вотермарка.
+        is_caption_like = (
+            max_lines >= 2
+            or len(words) >= 4
+            or (avg_bw >= 0.50 * W and abs(avg_cx / max(1, W) - 0.5) <= 0.15)
+        )
 
         reason = ""
         if _HANDLE_RE.search(sample_txt) and (total_dur >= 0.25 * duration or len(grp) >= 2):
             reason = "handle"
-        elif len(norm_txt) <= 45 and total_dur >= max(4.0, 0.45 * duration):
+        elif not is_caption_like and len(norm_txt) <= 32 and total_dur >= max(4.0, 0.45 * duration):
             reason = "static"
-        elif len(norm_txt) <= 35 and len(grp) >= 3 and (
+        elif not is_caption_like and len(norm_txt) <= 35 and len(grp) >= 3 and (
             spread_x > 0.12 * W or spread_y > 0.12 * H or total_dur >= 0.30 * duration
         ):
             reason = "floating"
@@ -1198,7 +1211,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr6", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr7", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),

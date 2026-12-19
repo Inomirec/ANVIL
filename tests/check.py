@@ -1190,6 +1190,20 @@ def ocr_checks() -> None:
           by_id[11]["text"].endswith("spell!") and by_id[11]["box"][2] <= 1700,
           str((by_id[11]["text"], by_id[11]["box"])))
 
+    # Статичная мем-шапка (даже короче 45 символов и на весь ролик) не должна
+    # отфильтровываться как вотермарка, в отличие от @ника в углу.
+    meme_marked = ocr.detect_watermarks([
+        {"i": 0, "start": 0.07, "end": 10.0, "f0": 2, "f1": 300, "lines": 3,
+         "box": [105, 169, 614, 367], "text": '"Bro, let\'s start\na Minecraft server"\nDay 1:'},
+        {"i": 1, "start": 0.07, "end": 10.0, "f0": 2, "f1": 300, "lines": 1,
+         "box": [551, 441, 682, 462], "text": "@berserk_grindset"},
+    ], 10.1, 720, 1280)
+    check(
+        "статичная мем-шапка на весь ролик не помечается как вотермарка, а @ник — помечается",
+        not meme_marked[0]["watermark"] and meme_marked[1]["watermark"] and meme_marked[1]["watermarkReason"] == "handle",
+        str([(e["text"], e["watermark"], e["watermarkReason"]) for e in meme_marked]),
+    )
+
     built = ocr.build_draft_project(
         MEDIA / "ролик.mp4" if (MEDIA / "ролик.mp4").exists() else Path("sample.mp4"),
         {"W": W, "H": H, "fps": fps, "duration": 20.0, "audio": True},
