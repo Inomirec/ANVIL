@@ -168,14 +168,16 @@ function clipVisibleSourceRect(
   return [x0, y0, x1, y1]
 }
 
+export type OcrRegionMode = 'bottom' | 'top' | 'full'
+
 /**
  * Зона OCR в координатах исходного ролика ``[x0, y0, x1, y1]`` с учётом обрезки
- * клипов, их кадрирования и выбранного режима («Нижняя часть» / «Весь кадр»).
+ * клипов, их кадрирования и выбранного режима («Нижняя часть» / «Верхняя часть» / «Весь кадр»).
  * Возвращает ``null``, только если сканируется весь исходник целиком.
  */
 export function ocrRegionForTrack(
   trackId: string | null,
-  mode: 'bottom' | 'full',
+  mode: OcrRegionMode,
 ): [number, number, number, number] | null {
   const { tracks, width, height, renderIn, renderOut } = useCompose.getState()
   const frameW = Math.max(2, width)
@@ -191,9 +193,10 @@ export function ocrRegionForTrack(
       Math.min(clip.start + clip.duration, to) - Math.max(clip.start, from) >= 0.05,
   )
 
-  // В режиме «Нижняя часть» для вертикального кадра зона шире, как и раньше.
+  // В режимах «Нижняя часть» и «Верхняя часть» для вертикального кадра зона берётся чуть шире.
   let canvasYMin = 0
-  if (mode === 'bottom') {
+  let canvasYMax = 1
+  if (mode === 'bottom' || mode === 'top') {
     const portraitProject = frameH > frameW
     const portraitVisible = clips.some((clip) => {
       const shown = shownAt(clip, clip.start + clip.duration / 2)
@@ -202,7 +205,12 @@ export function ocrRegionForTrack(
       const visH = fitted.h * frameH * Math.max(0.01, 1 - (shown.cropTop ?? 0) - (shown.cropBottom ?? 0))
       return visW / visH < 0.95
     })
-    canvasYMin = portraitProject || portraitVisible ? 0.6 : 0.72
+    const portrait = portraitProject || portraitVisible
+    if (mode === 'bottom') {
+      canvasYMin = portrait ? 0.6 : 0.72
+    } else {
+      canvasYMax = portrait ? 0.45 : 0.4
+    }
   }
 
   let ux0 = 1
@@ -214,7 +222,7 @@ export function ocrRegionForTrack(
     const end = Math.min(clip.start + clip.duration, to)
     const times = [start, (start + end) / 2, Math.max(start, end - 0.01)]
     for (const t of times) {
-      const rect = clipVisibleSourceRect(clip, frameW, frameH, t, canvasYMin, 1)
+      const rect = clipVisibleSourceRect(clip, frameW, frameH, t, canvasYMin, canvasYMax)
       if (!rect) continue
       ux0 = Math.min(ux0, rect[0])
       uy0 = Math.min(uy0, rect[1])
@@ -224,7 +232,9 @@ export function ocrRegionForTrack(
   }
 
   if (ux1 <= ux0 + 0.005 || uy1 <= uy0 + 0.005) {
-    return mode === 'bottom' ? [0, canvasYMin, 1, 1] : null
+    if (mode === 'bottom') return [0, canvasYMin, 1, 1]
+    if (mode === 'top') return [0, 0, 1, canvasYMax]
+    return null
   }
   const rx0 = round4(ux0)
   const ry0 = round4(uy0)

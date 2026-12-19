@@ -10,6 +10,7 @@ import {
   useOcr,
   videoTracks,
   type OcrCoverMode,
+  type OcrRegionMode,
 } from '../lib/ocr'
 import { frameCode } from '../lib/scenes'
 import { useCompose } from '../composeStore'
@@ -22,7 +23,7 @@ const COVER_KEY = 'sgh.ocrCover'
 const WM_KEY = 'sgh.ocrIgnoreWm'
 const TARGET_KEY = 'sgh.ocrTarget'
 
-type RegionMode = 'bottom' | 'full'
+type RegionMode = OcrRegionMode
 type OcrTarget = 'timeline' | 'srt'
 
 function readStored<T extends string>(key: string, fallback: T, allowed?: readonly T[]): T {
@@ -64,7 +65,7 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
   const [language, setLanguage] = useState<string>(() => readStored<string>(LANG_KEY, 'auto'))
   const [chosenTrack, setChosenTrack] = useState<string | null>(null)
   const [regionMode, setRegionMode] = useState<RegionMode>(() =>
-    readStored<RegionMode>(REGION_KEY, 'bottom', ['bottom', 'full']),
+    readStored<RegionMode>(REGION_KEY, 'bottom', ['bottom', 'top', 'full']),
   )
   const [coverMode, setCoverMode] = useState<OcrCoverMode>(() =>
     readStored<OcrCoverMode>(COVER_KEY, 'solid', ['none', 'solid', 'blur', 'retouch']),
@@ -169,6 +170,12 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                   label: 'Нижняя часть',
                   short: 'Низ',
                   title: 'Сканируется нижняя зона субтитров, а для вертикальных роликов она автоматически берётся шире',
+                },
+                {
+                  value: 'top',
+                  label: 'Верхняя часть',
+                  short: 'Верх',
+                  title: 'Искать только в верхней части кадра — удобно для мемных шапок и верхних подписей',
                 },
                 { value: 'full', label: 'Весь кадр', title: 'Искать по всему кадру целиком' },
               ]}
