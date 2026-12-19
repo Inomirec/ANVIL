@@ -139,8 +139,35 @@ export function JobQueue() {
     ? (behind + active.reduce((sum, job) => sum + job.progress, 0)) / total
     : 0
   // Когда началась нынешняя пачка — по ней и оставшееся время всей очереди.
-  const waveBegan = useRef(Date.now())
-  if (!working) waveBegan.current = Date.now()
+  // Прежде время обновлялось только при перерисовке в простое: если программа
+  // стояла без задач 5 минут, а потом запустили одну задачу, шапка прибавляла
+  // эти 5 минут простоя к времени работы и показывала «ещё ≈ 1.1 ч» вместо «6 мин».
+  const wasWorking = useRef(false)
+  const waveBegan = useRef<number | null>(null)
+  if (!working) {
+    wasWorking.current = false
+    waveBegan.current = null
+  } else {
+    const earliestStarted = active.reduce<number | null>((min, job) => {
+      if (!job.startedAt) return min
+      const ms = job.startedAt * 1000
+      return min === null ? ms : Math.min(min, ms)
+    }, null)
+    if (!wasWorking.current) {
+      wasWorking.current = true
+      waveBegan.current = earliestStarted ?? Date.now()
+    } else if (waveBegan.current === null) {
+      waveBegan.current = earliestStarted ?? Date.now()
+    }
+  }
+  const singleJob = total === 1 && active.length === 1 ? active[0] : null
+  const headerLeft = singleJob
+    ? singleJob.status === 'running' && singleJob.startedAt
+      ? timeLeft(Date.now() / 1000 - singleJob.startedAt, singleJob.progress)
+      : ''
+    : waveBegan.current !== null
+      ? timeLeft((Date.now() - waveBegan.current) / 1000, overall)
+      : ''
 
   // Счётчик готовых мигает на каждом новом файле. Раньше о том же говорила
   // всплывающая плашка, но она закрывала собой кнопки этой же строки, а при
@@ -278,7 +305,7 @@ export function JobQueue() {
               </div>
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
                 {Math.round(overall * 100)}%
-                {timeLeft((Date.now() - waveBegan.current) / 1000, overall)}
+                {headerLeft}
               </span>
             </>
           )}
