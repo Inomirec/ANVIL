@@ -35,8 +35,14 @@ export function useEvents() {
           store.setConnected(true)
           // Пока связи не было, новости о задачах шли в пустоту: строки так и
           // оставались «Выполняется», хотя файлы давно готовы. Вернуть их
-          // нельзя — перечитываем очередь целиком.
+          // нельзя — перечитываем очередь целиком и подтягиваем фоновый статус
+          // инструментов и видеокарты (если проверка уже успела завершиться).
           void store.refreshJobs()
+          void store.refreshStatus(false)
+          break
+
+        case 'tools.changed':
+          void store.refreshStatus(false)
           break
 
         case 'job.created':

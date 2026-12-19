@@ -27,7 +27,9 @@ import { JobQueue } from './components/JobQueue'
 import { AppUpdate } from './components/AppUpdate'
 import { MediaEditor, type TrimState } from './components/MediaEditor'
 import { emptyFades, type Fades } from './components/Timeline'
-import { SettingsDialog } from './components/SettingsDialog'
+import { SettingsDialog, preloadSettingsData } from './components/SettingsDialog'
+import { refreshOcr } from './lib/ocr'
+import { refreshSpeech } from './lib/speech'
 import { Sidebar } from './components/Sidebar'
 import { TextContextMenu } from './components/TextContextMenu'
 import { Empty, SideColumn, Spinner } from './components/ui'
@@ -90,6 +92,16 @@ export default function App() {
   useEffect(() => {
     void bootstrap()
   }, [bootstrap])
+
+  // После показа интерфейса тихо прогреваем в фоне статус нейросетей и данные
+  // настроек: когда человек откроет «Инструменты» или «Настройки», всё уже на
+  // месте и не мигает заглушками вроде «не установлено» / «Считаю…».
+  useEffect(() => {
+    if (!ready) return
+    void refreshSpeech()
+    void refreshOcr()
+    preloadSettingsData()
+  }, [ready])
 
   // Файлы, перетащенные из проводника. Путь приходит от окна программы:
   // сама страница его не видит, браузеры путей не отдают.

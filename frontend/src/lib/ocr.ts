@@ -54,6 +54,7 @@ export type OcrCoverMode = 'none' | 'solid' | 'blur' | 'retouch'
 
 let status: OcrStatus | null = null
 let asked = false
+let inFlight: Promise<OcrStatus | null> | null = null
 let busy = false
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach((listener) => listener())
@@ -65,13 +66,19 @@ function newFxId() {
 /** Спросить сервер заново — после установки, удаления или открытия настроек. */
 export async function refreshOcr(): Promise<OcrStatus | null> {
   asked = true
-  try {
-    status = await api.ocrStatus()
-  } catch {
-    status = null
-  }
-  notify()
-  return status
+  if (inFlight) return inFlight
+  inFlight = (async () => {
+    try {
+      status = await api.ocrStatus()
+    } catch {
+      // Сохраняем прежний статус, если сервер временно не ответил.
+    } finally {
+      inFlight = null
+      notify()
+    }
+    return status
+  })()
+  return inFlight
 }
 
 function subscribe(listener: () => void) {

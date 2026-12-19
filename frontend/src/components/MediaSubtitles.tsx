@@ -3,7 +3,7 @@ import { FileText } from 'lucide-react'
 import { api } from '../lib/api'
 import { openSettings, useSpeech } from '../lib/speech'
 import { useStore } from '../store'
-import { Button, Section } from './ui'
+import { Button, Section, Spinner } from './ui'
 import { Choice } from './ComposeRender'
 
 /**
@@ -50,8 +50,17 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
         : 'Субтитры по речи'
 
   return (
-    <Section title={title} id="export.subtitles" summary={status?.ready ? undefined : 'не установлено'}>
-      {!status?.ready ? (
+    <Section
+      title={title}
+      id="export.subtitles"
+      summary={status === null || status.ready ? undefined : 'не установлено'}
+    >
+      {status === null ? (
+        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+          <Spinner size={12} />
+          Проверяю…
+        </p>
+      ) : !status.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Субтитры .srt по речи — нейросетью (Whisper или GigaAM). Она ставится по желанию, в

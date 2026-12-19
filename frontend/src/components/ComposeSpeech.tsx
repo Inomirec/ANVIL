@@ -116,8 +116,17 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
         : 'Субтитры по речи'
 
   return (
-    <Section title={title} id="compose.speech" summary={status?.ready ? undefined : 'не установлено'}>
-      {!status?.ready ? (
+    <Section
+      title={title}
+      id="compose.speech"
+      summary={status === null || status.ready ? undefined : 'не установлено'}
+    >
+      {status === null ? (
+        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+          <Spinner size={12} />
+          Проверяю…
+        </p>
+      ) : !status.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Субтитры по речи, поиск по словам и время слов у надписей — нейросетью (Whisper или

@@ -27,6 +27,52 @@ const UPDATABLE = new Set(['yt-dlp', 'gallery-dl'])
 
 type UpdateInfo = { current: string | null; latest: string | null; state: string }
 
+/** Кэш фоновых данных настроек: прогреваются сразу после запуска, чтобы при
+ * открытии настроек и переключении вкладок не мигали заглушки «Считаю…» /
+ * «Проверяю…» / «Показать микрофоны». */
+let knownVersions: Record<string, UpdateInfo> | null = null
+let versionsCheckedAt = 0
+let knownStorage: StorageSummary | null = null
+let knownMics: { value: string; label: string }[] | null = null
+let micsChecked = false
+let preloaded = false
+
+async function readAudioInputs() {
+  if (!navigator.mediaDevices?.enumerateDevices) return []
+  return (await navigator.mediaDevices.enumerateDevices()).filter(
+    (item) => item.kind === 'audioinput' && item.deviceId !== 'default' && item.deviceId !== 'communications',
+  )
+}
+
+/** Тихий прогрев данных настроек в фоне сразу после старта программы. */
+export function preloadSettingsData(): void {
+  if (preloaded) return
+  preloaded = true
+  void api
+    .storage()
+    .then((found) => {
+      knownStorage = found
+    })
+    .catch(() => undefined)
+  void readAudioInputs()
+    .then((found) => {
+      if (found.every((item) => item.label)) {
+        knownMics = found.map((item) => ({ value: item.deviceId, label: item.label }))
+      }
+      micsChecked = true
+    })
+    .catch(() => {
+      micsChecked = true
+    })
+  void api
+    .toolUpdates()
+    .then((found) => {
+      knownVersions = found
+      versionsCheckedAt = Date.now()
+    })
+    .catch(() => undefined)
+}
+
 /** Столбик замеров: сколько заняла пробная пачка при каждом значении. */
 function MeasuredTable({
   title,
@@ -119,18 +165,36 @@ export function SettingsDialog({
   const [benchId, setBenchId] = useState<string | null>(null)
   const [applying, setApplying] = useState(false)
   const [updating, setUpdating] = useState<string | null>(null)
-  const [versions, setVersions] = useState<Record<string, UpdateInfo>>({})
+  const [versions, setVersions] = useState<Record<string, UpdateInfo>>(() => knownVersions ?? {})
   const [checking, setChecking] = useState(false)
 
-  // Спрашиваем PyPI только когда окно настроек открыли — не на каждом запуске.
+  // Если фоновый прогрев уже успел узнать версии, показываем их сразу без
+  // мигания «проверяю свежесть…»; обновляем тихо, если прошло больше 10 минут.
   useEffect(() => {
     if (!open) return
-    setChecking(true)
+    if (knownVersions) {
+      setVersions(knownVersions)
+      if (Date.now() - versionsCheckedAt < 10 * 60_000) return
+    } else {
+      setChecking(true)
+    }
+    let alive = true
     api
       .toolUpdates()
-      .then(setVersions)
-      .catch(() => setVersions({}))
-      .finally(() => setChecking(false))
+      .then((fresh) => {
+        knownVersions = fresh
+        versionsCheckedAt = Date.now()
+        if (alive) setVersions(fresh)
+      })
+      .catch(() => {
+        if (alive && !knownVersions) setVersions({})
+      })
+      .finally(() => {
+        if (alive) setChecking(false)
+      })
+    return () => {
+      alive = false
+    }
   }, [open])
 
   // Замер идёт обычной задачей очереди, поэтому его состояние приходит
@@ -216,6 +280,8 @@ export function SettingsDialog({
     try {
       await refreshStatus()
       const fresh = await api.toolUpdates(true)
+      knownVersions = fresh
+      versionsCheckedAt = Date.now()
       setVersions(fresh)
 
       const outdated = Object.entries(fresh)
@@ -242,7 +308,10 @@ export function SettingsDialog({
         result.ok ? 'ok' : 'error',
       )
       await refreshStatus()
-      setVersions(await api.toolUpdates(true))
+      const fresh = await api.toolUpdates(true)
+      knownVersions = fresh
+      versionsCheckedAt = Date.now()
+      setVersions(fresh)
     } catch (error) {
       toast((error as Error).message, 'error')
     } finally {
@@ -337,7 +406,7 @@ export function SettingsDialog({
             </Section>
 
             <Section title="Место на диске">
-              <StorageRow />
+              <StorageRow open={open} />
             </Section>
 
             </div>
@@ -968,32 +1037,34 @@ function CookiesField() {
  * строка сначала показывала кнопку «Показать микрофоны», а через миг —
  * список: при каждом открытии настроек она дёргалась.
  */
-let knownMics: { value: string; label: string }[] | null = null
-
 function MicPicker() {
   const [device, setDevice] = useState(() => loadPrefs().micDevice ?? '')
-  const [list, setShownList] = useState<{ value: string; label: string }[] | null>(knownMics)
+  const [list, setShownList] = useState<{ value: string; label: string }[] | null>(() => knownMics)
+  const [checked, setChecked] = useState(() => micsChecked)
   const setList = (value: { value: string; label: string }[]) => {
     knownMics = value
+    micsChecked = true
     setShownList(value)
+    setChecked(true)
   }
   const [error, setError] = useState<string | null>(null)
 
-  const read = async () => {
-    const found = (await navigator.mediaDevices.enumerateDevices()).filter(
-      (item) => item.kind === 'audioinput' && item.deviceId !== 'default' && item.deviceId !== 'communications',
-    )
-    return found
-  }
   useEffect(() => {
     let alive = true
-    void read()
+    void readAudioInputs()
       .then((found) => {
-        if (alive && found.every((item) => item.label)) {
+        if (!alive) return
+        if (found.every((item) => item.label)) {
           setList(found.map((item) => ({ value: item.deviceId, label: item.label })))
+        } else {
+          micsChecked = true
+          setChecked(true)
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        micsChecked = true
+        if (alive) setChecked(true)
+      })
     return () => {
       alive = false
     }
@@ -1004,7 +1075,7 @@ function MicPicker() {
 
   return (
     <div className="space-y-2">
-      {list ? (
+      {list || !checked ? (
         <Dropdown
           value={device}
           options={options}
@@ -1026,7 +1097,7 @@ function MicPicker() {
               try {
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
                 stream.getTracks().forEach((track) => track.stop())
-                const found = await read()
+                const found = await readAudioInputs()
                 setList(found.map((item, index) => ({ value: item.deviceId, label: item.label || `Микрофон ${index + 1}` })))
               } catch (problem) {
                 setError(
@@ -1060,8 +1131,12 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
 
   // Установка закончилась — список надо перечитать.
   const finished = jobs.filter((job) => job.meta?.speechId && job.status === 'done').length
+  const prevFinished = useRef(finished)
   useEffect(() => {
-    void refreshSpeech()
+    if (finished !== prevFinished.current) {
+      prevFinished.current = finished
+      void refreshSpeech()
+    }
   }, [finished])
 
   if (!status) return <p className="text-[11.5px] text-ink-faint">Узнаю, что установлено…</p>
@@ -1217,8 +1292,12 @@ function OcrPicker() {
   const [doomed, setDoomed] = useState(false)
 
   const finished = jobs.filter((job) => job.meta?.ocr === 'install' && job.status === 'done').length
+  const prevFinished = useRef(finished)
   useEffect(() => {
-    void refreshOcr()
+    if (finished !== prevFinished.current) {
+      prevFinished.current = finished
+      void refreshOcr()
+    }
   }, [finished])
 
   if (!status) return <p className="text-[11.5px] text-ink-faint">Узнаю, что установлено…</p>
@@ -1374,24 +1453,30 @@ function PreviewOptions() {
  * программа сделает заново, когда понадобится; проекты, настройки и модели
  * распознавания не трогаются.
  */
-function StorageRow() {
+function StorageRow({ open }: { open: boolean }) {
   const toast = useStore((state) => state.toast)
-  const [data, setData] = useState<StorageSummary | null>(null)
+  const [data, setData] = useState<StorageSummary | null>(() => knownStorage)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    if (!open) return
+    if (knownStorage) setData(knownStorage)
     let alive = true
     void api
       .storage()
-      .then((found) => alive && setData(found))
+      .then((found) => {
+        knownStorage = found
+        if (alive) setData(found)
+      })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [])
+  }, [open])
   const clear = async () => {
     setBusy(true)
     try {
       const result = await api.storageClear()
+      knownStorage = result
       setData(result)
       toast(`Освобождено ${humanSize(result.freed)}`, 'ok')
     } catch (error) {

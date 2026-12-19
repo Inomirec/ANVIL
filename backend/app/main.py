@@ -143,6 +143,7 @@ async def _started() -> None:
         for name, info in detected.items():
             state = f"OK ({info.version})" if info.available else f"НЕ НАЙДЕН — {info.error}"
             logger.info("%s: %s", name, state)
+        bus.publish("tools.changed", {})
 
         # Заставлять человека искать кнопку в настройках — плохая встреча.
         # Чего не хватает, доустанавливаем сами и сразу.

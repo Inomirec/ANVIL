@@ -53,7 +53,7 @@ interface State {
   queueOpen: boolean
 
   bootstrap: () => Promise<void>
-  refreshStatus: () => Promise<void>
+  refreshStatus: (force?: boolean) => Promise<void>
   refreshSettings: () => Promise<void>
   refreshLibrary: () => Promise<void>
   /** Убирает файл из списка, не дожидаясь обхода папки. */
@@ -147,11 +147,11 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  async refreshStatus() {
+  async refreshStatus(force = true) {
     try {
-      set({ status: await api.status(true) })
+      set({ status: await api.status(force) })
     } catch (error) {
-      get().toast((error as Error).message, 'error')
+      if (force) get().toast((error as Error).message, 'error')
     }
   },
 

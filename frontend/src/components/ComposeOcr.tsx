@@ -113,8 +113,17 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
   }
 
   return (
-    <Section title="Текст в кадре · OCR" id="compose.ocr" summary={status?.ready ? undefined : 'не установлено'}>
-      {!status?.ready ? (
+    <Section
+      title="Текст в кадре · OCR"
+      id="compose.ocr"
+      summary={status === null || status.ready ? undefined : 'не установлено'}
+    >
+      {status === null ? (
+        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+          <Spinner size={12} />
+          Проверяю…
+        </p>
+      ) : !status.ready ? (
         <div className="space-y-2">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Находит вшитые субтитры и надписи в кадре: переносит на таймлайн с перекрытием или в .srt,

@@ -42,6 +42,7 @@ export interface SpeechStatus {
 
 let status: SpeechStatus | null = null
 let asked = false
+let inFlight: Promise<SpeechStatus | null> | null = null
 let busy = false
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach((listener) => listener())
@@ -49,13 +50,19 @@ const notify = () => listeners.forEach((listener) => listener())
 /** Спросить сервер заново — после установки или смены настроек. */
 export async function refreshSpeech(): Promise<SpeechStatus | null> {
   asked = true
-  try {
-    status = await api.speechStatus()
-  } catch {
-    status = null
-  }
-  notify()
-  return status
+  if (inFlight) return inFlight
+  inFlight = (async () => {
+    try {
+      status = await api.speechStatus()
+    } catch {
+      // Сохраняем прежний статус, если сервер временно не ответил.
+    } finally {
+      inFlight = null
+      notify()
+    }
+    return status
+  })()
+  return inFlight
 }
 
 function subscribe(listener: () => void) {
