@@ -1204,6 +1204,30 @@ def ocr_checks() -> None:
         str([(e["text"], e["watermark"], e["watermarkReason"]) for e in meme_marked]),
     )
 
+    # Смена числа или слова в конце длинной шапки (сходство >95%) должна делить реплику на две.
+    change_frames = [
+        {"frame": f, "blocks": [{"text": '"Bro, let\'s start\na Minecraft server"\nDay 1:', "box": [105, 169, 614, 365], "score": 0.99, "f0": f, "f1": f}]}
+        for f in (8, 16, 24, 32)
+    ] + [
+        {"frame": f, "blocks": [{"text": '"Bro, let\'s start\na Minecraft server"\nDay 13:', "box": [105, 169, 614, 365], "score": 0.99, "f0": f, "f1": f}]}
+        for f in (40, 48, 56, 64)
+    ]
+    change_evs = ocr.merge_frame_tracks(change_frames, 30.0, 720, 1280)
+    word_frames = [
+        {"frame": f, "blocks": [{"text": '"Bro, let\'s start\na Minecraft server"\nDay one:', "box": [105, 169, 614, 365], "score": 0.99, "f0": f, "f1": f}]}
+        for f in (8, 16, 24, 32)
+    ] + [
+        {"frame": f, "blocks": [{"text": '"Bro, let\'s start\na Minecraft server"\nDay two:', "box": [105, 169, 614, 365], "score": 0.99, "f0": f, "f1": f}]}
+        for f in (40, 48, 56, 64)
+    ]
+    word_evs = ocr.merge_frame_tracks(word_frames, 30.0, 720, 1280)
+    check(
+        "OCR разделяет длинную надпись при смене цифры («Day 1» → «Day 13») или слова («Day one» → «Day two»)",
+        len(change_evs) == 2 and "Day 1:" in change_evs[0]["text"] and "Day 13:" in change_evs[1]["text"]
+        and len(word_evs) == 2 and "Day one:" in word_evs[0]["text"] and "Day two:" in word_evs[1]["text"],
+        str(([e["text"] for e in change_evs], [e["text"] for e in word_evs])),
+    )
+
     built = ocr.build_draft_project(
         MEDIA / "ролик.mp4" if (MEDIA / "ролик.mp4").exists() else Path("sample.mp4"),
         {"W": W, "H": H, "fps": fps, "duration": 20.0, "audio": True},

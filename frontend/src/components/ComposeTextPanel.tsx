@@ -444,10 +444,19 @@ export function SliderNumber({
   // Поле числа. В строке с ползунком ему тесно: «кбит/с» не влезало, и
   // нельзя было понять, 700 там или 7000, — поэтому у подписанного сверху
   // ползунка число стоит в строке названия, где места хватает.
+  const maxEntry = Math.max(Math.abs(entryLimits?.[0] ?? min), Math.abs(entryLimits?.[1] ?? max))
+  const stackedWidth =
+    maxEntry >= 10000
+      ? 'w-[48px]'
+      : maxEntry >= 1000
+        ? 'w-[38px]'
+        : unit.length >= 2
+          ? 'w-[34px]'
+          : 'w-[28px]'
   const entry = (
     <label
       className={`flex shrink-0 items-center rounded-md border border-line-soft bg-surface-2 ${
-        stacked ? 'px-1' : 'w-[56px] px-1.5'
+        stacked ? 'px-1.5' : 'w-[56px] px-1.5'
       }`}
     >
       <input
@@ -458,10 +467,10 @@ export function SliderNumber({
           if (event.key === 'Enter') apply()
         }}
         className={`${
-          stacked ? (unit.length >= 2 ? 'w-[30px]' : 'w-[26px]') : 'w-full'
+          stacked ? stackedWidth : 'w-full'
         } min-w-0 bg-transparent py-1 text-right font-mono text-[11.5px] tabular-nums outline-none`}
       />
-      <span className="ml-0.5 whitespace-nowrap text-[10px] text-ink-faint">{unit}</span>
+      {unit && <span className="ml-1.5 whitespace-nowrap text-[10px] text-ink-faint">{unit}</span>}
     </label>
   )
   const row = (

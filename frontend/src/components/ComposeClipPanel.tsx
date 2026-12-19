@@ -1419,7 +1419,7 @@ export function EffectPicker({
                       onClick={() => {
                         let defaults =
                           effect.type === 'delogo' && placedEffectLayer
-                            ? { left: 0, top: 0, width: 100, height: 100, show: 0, shape: 'rect' }
+                            ? { left: 0, top: 0, width: 100, height: 100, show: 1, shape: 'rect' }
                             : effectParams(effect.type)
                         if (effect.type === 'delogo' && !placedEffectLayer && count > 0) {
                           const shift = (count % 5) * 6

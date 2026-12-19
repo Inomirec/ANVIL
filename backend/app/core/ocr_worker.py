@@ -325,6 +325,13 @@ def _detect_frame(
     return _cluster_lines(raw_items, orig_w)
 
 
+def _digits_differ(a: str, b: str) -> bool:
+    """Различаются ли числа в двух надписях (например «Day 1:» и «Day 13:»)."""
+    da = re.findall(r"\d+", a)
+    db = re.findall(r"\d+", b)
+    return bool(da) and bool(db) and da != db
+
+
 def _crop_matches(
     engine,
     frame_bgr,
@@ -364,6 +371,8 @@ def _crop_matches(
     short = len(_HAS_ALNUM.findall(ref_text)) <= 4
     thresh = min_score if short else min_score * 0.85
     joined = " ".join(str(t) for t, sc in zip(txts, scores or []) if float(sc or 0.0) >= thresh)
+    if _digits_differ(joined, ref_text):
+        return False
     return _similarity(joined, ref_text) >= 0.60
 
 
@@ -378,6 +387,8 @@ def _iou(a: list[int], b: list[int]) -> float:
 
 
 def _same_block(a: dict, b: dict, orig_w: int, orig_h: int) -> bool:
+    if _digits_differ(a["text"], b["text"]):
+        return False
     sim = _similarity(a["text"], b["text"])
     na, nb = _norm(a["text"]), _norm(b["text"])
     sub = len(na) >= 4 and len(nb) >= 4 and (na in nb or nb in na)

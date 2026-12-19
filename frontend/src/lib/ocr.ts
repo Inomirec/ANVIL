@@ -587,7 +587,7 @@ export async function addOcrToTimeline(options: {
               id: newFxId(),
               type: 'delogo',
               on: true,
-              params: { shape: 'rect', left: dlLeft, top: dlTop, width: dlW, height: dlH, show: 0 },
+              params: { shape: 'rect', left: dlLeft, top: dlTop, width: dlW, height: dlH, show: 1 },
             },
           ],
         })

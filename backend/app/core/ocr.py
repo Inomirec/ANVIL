@@ -361,7 +361,16 @@ def _boxes_close(a: list[int], b: list[int], W: int, H: int) -> bool:
     return abs(acx - bcx) <= 0.15 * W and abs(acy - bcy) <= 0.15 * H
 
 
+def _digits_differ(a: str, b: str) -> bool:
+    """Различаются ли числа в двух надписях (например «Day 1:» и «Day 13:»)."""
+    da = re.findall(r"\d+", a)
+    db = re.findall(r"\d+", b)
+    return bool(da) and bool(db) and da != db
+
+
 def _texts_match(a: str, b: str, threshold: float = 0.72) -> bool:
+    if _digits_differ(a, b):
+        return False
     if _text_similarity(a, b) >= threshold:
         return True
     na, nb = _norm(a), _norm(b)
@@ -496,6 +505,86 @@ def _valid_box(text: str, box: list[int], score: float, W: int, H: int) -> bool:
     return True
 
 
+def _split_track_changes(
+    tr: dict[str, Any],
+    fps: float,
+    min_duration: float,
+) -> list[dict[str, Any]]:
+    """Делит трек, если в одной длинной надписи устойчиво сменились слова/концовка.
+
+    Например, «Bro, let's start a Minecraft server / Day one:» → «... / Day two:»
+    имеет сходство >90%, но до точки разрыва идёт стабильная серия кадров с текстом A,
+    а после — стабильная серия с текстом B. Разовый шум OCR на 1 кадре не делит трек.
+    """
+    obs = sorted(tr["obs"], key=lambda it: int(it["frame"]))
+    if len(obs) < 4:
+        return [tr]
+    canons = [_alpha_norm(it["text"]) for it in obs]
+    if len(set(canons)) < 2:
+        return [tr]
+
+    def _dominant(slice_canons: list[str], slice_obs: list[dict[str, Any]]) -> tuple[str, float, float]:
+        counts: dict[str, int] = {}
+        for c in slice_canons:
+            counts[c] = counts.get(c, 0) + 1
+        dom, cnt = max(counts.items(), key=lambda kv: kv[1])
+        scores = [it["score"] for it, c in zip(slice_obs, slice_canons) if c == dom]
+        avg_sc = sum(scores) / max(1, len(scores))
+        return dom, cnt / len(slice_canons), avg_sc
+
+    best_idx = -1
+    best_quality = 0.0
+    for idx in range(2, len(obs) - 1):
+        l_dom, l_share, l_sc = _dominant(canons[:idx], obs[:idx])
+        r_dom, r_share, r_sc = _dominant(canons[idx:], obs[idx:])
+        if not l_dom or not r_dom or l_dom == r_dom:
+            continue
+        if l_share < 0.75 or r_share < 0.75 or l_sc < 0.85 or r_sc < 0.85:
+            continue
+        # Не делим, если одна половина — просто обрезанный кусок другой
+        if min(len(l_dom), len(r_dom)) < 0.70 * max(len(l_dom), len(r_dom)):
+            continue
+        # Доминирующий текст одной стороны не должен повторяться в другой
+        if canons[idx:].count(l_dom) / (len(obs) - idx) > 0.15:
+            continue
+        if canons[:idx].count(r_dom) / idx > 0.15:
+            continue
+        l_f0 = tr["f0"]
+        l_f1 = max(int(obs[idx - 1].get("f1", obs[idx - 1]["frame"])), int(obs[idx - 1]["frame"]))
+        r_f0 = min(int(obs[idx].get("f0", obs[idx]["frame"])), int(obs[idx]["frame"]))
+        r_f1 = tr["f1"]
+        if (l_f1 - l_f0 + 1) / fps < min_duration or (r_f1 - r_f0 + 1) / fps < min_duration:
+            continue
+        quality = l_share + r_share
+        if quality > best_quality:
+            best_quality = quality
+            best_idx = idx
+
+    if best_idx < 0:
+        return [tr]
+
+    left_obs = obs[:best_idx]
+    right_obs = obs[best_idx:]
+    mid_f = (int(left_obs[-1]["frame"]) + int(right_obs[0]["frame"])) // 2
+    left_f1 = min(int(right_obs[0]["frame"]) - 1, max(int(left_obs[-1]["frame"]), mid_f))
+    right_f0 = max(left_f1 + 1, int(left_obs[-1]["frame"]) + 1)
+    left_tr = {
+        "f0": tr["f0"],
+        "f1": max(tr["f0"], left_f1),
+        "last_box": left_obs[-1]["box"],
+        "last_text": left_obs[-1]["text"],
+        "obs": left_obs,
+    }
+    right_tr = {
+        "f0": min(tr["f1"], right_f0),
+        "f1": tr["f1"],
+        "last_box": right_obs[-1]["box"],
+        "last_text": right_obs[-1]["text"],
+        "obs": right_obs,
+    }
+    return _split_track_changes(left_tr, fps, min_duration) + _split_track_changes(right_tr, fps, min_duration)
+
+
 def merge_frame_tracks(
     frame_blocks: list[dict[str, Any]],
     fps: float,
@@ -587,8 +676,12 @@ def merge_frame_tracks(
         if not joined:
             merged.append(tr)
 
-    events = []
+    split_tracks: list[dict[str, Any]] = []
     for tr in merged:
+        split_tracks.extend(_split_track_changes(tr, fps, min_duration))
+
+    events = []
+    for tr in split_tracks:
         ev = _consensus_event(tr["obs"], tr["f0"], tr["f1"], fps)
         dur = ev["end"] - ev["start"]
         obs_cnt = int(ev.get("_obs") or len(tr["obs"]))
@@ -1211,7 +1304,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr7", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr8", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),
