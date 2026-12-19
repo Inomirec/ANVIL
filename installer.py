@@ -48,8 +48,8 @@ LINE_SOFT = "#2d2d2d"
 INK = "#f4f4f4"
 INK_DIM = "#b5b5b5"
 INK_FAINT = "#8b8b8b"
-ACCENT = "#169c91"
-ACCENT_STRONG = "#12857b"
+ACCENT = "#237c75"
+ACCENT_STRONG = "#1f6a64"
 DANGER = "#ef7a73"
 
 
