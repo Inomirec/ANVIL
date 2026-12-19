@@ -819,6 +819,47 @@ def _delogo_rect_in_patch(
     return f"delogo=x={rx}:y={ry}:w={rw}:h={rh}"
 
 
+def inplace_delogo_filters(
+    clip: ComposeClip,
+    x0: int,
+    y0: int,
+    pw: int,
+    ph: int,
+    width: int,
+    height: int,
+    *,
+    scale_ratio: float = 1.0,
+) -> list[str] | None:
+    """Фильтры ``delogo`` прямо поверх кадра (без ``split``/``crop``/``overlay``).
+
+    Когда корректирующий клип состоит только из статичной прямоугольной ретуши
+    без маски и без затухания, накладывать его напрямую через ``delogo=...:enable=...``
+    попиксельно равносильно ``split+overlay``, но убирает цепочку ``split``→``overlay``,
+    на которой у ffmpeg при десятке и более слоёв время сборки растёт экспоненциально.
+    """
+    if width < 8 or height < 8:
+        return None
+    fx_clip = _prepare_effect_patch_clip(clip, scale_ratio)
+    if not fx_clip.effects:
+        return None
+    out: list[str] = []
+    for effect in fx_clip.effects:
+        if effect.type != "delogo":
+            return None
+        if parse_delogo_points(effect) is not None or delogo_animated(fx_clip, effect):
+            return None
+        left = _number(effect, "left", 0, 0, 100) / 100
+        top = _number(effect, "top", 0, 0, 100) / 100
+        w_pct = _number(effect, "width", 100, 1, 100) / 100
+        h_pct = _number(effect, "height", 100, 1, 100) / 100
+        rw = max(4, min(width - 3, round(pw * w_pct)))
+        rh = max(4, min(height - 3, round(ph * h_pct)))
+        rx = min(max(1, round(x0 + pw * left)), width - rw - 2)
+        ry = min(max(1, round(y0 + ph * top)), height - rh - 2)
+        out.append(f"delogo=x={rx}:y={ry}:w={rw}:h={rh}")
+    return out
+
+
 def effect_patch_chain(
     clip: ComposeClip,
     pw: int,

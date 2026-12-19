@@ -283,9 +283,11 @@ export function ClipBox({
   const grip = Math.min(GRIP_PIXELS, Math.floor(box / 4))
   const fadeInWidth = (clip.fadeIn / clip.duration) * box
   const fadeOutWidth = (clip.fadeOut / clip.duration) * box
-  const corner = short ? 0 : FADE_CORNER
-  const fadeInHit = clip.fadeIn > 0 ? corner : Math.min(12, corner)
-  const fadeOutHit = clip.fadeOut > 0 ? corner : Math.min(12, corner)
+  // В сжатом режиме уголки затухания компактнее, чтобы оставлять место для
+  // перетаскивания клипа и его краёв, но всё равно легко ловиться мышью.
+  const corner = short ? Math.min(10, Math.floor(box / 3)) : FADE_CORNER
+  const fadeInHit = clip.fadeIn > 0 ? corner : Math.min(short ? 8 : 12, corner)
+  const fadeOutHit = clip.fadeOut > 0 ? corner : Math.min(short ? 8 : 12, corner)
   // Уголок затухания стоит там, где затухание кончается, и едет за ним, как
   // в монтажных программах. У края клипа — пока затухания нет.
   const inAt = Math.min(Math.max(fadeInWidth - fadeInHit / 2, 0), Math.max(box - fadeInHit, 0))
@@ -481,21 +483,15 @@ export function ClipBox({
           />
         </svg>
       )}
-      {short ? (
-        // На сжатой дорожке шторку не тянут, но уровень всё равно показываем:
-        // иначе приглушённый клип ничем не отличается от обычного.
-        level < 1 && !fading && (
-          <div
-            className={`pointer-events-none absolute inset-x-0 h-[2px] ${
-              sound ? 'bg-ok/70' : 'bg-accent-soft/70'
-            }`}
-            style={{ top: `${(1 - level) * 100}%` }}
-          />
-        )
-      ) : (
       <div
         className="group/level absolute z-10 cursor-ns-resize"
-        style={{ left: grip, right: grip, top: `${(1 - level) * 100}%`, height: 9, marginTop: -4 }}
+        style={{
+          left: grip,
+          right: grip,
+          top: `${(1 - level) * 100}%`,
+          height: short ? 6 : 9,
+          marginTop: short ? (level >= 1 ? 0 : -3) : -4,
+        }}
         title={
           sound
             ? `Громкость ${volumeLabel(clip.volume)} — тяните вверх или вниз`
@@ -504,13 +500,14 @@ export function ClipBox({
               : `Непрозрачность ${Math.round(level * 100)}% — тяните вверх или вниз`
         }
         onMouseDown={(event) => {
+          if (event.button !== 0) return
           event.stopPropagation()
           const area = event.currentTarget.parentElement!.getBoundingClientRect()
           onLevel(area.top, area.height)
         }}
       >
         <div
-          className={`mt-[3px] h-[3px] w-full transition-opacity ${
+          className={`${short ? 'mt-[2px] h-[2px]' : 'mt-[3px] h-[3px]'} w-full transition-opacity ${
             sound ? 'bg-ok/90' : 'bg-accent-soft/90'
           } ${
             fading
@@ -522,15 +519,16 @@ export function ClipBox({
         />
         {/* Насколько убавлено — прямо на линии: иначе «на сколько тише» можно
             только гадать по её высоте. У нетронутой шторки писать нечего. */}
-        {!short && box > 54 && level < 1 && (
+        {box > 54 && level < 1 && (
           <span
-            className="pointer-events-none absolute right-1 -top-[1px] rounded bg-black/55 px-1 font-mono text-[9px] leading-[11px] tabular-nums text-white/80"
+            className={`pointer-events-none absolute right-1 -top-[1px] rounded bg-black/55 px-1 font-mono tabular-nums text-white/80 ${
+              short ? 'text-[8.5px] leading-[10px]' : 'text-[9px] leading-[11px]'
+            }`}
           >
             {sound ? volumeLabel(clip.volume) : `${Math.round(level * 100)}%`}
           </span>
         )}
       </div>
-      )}
 
       <div
         className={`relative flex h-full flex-col justify-between ${
@@ -593,32 +591,32 @@ export function ClipBox({
         )}
       </div>
 
-      {/* Невидимые зоны затухания и краёв: функционал прежний, без визуального шума. */}
-      {!short && (
-        <>
-          <div
-            className="absolute top-0 z-[12] cursor-nwse-resize"
-            style={{ left: inAt, width: fadeInHit, height: fadeInHit }}
-            title="Потяните вправо — плавное появление. Правая кнопка — его форма"
-            onMouseDown={(event) => {
-              if (event.button !== 0) return
-              event.stopPropagation()
-              onGrab(event, 'fadeIn')
-            }}
-            onContextMenu={(event) => onFadeMenu(event, 'in')}
-          />
-          <div
-            className="absolute top-0 z-[12] cursor-nesw-resize"
-            style={{ right: outAt, width: fadeOutHit, height: fadeOutHit }}
-            title="Потяните влево — плавный уход. Правая кнопка — его форма"
-            onMouseDown={(event) => {
-              if (event.button !== 0) return
-              event.stopPropagation()
-              onGrab(event, 'fadeOut')
-            }}
-            onContextMenu={(event) => onFadeMenu(event, 'out')}
-          />
-        </>
+      {/* Невидимые зоны затухания и краёв: работают и в обычном, и в сжатом режиме. */}
+      {fadeInHit > 0 && (
+        <div
+          className="absolute top-0 z-[12] cursor-nwse-resize"
+          style={{ left: inAt, width: fadeInHit, height: fadeInHit }}
+          title="Потяните вправо — плавное появление. Правая кнопка — его форма"
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            event.stopPropagation()
+            onGrab(event, 'fadeIn')
+          }}
+          onContextMenu={(event) => onFadeMenu(event, 'in')}
+        />
+      )}
+      {fadeOutHit > 0 && (
+        <div
+          className="absolute top-0 z-[12] cursor-nesw-resize"
+          style={{ right: outAt, width: fadeOutHit, height: fadeOutHit }}
+          title="Потяните влево — плавный уход. Правая кнопка — его форма"
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            event.stopPropagation()
+            onGrab(event, 'fadeOut')
+          }}
+          onContextMenu={(event) => onFadeMenu(event, 'out')}
+        />
       )}
       {grip > 0 && (
         <>

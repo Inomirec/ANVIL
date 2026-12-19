@@ -48,3 +48,7 @@ CLAUDE.md
 *.local.md
 .scratch/
 translate/
+cut/
+.remotion/
+appdata/
+Новые нейро-фичи.txt

@@ -1706,6 +1706,56 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
         f"lumas(f4..f9)={lumas}",
     )
 
+    # 6. Много корректирующих слоёв подряд (как после OCR) не должны вешать ffmpeg
+    # из-за экспоненциальной цепочки split=2 -> overlay.
+    many_delogo_clips = [
+        ComposeClip(
+            id=f"md{i}", source="", kind="effect",
+            start=round(i * 0.05, 3), duration=0.04,
+            x=0.5, y=0.5, size=1.0, size_y=0.0,
+            effects=[ClipEffect(id=f"mde{i}", type="delogo", on=True, params={"left": 10 + (i % 5) * 10, "top": 20, "width": 25, "height": 25})],
+        )
+        for i in range(18)
+    ]
+    many_blur_clips = [
+        ComposeClip(
+            id=f"mb{i}", source="", kind="effect",
+            start=round(i * 0.08, 3), duration=0.06,
+            x=0.5, y=0.5, size=0.4, size_y=0.3,
+            effects=[ClipEffect(id=f"mbe{i}", type="blur", on=True, params={"strength": 6})],
+        )
+        for i in range(12)
+    ]
+    many_proj = ComposeProject(
+        width=160, height=120, fps=24,
+        tracks=[
+            ComposeTrack(id="mb_t", kind="video", clips=many_blur_clips),
+            ComposeTrack(id="md_t", kind="video", clips=many_delogo_clips),
+            ComposeTrack(id="mv_t", kind="video", clips=[
+                ComposeClip(
+                    id="mv1", source=str(step_vid), kind="video",
+                    start=0.0, duration=1.0, source_in=0.0,
+                    source_width=160, source_height=120, source_fps=24.0,
+                )
+            ]),
+        ],
+    )
+    out_many = WORK / "many_effect_layers.mp4"
+    args_many = compose.build_segment(many_proj, out_many, at=0.0, span=1.0, width=160, height=120, preview=True)
+    fc_many = (
+        args_many[args_many.index("-filter_complex") + 1]
+        if "-filter_complex" in args_many
+        else Path(args_many[args_many.index("-/filter_complex") + 1]).read_text("utf-8")
+    )
+    t_many = time.time()
+    subprocess.check_call(args_many)
+    dt_many = time.time() - t_many
+    check(
+        "Много корректирующих слоёв (18 ретушей + 12 размытий) собираются быстро без цепочки split=2",
+        out_many.exists() and out_many.stat().st_size > 0 and dt_many < 8.0 and "split=2" not in fc_many and "split=13" in fc_many,
+        f"dt={dt_many:.2f}s splits={fc_many.count('split=')}",
+    )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверки ANVIL")

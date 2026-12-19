@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Search, Sparkles, X } from 'lucide-react'
 import {
   addOcrToTimeline,
-  bottomOcrRegion,
+  ocrRegionForTrack,
   openOcrSettings,
   pickVideoTrackId,
   searchOcr,
@@ -84,7 +84,7 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
   }))
   const trackLabel = trackOptions.find((item) => item.value === trackId)?.label ?? 'Отсутствует'
 
-  const region = regionMode === 'bottom' ? bottomOcrRegion(trackId) : null
+  const region = ocrRegionForTrack(trackId, regionMode)
 
   async function find() {
     if (!query.trim()) return

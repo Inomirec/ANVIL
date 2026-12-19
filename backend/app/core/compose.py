@@ -2895,6 +2895,35 @@ def build_segment(
     # Слои снизу вверх. eof_action=pass — кончившийся клип просто перестаёт
     # показываться, а не обрывает всю картинку.
     layer = "[bg]"
+    # Независимые подряд идущие корректирующие слои (не пересекающиеся разом
+    # по времени и площади) делят один общий `split`, а не цепочку `split=2`→`overlay`:
+    # в ffmpeg у цепочки из N `split`→`overlay` после видеовхода глубина запросов
+    # кадров растёт как 2^N, и уже на 15–25 слоях (например, после OCR) сборка
+    # куска просмотра вставала намертво.
+    fx_batch: list[dict] = []
+
+    def _flush_fx_batch() -> None:
+        nonlocal layer
+        if not fx_batch:
+            return
+        bg_label = f"[ebg{fx_batch[0]['number']}]"
+        if len(fx_batch) == 1:
+            chain.append(f"{layer}split=2{bg_label}[esrc{fx_batch[0]['number']}]")
+        else:
+            outs = bg_label + "".join(f"[esrc{item['number']}]" for item in fx_batch)
+            chain.append(f"{layer}split={len(fx_batch) + 1}{outs}")
+        for item in fx_batch:
+            chain.extend(item["steps"])
+        cur_bg = bg_label
+        for item in fx_batch:
+            chain.append(
+                f"{cur_bg}{item['cur_p']}overlay=x={item['x0']}:y={item['y0']}"
+                f":format=gbrp{item['enable_opt']}{item['nxt']}"
+            )
+            cur_bg = item["nxt"]
+        layer = cur_bg
+        fx_batch.clear()
+
     for number, (label, clip) in enumerate(video_labels):
         nxt = f"[s{number}]"
         if label == "" and clip.kind == "effect":
@@ -2914,6 +2943,37 @@ def build_segment(
 
             take_ef, offset_ef, shape_ef = effect_meta[number]
             scale_ratio = height / project.height if project.height else 1.0
+            has_ef_mask = bool(effects.has_mask(clip) and shape_ef)
+            if still:
+                alpha = frame_alpha(clip, at)
+                ef_fade = ""
+                f0, f1 = 0, 0
+                enable_opt = ""
+                full_opaque = alpha >= 0.999
+            else:
+                alpha = 1.0
+                ef_fade = _effect_fade_filters(
+                    clip, at, offset_ef, take_ef, fps, f"efop{number}", has_mask=has_ef_mask,
+                )
+                f0 = round(offset_ef * fps)
+                f1 = max(f0, round((offset_ef + take_ef) * fps) - 1)
+                enable_opt = f":enable='between(n,{f0},{f1})'"
+                full_opaque = not ef_fade
+
+            # Быстрый путь для обычной прямоугольной ретуши: применяем delogo
+            # прямо на потоке без split/crop/overlay.
+            if not has_ef_mask and full_opaque and not effects.has_polygon_delogo(clip):
+                inplace = effects.inplace_delogo_filters(
+                    clip, x0, y0, pw, ph, width, height, scale_ratio=scale_ratio,
+                )
+                if inplace:
+                    _flush_fx_batch()
+                    chain.append(
+                        f"{layer}" + ",".join(f"{flt}{enable_opt}" for flt in inplace) + nxt
+                    )
+                    layer = nxt
+                    continue
+
             pad = effects.patch_padding(clip, scale_ratio) if (pw < width or ph < height) else 0
             px0 = max(0, x0 - pad)
             py0 = max(0, y0 - pad)
@@ -2925,6 +2985,7 @@ def build_segment(
             timing_ef = effects.Timing(
                 skip=max(0.0, at - clip.start), take=take_ef, fps=fps, tag=f"ef{number}", offset=offset_ef,
             )
+            item_steps: list[str] = []
             if effects.has_polygon_delogo(clip):
                 def _reg_mask(mask_path: Path) -> str:
                     masks.append((str(mask_path), 0.0))
@@ -2944,8 +3005,7 @@ def build_segment(
                 )
                 if not patch_steps:
                     continue
-                chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
-                chain.extend(patch_steps)
+                item_steps.extend(patch_steps)
             else:
                 fx_chain = effects.effect_patch_chain(
                     clip, pw, ph, cw, ch, dx, dy,
@@ -2954,7 +3014,6 @@ def build_segment(
                 if not fx_chain:
                     continue
 
-                chain.append(f"{layer}split=2[ebg{number}][esrc{number}]")
                 p_steps: list[str] = []
                 if cw < width or ch < height:
                     p_steps.append(f"crop={cw}:{ch}:{px0}:{py0}")
@@ -2962,12 +3021,11 @@ def build_segment(
                 if cw != pw or ch != ph:
                     p_steps.append(f"crop={pw}:{ph}:{dx}:{dy}")
                 p_steps.append("format=gbrap")
-                chain.append(f"[esrc{number}]" + ",".join(p_steps) + f"[ep{number}]")
+                item_steps.append(f"[esrc{number}]" + ",".join(p_steps) + f"[ep{number}]")
             cur_p = f"[ep{number}]"
 
-            has_ef_mask = bool(effects.has_mask(clip) and shape_ef)
             if has_ef_mask:
-                chain.extend(
+                item_steps.extend(
                     effects.patch_mask_filters(
                         clip, cur_p, f"[epm{number}]", f"em{number}", shape_ef, pw, ph, timing_ef,
                     )
@@ -2975,25 +3033,41 @@ def build_segment(
                 cur_p = f"[epm{number}]"
 
             if still:
-                alpha = frame_alpha(clip, at)
                 if alpha < 0.999:
-                    chain.append(f"{cur_p}colorchannelmixer=aa={alpha:.4g}[epo{number}]")
+                    item_steps.append(f"{cur_p}colorchannelmixer=aa={alpha:.4g}[epo{number}]")
                     cur_p = f"[epo{number}]"
-                enable_opt = ""
-            else:
-                ef_fade = _effect_fade_filters(
-                    clip, at, offset_ef, take_ef, fps, f"efop{number}", has_mask=has_ef_mask,
-                )
-                if ef_fade:
-                    chain.append(f"{cur_p}{ef_fade}[epo{number}]")
-                    cur_p = f"[epo{number}]"
-                f0 = round(offset_ef * fps)
-                f1 = max(f0, round((offset_ef + take_ef) * fps) - 1)
-                enable_opt = f":enable='between(n,{f0},{f1})'"
+            elif ef_fade:
+                item_steps.append(f"{cur_p}{ef_fade}[epo{number}]")
+                cur_p = f"[epo{number}]"
 
-            chain.append(f"[ebg{number}]{cur_p}overlay=x={x0}:y={y0}:format=gbrp{enable_opt}{nxt}")
-            layer = nxt
+            # Если новый слой пересекается и по кадрам, и по области с уже
+            # лежащим в пакете, сбрасываем пакет — чтобы верхний эффект работал
+            # уже поверх результата нижнего.
+            conflicts = any(
+                (still or (f0 <= prev["f1"] and prev["f0"] <= f1))
+                and px0 < prev["x1"] and prev["x0"] < px1
+                and py0 < prev["y1"] and prev["y0"] < py1
+                for prev in fx_batch
+            )
+            if conflicts:
+                _flush_fx_batch()
+
+            fx_batch.append({
+                "number": number,
+                "steps": item_steps,
+                "cur_p": cur_p,
+                "x0": x0,
+                "y0": y0,
+                "x1": x0 + pw,
+                "y1": y0 + ph,
+                "f0": f0,
+                "f1": f1,
+                "enable_opt": enable_opt,
+                "nxt": nxt,
+            })
             continue
+
+        _flush_fx_batch()
 
         # Переставленный клип ставим серединой туда, куда его поместили:
         # x и y — доли кадра, 0.5 это центр. Считаем от середины, а не от
@@ -3021,6 +3095,8 @@ def build_segment(
             f"{layer}{label}overlay=eof_action=pass:shortest=0:format=gbrp{place}{nxt}"
         )
         layer = nxt
+
+    _flush_fx_batch()
 
     # Входы масок — после входов клипов и после сбора корректирующих слоёв.
     # Картинка маски повторяется весь отрезок: клип сам решает, сколько её взять.

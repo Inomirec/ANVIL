@@ -9,6 +9,7 @@
 import { useSyncExternalStore } from 'react'
 import {
   clipRect,
+  shownAt,
   speedOf,
   TEXT_DEFAULTS,
   useCompose,
@@ -129,16 +130,113 @@ export function pickVideoTrackId(preferred: string | null): string | null {
   return tracks[0]?.track.id ?? null
 }
 
-/** Нижняя зона поиска субтитров: шире для вертикальных кадров/роликов и компактнее для остальных. */
-export function bottomOcrRegion(trackId: string | null): [number, number, number, number] {
-  const { tracks, width, height } = useCompose.getState()
-  if (height > width) return [0, 0.6, 1, 1]
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+/**
+ * Какая часть исходника клипа реально видна в кадре проекта (с учётом обрезки
+ * ``cropLeft/Top/Right/Bottom`` и масштаба/сдвига клипа) в момент ``at``.
+ * Возвращает ``[x0, y0, x1, y1]`` в долях исходника ``0..1`` или ``null``, если
+ * клип целиком вне зоны ``[0, canvasYMin, 1, canvasYMax]``.
+ */
+function clipVisibleSourceRect(
+  clip: ComposeClip,
+  frameW: number,
+  frameH: number,
+  at: number,
+  canvasYMin = 0,
+  canvasYMax = 1,
+): [number, number, number, number] | null {
+  const shown = shownAt(clip, at)
+  const fitted = clipRect(shown, frameW, frameH)
+  const fitW = Math.max(1e-6, fitted.w)
+  const fitH = Math.max(1e-6, fitted.h)
+  const left = shown.x - fitW / 2
+  const top = shown.y - fitH / 2
+
+  const cL = Math.max(0, Math.min(0.99, shown.cropLeft ?? 0))
+  const cT = Math.max(0, Math.min(0.99, shown.cropTop ?? 0))
+  const cR = Math.max(0, Math.min(0.99, shown.cropRight ?? 0))
+  const cB = Math.max(0, Math.min(0.99, shown.cropBottom ?? 0))
+
+  const x0 = Math.max(0, cL, (0 - left) / fitW)
+  const y0 = Math.max(0, cT, (canvasYMin - top) / fitH)
+  const x1 = Math.min(1, 1 - cR, (1 - left) / fitW)
+  const y1 = Math.min(1, 1 - cB, (canvasYMax - top) / fitH)
+  if (x1 <= x0 + 0.005 || y1 <= y0 + 0.005) return null
+  return [x0, y0, x1, y1]
+}
+
+/**
+ * Зона OCR в координатах исходного ролика ``[x0, y0, x1, y1]`` с учётом обрезки
+ * клипов, их кадрирования и выбранного режима («Нижняя часть» / «Весь кадр»).
+ * Возвращает ``null``, только если сканируется весь исходник целиком.
+ */
+export function ocrRegionForTrack(
+  trackId: string | null,
+  mode: 'bottom' | 'full',
+): [number, number, number, number] | null {
+  const { tracks, width, height, renderIn, renderOut } = useCompose.getState()
+  const frameW = Math.max(2, width)
+  const frameH = Math.max(2, height)
   const chosen = pickVideoTrackId(trackId)
   const track = tracks.find((item) => item.id === chosen && !item.muted)
-  const hasVerticalClip = track?.clips.some(
-    (clip) => clip.kind === 'video' && (clip.ratio ?? 0) > 0 && (clip.ratio ?? 0) < 0.95,
+  const from = renderIn ?? 0
+  const to = renderOut ?? Infinity
+  const clips = (track?.clips ?? []).filter(
+    (clip) =>
+      clip.kind === 'video' &&
+      Boolean(clip.source) &&
+      Math.min(clip.start + clip.duration, to) - Math.max(clip.start, from) >= 0.05,
   )
-  return hasVerticalClip ? [0, 0.6, 1, 1] : [0, 0.72, 1, 1]
+
+  // В режиме «Нижняя часть» для вертикального кадра зона шире, как и раньше.
+  let canvasYMin = 0
+  if (mode === 'bottom') {
+    const portraitProject = frameH > frameW
+    const portraitVisible = clips.some((clip) => {
+      const shown = shownAt(clip, clip.start + clip.duration / 2)
+      const fitted = clipRect(shown, frameW, frameH)
+      const visW = fitted.w * frameW * Math.max(0.01, 1 - (shown.cropLeft ?? 0) - (shown.cropRight ?? 0))
+      const visH = fitted.h * frameH * Math.max(0.01, 1 - (shown.cropTop ?? 0) - (shown.cropBottom ?? 0))
+      return visW / visH < 0.95
+    })
+    canvasYMin = portraitProject || portraitVisible ? 0.6 : 0.72
+  }
+
+  let ux0 = 1
+  let uy0 = 1
+  let ux1 = 0
+  let uy1 = 0
+  for (const clip of clips) {
+    const start = Math.max(clip.start, from)
+    const end = Math.min(clip.start + clip.duration, to)
+    const times = [start, (start + end) / 2, Math.max(start, end - 0.01)]
+    for (const t of times) {
+      const rect = clipVisibleSourceRect(clip, frameW, frameH, t, canvasYMin, 1)
+      if (!rect) continue
+      ux0 = Math.min(ux0, rect[0])
+      uy0 = Math.min(uy0, rect[1])
+      ux1 = Math.max(ux1, rect[2])
+      uy1 = Math.max(uy1, rect[3])
+    }
+  }
+
+  if (ux1 <= ux0 + 0.005 || uy1 <= uy0 + 0.005) {
+    return mode === 'bottom' ? [0, canvasYMin, 1, 1] : null
+  }
+  const rx0 = round4(ux0)
+  const ry0 = round4(uy0)
+  const rx1 = round4(ux1)
+  const ry1 = round4(uy1)
+  if (rx0 <= 0.005 && ry0 <= 0.005 && rx1 >= 0.995 && ry1 >= 0.995) return null
+  return [rx0, ry0, rx1, ry1]
+}
+
+/** Нижняя зона поиска субтитров (совместимость со старыми вызовами). */
+export function bottomOcrRegion(trackId: string | null): [number, number, number, number] {
+  return ocrRegionForTrack(trackId, 'bottom') ?? [0, 0.72, 1, 1]
 }
 
 /** Куски видеоклипов выбранной дорожки в пределах меток I/O (или весь монтаж). */
@@ -181,36 +279,62 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
-/** Перевод бокса в пикселях исходника в доли кадра монтажа ``[x0, y0, x1, y1]``. */
+/**
+ * Перевод бокса в пикселях исходника в доли кадра монтажа ``[x0, y0, x1, y1]``.
+ * Учитывает обрезку и кадрирование клипа; если бокс целиком (или почти целиком)
+ * оказался за пределами видимой области, возвращает ``null``.
+ */
 function mapBoxToCanvas(
   ev: OcrEvent,
   clip: ComposeClip | undefined,
   frameW: number,
   frameH: number,
-): [number, number, number, number] {
+): [number, number, number, number] | null {
   const srcW = Math.max(1, ev.srcWidth)
   const srcH = Math.max(1, ev.srcHeight)
   let fitW = 1
   let fitH = 1
   let cx = 0.5
   let cy = 0.5
+  let cvX0 = 0
+  let cvY0 = 0
+  let cvX1 = 1
+  let cvY1 = 1
   if (clip) {
-    const withRatio = (clip.ratio ?? 0) > 0 ? clip : { ...clip, ratio: srcW / srcH }
+    const shown = shownAt(clip, ev.start)
+    const withRatio = (shown.ratio ?? 0) > 0 ? shown : { ...shown, ratio: srcW / srcH }
     const fitted = clipRect(withRatio, frameW, frameH)
     fitW = fitted.w
     fitH = fitted.h
-    cx = clip.x
-    cy = clip.y
+    cx = shown.x
+    cy = shown.y
+    const left = cx - fitW / 2
+    const top = cy - fitH / 2
+    const cL = Math.max(0, Math.min(0.99, shown.cropLeft ?? 0))
+    const cT = Math.max(0, Math.min(0.99, shown.cropTop ?? 0))
+    const cR = Math.max(0, Math.min(0.99, shown.cropRight ?? 0))
+    const cB = Math.max(0, Math.min(0.99, shown.cropBottom ?? 0))
+    cvX0 = Math.max(0, left + cL * fitW)
+    cvY0 = Math.max(0, top + cT * fitH)
+    cvX1 = Math.min(1, left + (1 - cR) * fitW)
+    cvY1 = Math.min(1, top + (1 - cB) * fitH)
   }
   const left = cx - fitW / 2
   const top = cy - fitH / 2
   const [bx0, by0, bx1, by1] = ev.box
-  return [
-    left + (bx0 / srcW) * fitW,
-    top + (by0 / srcH) * fitH,
-    left + (bx1 / srcW) * fitW,
-    top + (by1 / srcH) * fitH,
-  ]
+  const x0 = left + (bx0 / srcW) * fitW
+  const y0 = top + (by0 / srcH) * fitH
+  const x1 = left + (bx1 / srcW) * fitW
+  const y1 = top + (by1 / srcH) * fitH
+  const ix0 = Math.max(cvX0, x0)
+  const iy0 = Math.max(cvY0, y0)
+  const ix1 = Math.min(cvX1, x1)
+  const iy1 = Math.min(cvY1, y1)
+  if (ix1 <= ix0 || iy1 <= iy0) return null
+  const boxArea = Math.max(1e-8, (x1 - x0) * (y1 - y0))
+  const visArea = (ix1 - ix0) * (iy1 - iy0)
+  if (visArea / boxArea < 0.25) return null
+  return [ix0, iy0, ix1, iy1]
 }
 
 function laneName(base: string, idx: number): string {
@@ -260,12 +384,25 @@ export async function addOcrToTimeline(options: {
   const k = Math.min(frameW, frameH) / 1080
   const allClips = state.tracks.flatMap((track) => track.clips)
 
-  const mapped = answer.events.map((ev) => {
+  const mapped: {
+    ev: OcrEvent
+    start: number
+    end: number
+    x0: number
+    y0: number
+    x1: number
+    y1: number
+    cy: number
+    bh: number
+  }[] = []
+  for (const ev of answer.events) {
     const clip = allClips.find((c) => c.id === ev.clipId)
-    const [x0, y0, x1, y1] = mapBoxToCanvas(ev, clip, frameW, frameH)
+    const box = mapBoxToCanvas(ev, clip, frameW, frameH)
+    if (!box) continue
+    const [x0, y0, x1, y1] = box
     const f0 = Math.max(0, Math.round(ev.start * fps))
     const f1 = Math.max(f0 + 1, Math.round(ev.end * fps))
-    return {
+    mapped.push({
       ev,
       start: f0 / fps,
       end: f1 / fps,
@@ -275,8 +412,12 @@ export async function addOcrToTimeline(options: {
       y1,
       cy: (y0 + y1) / 2,
       bh: Math.max(0.01, y1 - y0),
-    }
-  })
+    })
+  }
+  if (!mapped.length) {
+    toast('В видимой области кадра не нашлось текста', 'error', 'ocr')
+    return
+  }
 
   // Авторазмер шрифта в долях высоты проекта (под высоту оригинала, без искусственного потолка 60 px)
   const hAll: number[] = []
@@ -411,18 +552,27 @@ export async function addOcrToTimeline(options: {
           effects: [{ id: newFxId(), type: 'blur', on: true, params: { strength: 14 } }],
         })
       } else if (options.coverMode === 'retouch') {
+        const dlLeft = Math.round(Math.max(0, Math.min(99, px0 * 100)) * 100) / 100
+        const dlTop = Math.round(Math.max(0, Math.min(99, py0 * 100)) * 100) / 100
+        const dlW = Math.round(Math.max(1, Math.min(100 - dlLeft, (px1 - px0) * 100)) * 100) / 100
+        const dlH = Math.round(Math.max(1, Math.min(100 - dlTop, (py1 - py0) * 100)) * 100) / 100
         oClips.push({
           kind: 'effect',
           name: 'Ретушь',
           start,
           duration,
-          x: cx,
-          y: cy,
-          size,
-          sizeY,
+          x: 0.5,
+          y: 0.5,
+          size: 1,
+          sizeY: 0,
           opacity: 1,
           effects: [
-            { id: newFxId(), type: 'delogo', on: true, params: { left: 0, top: 0, width: 100, height: 100, show: 0 } },
+            {
+              id: newFxId(),
+              type: 'delogo',
+              on: true,
+              params: { shape: 'rect', left: dlLeft, top: dlTop, width: dlW, height: dlH, show: 0 },
+            },
           ],
         })
       }

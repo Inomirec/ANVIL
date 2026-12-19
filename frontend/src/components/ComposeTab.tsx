@@ -29,6 +29,7 @@ import {
   renderSpan,
   shownAt,
   sourceFrame,
+  trackAudible,
   useCompose,
   type ComposeClip,
   type ComposeTrack,
@@ -453,9 +454,11 @@ export function ComposeTab() {
   }, [clearConfirm])
 
   // Какую надпись сейчас правят прямо в кадре — её эффект кадра пропустит.
-  // Правило то же, что у рамки ниже: выделена ровно одна видимая надпись.
+  // Правило то же, что у рамки ниже: выделена ровно одна видимая надпись
+  // на невыключенной дорожке (M/S скрывают и живой слой в кадре).
   const liveTextId = (() => {
     const visible = tracks
+      .filter((track) => trackAudible(tracks, track))
       .flatMap((track) => track.clips)
       .filter(
         (clip) =>
@@ -915,6 +918,7 @@ export function ComposeTab() {
   // вовсе. На нескольких картинках сразу рамка врала бы: размер и место у
   // каждой свои, — а двигать то, чего в кадре нет, значит вслепую.
   const shown = tracks
+    .filter((track) => trackAudible(tracks, track))
     .flatMap((track) => track.clips)
     .filter(
       (clip) =>
@@ -966,6 +970,7 @@ export function ComposeTab() {
   const passiveLiveText =
     !player.playing && renderedForLiveId && renderedForLiveId !== liveText?.id
       ? tracks
+          .filter((track) => trackAudible(tracks, track))
           .flatMap((track) => track.clips)
           .find(
             (clip) =>

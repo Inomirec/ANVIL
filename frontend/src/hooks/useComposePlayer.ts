@@ -162,6 +162,14 @@ function changedSpans(prev: ComposeTrack[], next: ComposeTrack[]): [number, numb
       .map((track) => track.id)
       .join('|')
   if (order(prev) !== order(next)) return 'all'
+  // Включение/выключение S на одной дорожке меняет слышимость/видимость всех
+  // остальных дорожек того же вида — сбрасываем собранное целиком.
+  const soloKey = (tracks: ComposeTrack[]) =>
+    tracks
+      .filter((track) => track.solo)
+      .map((track) => `${track.kind}:${track.id}`)
+      .join('|')
+  if (soloKey(prev) !== soloKey(next)) return 'all'
   const spans: [number, number][] = []
   const span = (clip: ComposeClip) => {
     spans.push([clip.start - 1, clip.start + clip.duration + 1])
@@ -1094,13 +1102,21 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
+    const trackSwitchKey = (tracks: ComposeTrack[]) =>
+      tracks.map((track) => `${track.id}:${track.muted ? 1 : 0}:${track.solo ? 1 : 0}`).join('|')
     const off = useCompose.subscribe((state, prev) => {
-      if (state.masterVolume === prev.masterVolume) return
+      const masterChanged = state.masterVolume !== prev.masterVolume
+      const switchChanged =
+        state.tracks !== prev.tracks && trackSwitchKey(state.tracks) !== trackSwitchKey(prev.tracks)
+      if (!masterChanged && !switchChanged) return
       if (!playingRef.current) return
       if (timer) clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (playingRef.current) void startRef.current()
-      }, 400)
+      timer = setTimeout(
+        () => {
+          if (playingRef.current) void startRef.current()
+        },
+        switchChanged ? 80 : 400,
+      )
     })
     return () => {
       if (timer) clearTimeout(timer)
