@@ -205,39 +205,72 @@ def done_file(job: dict) -> Path | None:
     return None
 
 
-def server_checks(media: dict[str, Path]) -> None:
-    print("\n== Сервер")
+ALL_GROUPS = ("server", "encode", "downloads", "compose", "ocr", "speech")
+
+
+def server_checks(media: dict[str, Path], groups: set[str]) -> None:
     server = Server()
     try:
-        server.call("POST", "/api/settings/workspaces/add", {"path": str(MEDIA)})
-        status, data = server.call("GET", "/api/status")
-        check("сервер отвечает и называет себя", status == 200 and data.get("app") == "anvil")
+        if media:
+            server.call("POST", "/api/settings/workspaces/add", {"path": str(MEDIA)})
 
-        # Защита от чужих страниц.
-        status, _ = server.call("GET", "/api/status", headers={"Host": "evil.example"})
-        check("чужой адрес в Host — отказ", status == 403, f"код {status}")
-        status, _ = server.call("POST", "/api/export", {"source": "x"}, headers={"Origin": "http://evil.example"})
-        check("запрос с чужой страницы — отказ", status == 403, f"код {status}")
-        status, data = server.call("GET", "/api/nothing-here")
-        check("неизвестный адрес API — 404 с JSON", status == 404 and isinstance(data, dict), f"код {status}")
+        if "server" in groups:
+            print("\n== Сервер")
+            status, data = server.call("GET", "/api/status")
+            check("сервер отвечает и называет себя", status == 200 and data.get("app") == "anvil")
 
-        # Подключение окна к фоновому серверу (--headless).
-        status, data = server.call("POST", "/api/window/show")
-        check("фоновый сервер сообщает headless=true на /api/window/show",
-              status == 200 and isinstance(data, dict)
-              and data.get("shown") is False and data.get("headless") is True,
-              f"код {status}, {data}")
-        status, data = server.call("POST", "/api/window/attach", {"hwnd": 0})
-        check("подключение окна отвергает пустой дескриптор",
-              status == 200 and isinstance(data, dict) and data.get("attached") is False,
-              f"код {status}, {data}")
-        status, _ = server.call("POST", "/api/window/attach", {"hwnd": 1}, headers={"Origin": "http://evil.example"})
-        check("подключение окна с чужой страницы — отказ", status == 403, f"код {status}")
-        status, data = server.call("POST", "/api/window/detach", {"hwnd": 0})
-        check("отключение окна отвечает detached=true",
-              status == 200 and isinstance(data, dict) and data.get("detached") is True,
-              f"код {status}, {data}")
+            # Защита от чужих страниц.
+            status, _ = server.call("GET", "/api/status", headers={"Host": "evil.example"})
+            check("чужой адрес в Host — отказ", status == 403, f"код {status}")
+            status, _ = server.call("POST", "/api/export", {"source": "x"}, headers={"Origin": "http://evil.example"})
+            check("запрос с чужой страницы — отказ", status == 403, f"код {status}")
+            status, data = server.call("GET", "/api/nothing-here")
+            check("неизвестный адрес API — 404 с JSON", status == 404 and isinstance(data, dict), f"код {status}")
 
+            # Подключение окна к фоновому серверу (--headless).
+            status, data = server.call("POST", "/api/window/show")
+            check("фоновый сервер сообщает headless=true на /api/window/show",
+                  status == 200 and isinstance(data, dict)
+                  and data.get("shown") is False and data.get("headless") is True,
+                  f"код {status}, {data}")
+            status, data = server.call("POST", "/api/window/attach", {"hwnd": 0})
+            check("подключение окна отвергает пустой дескриптор",
+                  status == 200 and isinstance(data, dict) and data.get("attached") is False,
+                  f"код {status}, {data}")
+            status, _ = server.call("POST", "/api/window/attach", {"hwnd": 1}, headers={"Origin": "http://evil.example"})
+            check("подключение окна с чужой страницы — отказ", status == 403, f"код {status}")
+            status, data = server.call("POST", "/api/window/detach", {"hwnd": 0})
+            check("отключение окна отвечает detached=true",
+                  status == 200 and isinstance(data, dict) and data.get("detached") is True,
+                  f"код {status}, {data}")
+
+        if "encode" in groups:
+            _server_encode_checks(server, media)
+
+        if "compose" in groups:
+            _server_compose_checks(server, media)
+
+        if "encode" in groups:
+            print("\n== Очередь после вылета")
+            survive_crash(server, media)
+            server = Server()
+
+        if "server" in groups:
+            print("\n== Запасы")
+            # При запуске только группы server кэш ещё пуст — кладём пробный файл.
+            thumbs = DATA / "thumbnails"
+            thumbs.mkdir(parents=True, exist_ok=True)
+            (thumbs / "probe.bin").write_bytes(b"x" * 128)
+            status, data = server.call("GET", "/api/storage")
+            check("сводка запасов", status == 200 and isinstance(data, dict) and data.get("total", 0) > 0, str(data)[:200])
+            status, data = server.call("POST", "/api/storage/clear")
+            check("очистка запасов", status == 200 and isinstance(data, dict) and "freed" in data, str(data)[:200])
+    finally:
+        server.stop()
+
+
+def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
+    if True:
         print("\n== Обработка видео")
         job = server.export({"source": str(media["video"]), "kind": "video"})
         out = done_file(job)
@@ -434,6 +467,9 @@ def server_checks(media: dict[str, Path]) -> None:
                   job.get("status") in {"canceled", "done"} and (job.get("status") == "done" or not leftover),
                   f"{job.get('status')}, файл {'остался' if leftover else 'убран'}")
 
+
+def _server_compose_checks(server: Server, media: dict[str, Path]) -> None:
+    if True:
         print("\n== Монтаж")
         project = montage(media)
         status, data = server.call("POST", "/api/compose/frame", {"project": project, "at": 1.0, "preview_width": 640})
@@ -689,18 +725,6 @@ def server_checks(media: dict[str, Path]) -> None:
         check("уменьшение размера пустой строки (textSpans) реально сжимает интервал в кадре",
               len(gap_heights) == 2 and gap_heights[0] > 0 and gap_heights[1] > 0 and gap_heights[1] < gap_heights[0] - 12,
               f"высота без сжатия={gap_heights[0]}px, со сжатой пустой строкой={gap_heights[1]}px")
-
-        print("\n== Очередь после вылета")
-        survive_crash(server, media)
-        server = Server()
-
-        print("\n== Запасы")
-        status, data = server.call("GET", "/api/storage")
-        check("сводка запасов", status == 200 and isinstance(data, dict) and data.get("total", 0) > 0, str(data)[:200])
-        status, data = server.call("POST", "/api/storage/clear")
-        check("очистка запасов", status == 200 and isinstance(data, dict) and "freed" in data, str(data)[:200])
-    finally:
-        server.stop()
 
 
 def survive_crash(server: Server, media: dict[str, Path]) -> None:
@@ -1813,24 +1837,45 @@ def mask_smooth_and_stabilize_checks(media: dict[str, Path]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Проверки ANVIL")
-    parser.add_argument("--golden", action="store_true", help="только команды монтажа")
+    parser = argparse.ArgumentParser(
+        description="Проверки ANVIL (без аргументов — все группы сразу)",
+    )
+    parser.add_argument(
+        "groups",
+        nargs="*",
+        choices=ALL_GROUPS,
+        metavar="ГРУППА",
+        help="выборочный запуск: " + ", ".join(ALL_GROUPS),
+    )
+    parser.add_argument("--golden", action="store_true", help="только команды сборки монтажа")
     parser.add_argument("--update", action="store_true", help="переписать образцы команд")
     parser.add_argument("--keep", action="store_true", help="не удалять временную папку")
     args = parser.parse_args()
+    selected = set(args.groups) if args.groups else set(ALL_GROUPS)
     started = time.time()
     print(f"Временная папка: {WORK}")
+    if args.groups and not args.golden:
+        print(f"Группы: {', '.join(args.groups)}")
     try:
-        media = make_media()
-        if not args.golden:
-            server_checks(media)
-        golden_checks(media, args.update)
-        failure_checks()
-        subtitle_download_checks()
-        ocr_checks()
-        speech_checks()
-        text_and_rotation_checks()
-        mask_smooth_and_stabilize_checks(media)
+        need_media = args.golden or bool(selected & {"encode", "compose"})
+        media = make_media() if need_media else {}
+        if args.golden:
+            golden_checks(media, args.update)
+        else:
+            if selected & {"server", "encode", "compose"}:
+                server_checks(media, selected)
+            if "compose" in selected:
+                golden_checks(media, args.update)
+            if "downloads" in selected:
+                failure_checks()
+                subtitle_download_checks()
+            if "ocr" in selected:
+                ocr_checks()
+            if "speech" in selected:
+                speech_checks()
+            if "compose" in selected:
+                text_and_rotation_checks()
+                mask_smooth_and_stabilize_checks(media)
     finally:
         if not args.keep:
             shutil.rmtree(WORK, ignore_errors=True)
