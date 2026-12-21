@@ -130,8 +130,12 @@ def running_instance(host: str, port: int) -> bool:
     return isinstance(data, dict) and data.get("app") in {"anvil", "sigame-helper"}
 
 
-def show_running_instance(host: str, port: int) -> bool:
-    """Просит уже запущенную копию показать своё окно."""
+def show_running_instance(host: str, port: int) -> tuple[bool, bool]:
+    """Просит уже запущенную копию показать своё окно.
+
+    Возвращает ``(shown, headless)``: показала ли прежняя копия окно и
+    работает ли она в фоновом режиме без собственного окна.
+    """
     import urllib.error
     import urllib.request
 
@@ -145,9 +149,49 @@ def show_running_instance(host: str, port: int) -> bool:
     request = urllib.request.Request(f"http://{host}:{port}/api/window/show", method="POST")
     try:
         with urllib.request.urlopen(request, timeout=3) as answer:
-            return bool(json.loads(answer.read().decode("utf-8", "replace")).get("shown"))
+            data = json.loads(answer.read().decode("utf-8", "replace"))
+            return bool(data.get("shown")), bool(data.get("headless"))
     except (OSError, urllib.error.URLError, ValueError):
-        return False
+        return False, False
+
+
+def _notify_attached_window(host: str, port: int, action: str, hwnd: int) -> None:
+    """Сообщает фоновому серверу дескриптор подключённого к нему окна."""
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps({"hwnd": hwnd}).encode("utf-8")
+    request = urllib.request.Request(
+        f"http://{host}:{port}/api/window/{action}",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with contextlib.suppress(OSError, urllib.error.URLError, ValueError):
+        with urllib.request.urlopen(request, timeout=1.5):
+            pass
+
+
+class _WindowJsApi:
+    """Прямой мост для верхней панели окна (pywebview -> titlebar).
+
+    Работает локально в процессе самого окна: благодаря этому своя строка
+    заголовка и кнопки «свернуть / развернуть / закрыть» работают и когда
+    окно подключено к отдельному фоновому серверу, и даже если тот сервер
+    уже остановился.
+    """
+
+    def windowState(self) -> dict[str, bool]:
+        from app.core import titlebar
+
+        return titlebar.state()
+
+    def windowAction(self, action: str) -> dict[str, bool]:
+        if action not in {"drag", "resize-top", "minimize", "maximize", "close"}:
+            return {"done": False}
+        from app.core import titlebar
+
+        return {"done": titlebar.act(action)}
 
 
 def bring_to_front(window) -> bool:
@@ -643,11 +687,20 @@ def _on_app_page(window, url: str, action):
     return handler
 
 
-def launch_window(url: str, port: int, server_up, server_failed) -> str:
+def launch_window(
+    url: str,
+    port: int,
+    server_up,
+    server_failed,
+    *,
+    attach_to: tuple[str, int] | None = None,
+) -> str:
     """Открывает окно программы и держит его до закрытия.
 
     ``shown`` — окно было и закрыто; ``failed`` — сервер не поднялся (об этом
     уже сказано человеку); ``unavailable`` — окна нет, нужен браузер.
+    Если задан ``attach_to``, окно подключается к уже работающему фоновому
+    серверу, не поднимая свой.
     """
     try:
         import webview  # type: ignore[import-not-found]
@@ -686,6 +739,7 @@ def launch_window(url: str, port: int, server_up, server_failed) -> str:
     window = webview.create_window(
         title,
         html=_SPLASH,
+        js_api=_WindowJsApi(),
         # Точки интерфейса, как и наименьший размер: на масштаб умножает окно.
         width=START_WIDTH + 16,
         height=START_HEIGHT + 16,
@@ -731,13 +785,36 @@ def launch_window(url: str, port: int, server_up, server_failed) -> str:
         # Боковая кнопка мыши (Mouse 4) и Alt+← не должны уводить на заставку.
         window.events.loaded += _on_app_page(window, url, lambda: _lock_navigation(window, url))
 
-    # Чтобы вторая копия могла попросить это окно показаться.
-    from app.core import appwindow
+    attached_hwnd: list[int] = [0]
+    if attach_to is not None and sys.platform == "win32":
+        attach_host, attach_port = attach_to
 
-    appwindow.register(lambda: bring_to_front(window))
-    # Выход — очистка кук всего профиля: окна входа и окна программы у него
-    # общие, а своих кук страница программы не держит.
-    appwindow.register_login(lambda: _youtube_login(icon), window.clear_cookies)
+        def _register_attached() -> None:
+            form = getattr(window, "native", None)
+            if form is None:
+                return
+            try:
+                handle = int(form.Handle.ToInt64())
+            except Exception:
+                return
+            if handle:
+                attached_hwnd[0] = handle
+                threading.Thread(
+                    target=_notify_attached_window,
+                    args=(attach_host, attach_port, "attach", handle),
+                    daemon=True,
+                ).start()
+
+        window.events.shown += _register_attached
+
+    if attach_to is None:
+        # Чтобы вторая копия могла попросить это окно показаться.
+        from app.core import appwindow
+
+        appwindow.register(lambda: bring_to_front(window))
+        # Выход — очистка кук всего профиля: окна входа и окна программы у него
+        # общие, а своих кук страница программы не держит.
+        appwindow.register_login(lambda: _youtube_login(icon), window.clear_cookies)
 
     # Кэш браузера окна (уже показанные куски просмотра, кадры) растёт сам
     # по себе до сотен мегабайт. Подрезаем, пока окно не открыто и его файлы
@@ -764,6 +841,9 @@ def launch_window(url: str, port: int, server_up, server_failed) -> str:
     except Exception:  # WebView2 может отсутствовать на голой системе
         logging.getLogger("anvil").exception("Не удалось открыть окно приложения")
         return "unavailable"
+    finally:
+        if attach_to is not None and attached_hwnd[0]:
+            _notify_attached_window(attach_to[0], attach_to[1], "detach", attached_hwnd[0])
     return outcome["value"]
 
 
@@ -889,9 +969,32 @@ def main() -> int:
     # Второй копии быть не должно: настройки каждая держит в памяти и
     # записывает файл целиком, поэтому та, что сохранит последней, молча
     # затрёт чужие изменения. Показываем уже открытое окно и выходим.
+    # А если на порту работает фоновый сервер без окна (`--headless`) —
+    # открываем окно прямо к нему, не запуская второй сервер и не мешая ему.
     if not args.headless and running_instance(args.host, args.port):
         print("ANVIL уже запущен — показываю его окно.")
-        if show_running_instance(args.host, args.port):
+        shown, headless = show_running_instance(args.host, args.port)
+        if shown:
+            return 0
+        if headless:
+            url = f"http://{args.host}:{args.port}"
+            if args.window:
+                print("ANVIL работает в фоне без окна — открываю окно для него.")
+                outcome = launch_window(
+                    url,
+                    args.port,
+                    lambda: True,
+                    lambda: None,
+                    attach_to=(args.host, args.port),
+                )
+                if outcome == "unavailable":
+                    print("PyWebView недоступен — открываю в браузере.")
+                    webbrowser.open(url)
+                    return 0
+                logging.shutdown()
+                os._exit(0)
+            print("ANVIL работает в фоне без окна — открываю в браузере.")
+            webbrowser.open(url)
             return 0
         # Окна у прежней копии нет: она застряла на выходе и сейчас
         # завершается сама. Ждём, пока освободит порт, и открываемся.

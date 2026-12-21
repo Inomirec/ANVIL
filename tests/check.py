@@ -221,6 +221,23 @@ def server_checks(media: dict[str, Path]) -> None:
         status, data = server.call("GET", "/api/nothing-here")
         check("неизвестный адрес API — 404 с JSON", status == 404 and isinstance(data, dict), f"код {status}")
 
+        # Подключение окна к фоновому серверу (--headless).
+        status, data = server.call("POST", "/api/window/show")
+        check("фоновый сервер сообщает headless=true на /api/window/show",
+              status == 200 and isinstance(data, dict)
+              and data.get("shown") is False and data.get("headless") is True,
+              f"код {status}, {data}")
+        status, data = server.call("POST", "/api/window/attach", {"hwnd": 0})
+        check("подключение окна отвергает пустой дескриптор",
+              status == 200 and isinstance(data, dict) and data.get("attached") is False,
+              f"код {status}, {data}")
+        status, _ = server.call("POST", "/api/window/attach", {"hwnd": 1}, headers={"Origin": "http://evil.example"})
+        check("подключение окна с чужой страницы — отказ", status == 403, f"код {status}")
+        status, data = server.call("POST", "/api/window/detach", {"hwnd": 0})
+        check("отключение окна отвечает detached=true",
+              status == 200 and isinstance(data, dict) and data.get("detached") is True,
+              f"код {status}, {data}")
+
         print("\n== Обработка видео")
         job = server.export({"source": str(media["video"]), "kind": "video"})
         out = done_file(job)

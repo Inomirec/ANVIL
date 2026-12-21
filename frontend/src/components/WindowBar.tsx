@@ -12,13 +12,42 @@ import { api } from '../lib/api'
  * краям экрана. Если строку убрать не вышло (или программа открыта в
  * браузере), панель остаётся обычной и своих кнопок не рисует.
  */
+type LocalWindowApi = {
+  windowState: () => Promise<{ custom: boolean; maximized: boolean }>
+  windowAction: (action: 'drag' | 'resize-top' | 'minimize' | 'maximize' | 'close') => Promise<{ done: boolean }>
+}
+
+/** Прямой мост окна: работает и когда окно подключено к фоновому серверу, и если сервер остановился. */
+function localWindowApi(): LocalWindowApi | null {
+  const bridge = (
+    window as unknown as { pywebview?: { api?: Partial<LocalWindowApi> } }
+  ).pywebview?.api
+  if (
+    bridge &&
+    typeof bridge.windowState === 'function' &&
+    typeof bridge.windowAction === 'function'
+  ) {
+    return bridge as LocalWindowApi
+  }
+  return null
+}
+
+function readWindowState() {
+  const local = localWindowApi()
+  return local ? local.windowState() : api.windowState()
+}
+
+function runWindowAction(action: 'drag' | 'resize-top' | 'minimize' | 'maximize' | 'close') {
+  const local = localWindowApi()
+  return local ? local.windowAction(action) : api.windowAction(action)
+}
+
 export function useWindowChrome() {
   const [chrome, setChrome] = useState({ custom: false, maximized: false })
   const last = useRef<{ at: number; x: number; y: number } | null>(null)
 
   const refresh = useCallback(() => {
-    api
-      .windowState()
+    readWindowState()
       .then(setChrome)
       .catch(() => undefined)
   }, [])
@@ -27,6 +56,8 @@ export function useWindowChrome() {
     refresh()
     // Строку меняют, когда окно уже показано, — тогда приходит это событие.
     window.addEventListener('sgh:titlebar', refresh)
+    // Мост pywebview появляется чуть позже загрузки страницы — перечитываем.
+    window.addEventListener('pywebviewready', refresh)
     // Развернули или вернули окно — значок средней кнопки другой.
     let timer: ReturnType<typeof setTimeout> | null = null
     const onResize = () => {
@@ -36,6 +67,7 @@ export function useWindowChrome() {
     window.addEventListener('resize', onResize)
     return () => {
       window.removeEventListener('sgh:titlebar', refresh)
+      window.removeEventListener('pywebviewready', refresh)
       window.removeEventListener('resize', onResize)
       if (timer) clearTimeout(timer)
     }
@@ -60,7 +92,7 @@ export function useWindowChrome() {
         Math.abs(previous.x - event.clientX) < 6 &&
         Math.abs(previous.y - event.clientY) < 6
       last.current = twice ? null : { at: now, x: event.clientX, y: event.clientY }
-      void api.windowAction(twice ? 'maximize' : 'drag').catch(() => undefined)
+      void runWindowAction(twice ? 'maximize' : 'drag').catch(() => undefined)
     },
     [chrome.custom],
   )
@@ -78,7 +110,7 @@ export function TopResizeEdge({ show }: { show: boolean }) {
       onMouseDown={(event) => {
         if (event.button !== 0) return
         event.preventDefault()
-        void api.windowAction('resize-top').catch(() => undefined)
+        void runWindowAction('resize-top').catch(() => undefined)
       }}
     />
   )
@@ -94,7 +126,7 @@ export function WindowButtons({ maximized }: { maximized: boolean }) {
         type="button"
         title="Свернуть"
         className={button}
-        onClick={() => void api.windowAction('minimize').catch(() => undefined)}
+        onClick={() => void runWindowAction('minimize').catch(() => undefined)}
       >
         <Minus size={15} />
       </button>
@@ -102,7 +134,7 @@ export function WindowButtons({ maximized }: { maximized: boolean }) {
         type="button"
         title={maximized ? 'Свернуть в окно' : 'Развернуть'}
         className={button}
-        onClick={() => void api.windowAction('maximize').catch(() => undefined)}
+        onClick={() => void runWindowAction('maximize').catch(() => undefined)}
       >
         {maximized ? <Copy size={13} className="-scale-x-100" /> : <Square size={12} />}
       </button>
@@ -110,7 +142,7 @@ export function WindowButtons({ maximized }: { maximized: boolean }) {
         type="button"
         title="Закрыть"
         className="flex h-12 w-11 items-center justify-center text-ink-dim transition-colors hover:bg-[#c42b1c] hover:text-white"
-        onClick={() => void api.windowAction('close').catch(() => undefined)}
+        onClick={() => void runWindowAction('close').catch(() => undefined)}
       >
         <X size={16} />
       </button>

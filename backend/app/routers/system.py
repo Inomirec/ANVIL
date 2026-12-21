@@ -8,6 +8,7 @@ import sys
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from .. import __version__
 from ..core import appwindow, binaries, jobs, pipeline, presets, storage, updates
@@ -72,15 +73,34 @@ async def status(refresh: bool = False) -> dict:
     }
 
 
+class WindowHandlePayload(BaseModel):
+    hwnd: int = 0
+
+
 @router.post("/window/show")
 async def show_window() -> dict:
     """Поднимает окно программы на передний план.
 
     Нужно, когда программу запускают второй раз: открывать вторую копию
     незачем — у каждой были бы свои настройки в памяти, и та, что сохранит
-    последней, затёрла бы чужие изменения.
+    последней, затёрла бы чужие изменения. Если сервер работает в режиме
+    без окна (`--headless`), отвечает ``headless: true``, и новая копия
+    открывает окно поверх уже работающего сервера.
     """
-    return {"shown": appwindow.show()}
+    return {"shown": appwindow.show(), "headless": appwindow.is_headless()}
+
+
+@router.post("/window/attach")
+async def attach_window(payload: WindowHandlePayload) -> dict:
+    """Запоминает дескриптор отдельного окна, подключившегося к фоновому серверу."""
+    return {"attached": appwindow.attach(payload.hwnd)}
+
+
+@router.post("/window/detach")
+async def detach_window(payload: WindowHandlePayload | None = None) -> dict:
+    """Снимает привязку подключённого окна при его закрытии."""
+    appwindow.detach(payload.hwnd if payload else 0)
+    return {"detached": True}
 
 
 @router.get("/window/state")
