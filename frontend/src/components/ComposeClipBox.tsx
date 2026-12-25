@@ -517,9 +517,16 @@ export function ClipBox({
         />
       ) : clip.source ? (
         <div
-          className="absolute inset-0 bg-cover bg-center opacity-45"
+          className={`absolute inset-0 ${clip.kind === 'image' ? 'opacity-65' : 'bg-cover bg-center opacity-45'}`}
           style={{
             backgroundImage: `url(${thumb || `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`})`,
+            ...(clip.kind === 'image'
+              ? {
+                  backgroundRepeat: 'repeat-x',
+                  backgroundSize: 'auto 100%',
+                  backgroundPosition: 'left center',
+                }
+              : {}),
           }}
         />
       ) : null}

@@ -31,6 +31,7 @@ import { VolumeControl } from './VolumeControl'
 import { PEAKS_PER_SECOND, type VoiceRecording } from '../hooks/useVoiceRecorder'
 import { magnetOn, setMagnet, useMagnet } from '../lib/magnet'
 import { plural, timecode } from '../lib/format'
+import { fadeLine } from '../lib/fades'
 import { frameCode } from '../lib/scenes'
 import { groupOf } from '../composeAnim'
 import { KeyBar } from './ComposeAnimUi'
@@ -236,6 +237,7 @@ export function ComposeTimeline({
   const waveFloor = useCompose((state) => state.waveFloor)
 
   const [dropAt, setDropAt] = useState<number | null>(null)
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   // Выбор формы затухания: у одного клипа или у перехода между двумя.
   const [fadeMenu, setFadeMenu] = useState<
@@ -1211,6 +1213,8 @@ export function ComposeTimeline({
   clipActions.current = {
     grab: (event, where, clip) => {
       const state = useCompose.getState()
+      const owner = state.tracks.find((item) => item.clips.some((c) => c.id === clip.id))
+      if (owner) setActiveTrackId(owner.id)
       // Фокус из поля колонки — прочь, иначе Delete уйдёт в поле.
       ;(document.activeElement as HTMLElement | null)?.blur?.()
       // Запоминаем монтаж до правки: одно Ctrl+Z вернёт всё
@@ -1821,14 +1825,14 @@ export function ComposeTimeline({
           {headWidth >= 88 && (
             marked ? (
               <span
-                className="cursor-text select-text truncate font-mono text-[11px] tabular-nums text-accent-soft"
+                className="select-none truncate font-mono text-[11px] tabular-nums text-accent-soft"
                 title="Длина отрезка между флажками: минуты, секунды и кадры"
               >
                 ⟷ {frameCode(markedSpan, fps)}
               </span>
             ) : (
               <span
-                className="cursor-text select-text truncate font-mono text-[11px] tabular-nums text-ink-dim"
+                className="select-none truncate font-mono text-[11px] tabular-nums text-ink-dim"
                 title="Где стоит игла: минуты, секунды и номер кадра в секунде"
               >
                 <PlayheadTime fps={fps} />
@@ -1955,6 +1959,8 @@ export function ComposeTimeline({
           onWidth={setHeadWidth}
           onMoveTrack={moveTrack}
           compact={compact}
+          activeTrackId={activeTrackId}
+          onSelectTrack={setActiveTrackId}
           onRename={renameTrack}
           onLevel={setTrackLevel}
           onMenu={(event, id) => {
@@ -1999,7 +2005,9 @@ export function ComposeTimeline({
               }`}
               style={{ height: heightFor(track) }}
               onMouseDown={(event) => {
-                if (event.button !== 0 || event.target !== event.currentTarget) return
+                if (event.button !== 0) return
+                setActiveTrackId(track.id)
+                if (event.target !== event.currentTarget) return
                 const box = canvas.current?.getBoundingClientRect()
                 if (!box) return
                 // Нажатие по любому пустому месту ставит иглу — и над клипом,
@@ -2110,20 +2118,38 @@ export function ComposeTimeline({
                   const upperEnd = zone.upper.start + zone.upper.duration
                   const lowerEndPx = lowerEnd * scale
                   const trackH = heightFor(track) - 1
+                  const sound = track.kind === 'audio'
+                  const zoomedIn = overlapPx >= 10
                   return (
                     <Fragment key={`${zone.lower.id}-${zone.upper.id}`}>
                       <div
-                        className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/25"
+                        className={`pointer-events-none absolute top-0 z-[5] overflow-hidden ring-1 ring-inset ${
+                          zoomedIn
+                            ? 'bg-accent/14 ring-accent/55'
+                            : 'bg-accent/8 ring-accent/20'
+                        }`}
                         style={{
                           left: zone.from * scale,
                           width: Math.max(overlapPx, 2),
                           height: trackH,
                         }}
                       >
-                        {overlapPx >= 6 && (
+                        {zoomedIn && (
                           <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
-                            <line x1="0" y1="100" x2="100" y2="0" className="stroke-accent/55" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-                            <line x1="0" y1="0" x2="100" y2="100" className="stroke-accent/55" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                            <polyline
+                              points={fadeLine(zone.upper.fadeInCurve ?? '', 'in', sound)}
+                              fill="none"
+                              className="stroke-accent-soft"
+                              strokeWidth="1.5"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                            <polyline
+                              points={fadeLine(zone.lower.fadeOutCurve ?? '', 'out', sound)}
+                              fill="none"
+                              className="stroke-accent-soft"
+                              strokeWidth="1.5"
+                              vectorEffect="non-scaling-stroke"
+                            />
                           </svg>
                         )}
                       </div>

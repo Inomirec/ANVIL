@@ -484,7 +484,8 @@ export function ExportPanel({
           </>
         ) : (
         <>
-        {!streamCopy && !isAudio && !toWebp && (
+        {!isAudio && !toWebp && (
+          <div className={streamCopy ? 'pointer-events-none select-none opacity-45' : ''}>
           <Section
             title="Разрешение"
             id="export.resolution"
@@ -561,6 +562,7 @@ export function ExportPanel({
               </div>
             </div>
           </Section>
+          </div>
         )}
 
         <Section
@@ -604,8 +606,8 @@ export function ExportPanel({
               </button>
             ))}
           </div>
-          {!streamCopy && !isAudio && !toWebp && (
-            <div className="flex gap-2">
+          {!isAudio && !toWebp && (
+            <div className={`flex gap-2 ${streamCopy ? 'pointer-events-none select-none opacity-45' : ''}`}>
               <Choice
                 label="Скорость"
                 hint="Сколько кодировщик старается. На само видео не влияет: медленнее — дольше ждать, но файл чуть лучше"
@@ -636,7 +638,8 @@ export function ExportPanel({
         </Section>
 
 
-        {!isAudio && !gif && !streamCopy && (
+        {!isAudio && !gif && (
+          <div className={streamCopy ? 'pointer-events-none select-none opacity-45' : ''}>
           <ManualSection
             video={video}
             audio={audio}
@@ -650,9 +653,11 @@ export function ExportPanel({
               setPresetId('')
             }}
           />
+          </div>
         )}
 
-        {isAudio && !streamCopy && (
+        {isAudio && (
+          <div className={streamCopy ? 'pointer-events-none select-none opacity-45' : ''}>
           <AudioCodecSection
             audio={audio}
             // Тронули кодек или битрейт — набор погас: это уже свои настройки.
@@ -661,6 +666,7 @@ export function ExportPanel({
               setPresetId('')
             }}
           />
+          </div>
         )}
 
         {!gif && file && (
@@ -697,9 +703,10 @@ export function ExportPanel({
           }
         >
           <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
-            {!streamCopy && !isAudio && status?.gpuAvailable && (
+            {!isAudio && status?.gpuAvailable && (
               <Toggle
                 checked={video.use_gpu}
+                disabled={streamCopy}
                 onChange={(value) => {
                   setVideo({ ...video, use_gpu: value })
                   savePrefs({ use_gpu: value })
@@ -708,14 +715,14 @@ export function ExportPanel({
                 hint="Высокая скорость, но в теории могут появиться незначительные артефакты. Полезно для больших видео, когда важно время."
               />
             )}
-            {!streamCopy && !isAudio && file?.media?.hdr && (
+            {!isAudio && file?.media?.hdr && (
               <Toggle
                 checked={hdrToSdr || !hdrKeepable}
                 onChange={(value) => {
                   setHdrToSdr(value)
                   savePrefs({ hdrToSdr: value })
                 }}
-                disabled={!hdrKeepable}
+                disabled={streamCopy || !hdrKeepable}
                 label="Перевести HDR в обычный цвет"
                 hint={
                   hdrKeepable

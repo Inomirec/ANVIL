@@ -360,6 +360,10 @@ export function SettingsDialog({
         <div className="grid min-w-0 flex-1">
           <div className={`grid content-start gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
+            <Section title="Обновление программы">
+              <AppVersionRow open={open} currentFallback={status?.version} />
+            </Section>
+
             <Section title="Название создаваемой подпапки">
               <input
                 className="field font-mono text-[12px]"
@@ -420,10 +424,6 @@ export function SettingsDialog({
 
             <Section title="Место на диске">
               <StorageRow open={open} />
-            </Section>
-
-            <Section title="Обновление программы">
-              <AppVersionRow open={open} currentFallback={status?.version} />
             </Section>
 
             </div>
@@ -1386,27 +1386,29 @@ function OcrPicker() {
  */
 function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 'off'; quality: 'low' | 'high' }) {
   const blurred = quality === 'low'
-  // 3 выразительные мини-сцены (ночь, закат, неон), чтобы глаз сразу видел
-  // разницу между склейками, редкими повторяющимися плитками и мылом низкого качества.
-  const renderScene = (scene: number, variant: number, key: string) => {
+  // 4 выразительные мини-сцены (ночь, закат, неон, туман), чтобы сразу была
+  // видна разница между частыми склейками, редкими плитками и режимом без кадров.
+  const renderScene = (scene: number, variant: number, key: string, faded = false) => {
     const bg =
       scene === 0
         ? 'linear-gradient(180deg, #1b2a44 0%, #2b4865 62%, #132030 62%, #0c1420 100%)'
         : scene === 1
           ? 'linear-gradient(180deg, #4b233c 0%, #b5523b 58%, #2a1824 58%, #180e16 100%)'
-          : 'linear-gradient(180deg, #132e2e 0%, #196b64 56%, #122026 56%, #0b1418 100%)'
-    const orbX = scene === 0 ? 22 + variant * 6 : scene === 1 ? 66 - variant * 5 : 46 + variant * 4
-    const orbY = scene === 0 ? 26 : scene === 1 ? 42 : 30
-    const orbColor = scene === 0 ? '#d9ecff' : scene === 1 ? '#ffd08a' : '#7ef3e8'
+          : scene === 2
+            ? 'linear-gradient(180deg, #132e2e 0%, #196b64 56%, #122026 56%, #0b1418 100%)'
+            : 'linear-gradient(180deg, #272244 0%, #5c4d8a 58%, #1c182c 58%, #100e1b 100%)'
+    const orbX = scene === 0 ? 22 + variant * 6 : scene === 1 ? 66 - variant * 5 : scene === 2 ? 46 + variant * 4 : 32 + variant * 6
+    const orbY = scene === 0 ? 26 : scene === 1 ? 42 : scene === 2 ? 30 : 24
+    const orbColor = scene === 0 ? '#d9ecff' : scene === 1 ? '#ffd08a' : scene === 2 ? '#7ef3e8' : '#e4ccff'
     const hillShift = variant * 4
     return (
       <div
         key={key}
-        className="relative h-full flex-1 overflow-hidden"
+        className={`relative h-full flex-1 overflow-hidden ${faded ? 'opacity-45' : ''}`}
         style={{ background: bg }}
       >
         <div
-          className={`absolute inset-0 transition-all duration-150 ${blurred ? 'scale-[1.06] blur-[1.4px]' : ''}`}
+          className={`absolute inset-0 transition-[filter] duration-150 ${blurred && !faded ? 'blur-[1.3px]' : ''}`}
           style={{ background: bg }}
         >
           <div
@@ -1414,8 +1416,8 @@ function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 
             style={{
               left: `${orbX}%`,
               top: `${orbY}%`,
-              width: scene === 1 ? 12 : 7,
-              height: scene === 1 ? 12 : 7,
+              width: scene === 1 ? 11 : 7,
+              height: scene === 1 ? 11 : 7,
               background: orbColor,
               boxShadow: `0 0 8px ${orbColor}`,
             }}
@@ -1425,12 +1427,14 @@ function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 
               <path d={`M0,50 L0,34 L${28 + hillShift},21 L${60 + hillShift},33 L100,24 L100,50 Z`} fill="rgba(10,16,28,0.85)" />
             ) : scene === 1 ? (
               <path d={`M0,50 L0,32 Q${38 + hillShift},24 ${66 + hillShift},34 T100,30 L100,50 Z`} fill="rgba(28,12,22,0.88)" />
-            ) : (
+            ) : scene === 2 ? (
               <>
                 <rect x={16 + hillShift} y="16" width="14" height="34" fill="rgba(8,18,22,0.85)" />
                 <rect x={36 + hillShift} y="10" width="18" height="40" fill="rgba(10,24,28,0.9)" />
                 <rect x={60 + hillShift} y="20" width="16" height="30" fill="rgba(8,18,22,0.85)" />
               </>
+            ) : (
+              <path d={`M0,50 L0,30 L${22 + hillShift},18 L${48 + hillShift},29 L${76 + hillShift},16 L100,28 L100,50 Z`} fill="rgba(14,12,26,0.88)" />
             )}
           </svg>
         </div>
@@ -1442,9 +1446,10 @@ function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 
     <div className="space-y-1">
       <div className="relative h-[44px] w-full overflow-hidden rounded-lg border border-line-soft bg-surface-2">
         {mode === 'off' ? (
-          <div className="flex h-full items-center justify-between bg-surface-3/35 px-2.5">
-            <span className="text-[10.5px] text-ink-faint">Видео · без кадров</span>
-            <span className="font-mono text-[9.5px] text-ink-faint/70">0:12</span>
+          /* Как реально выглядит клип на таймлайне без ленты кадров:
+             приглушённый первый кадр видео на всю длину клипа. */
+          <div className="relative flex h-full w-full">
+            {renderScene(0, 0, 'off-0', true)}
           </div>
         ) : mode === 'scenes' ? (
           <div className="relative flex h-full w-full">
@@ -1457,34 +1462,34 @@ function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 
               { scene: 1, v: 2 },
               { scene: 2, v: 0 },
               { scene: 2, v: 1 },
+              { scene: 2, v: 2 },
+              { scene: 3, v: 0 },
+              { scene: 3, v: 1 },
+              { scene: 3, v: 2 },
             ].map((item, idx) => renderScene(item.scene, item.v, `s-${idx}`))}
             {/* Черты склеек ровно на границах сцен */}
-            <div className="pointer-events-none absolute inset-y-0 left-[37.5%] w-px bg-white/55" />
+            <div className="pointer-events-none absolute inset-y-0 left-[25%] w-px bg-white/55" />
+            <div className="pointer-events-none absolute inset-y-0 left-[50%] w-px bg-white/55" />
             <div className="pointer-events-none absolute inset-y-0 left-[75%] w-px bg-white/55" />
           </div>
         ) : (
           <div className="relative flex h-full w-full">
-            {/* Редкие кадры: соседние плитки повторяют ближайший опорный кадр, склеек нет */}
+            {/* Редкие кадры: всего несколько крупных опорных плиток без склеек */}
             {[
               { scene: 0, v: 0 },
-              { scene: 0, v: 0 },
-              { scene: 0, v: 0 },
-              { scene: 0, v: 0 },
               { scene: 1, v: 0 },
-              { scene: 1, v: 0 },
-              { scene: 2, v: 0 },
               { scene: 2, v: 0 },
             ].map((item, idx) => renderScene(item.scene, item.v, `r-${idx}`))}
           </div>
         )}
-        {mode !== 'off' && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/65 to-transparent px-2 py-0.5">
-            <span className="text-[9.5px] font-medium text-white/90">sample.mp4</span>
-            <span className="font-mono text-[9px] text-white/65">
-              {mode === 'scenes' ? 'склейки' : 'редко'} · {quality === 'low' ? '36 px' : '72 px'}
-            </span>
-          </div>
-        )}
+        <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/65 to-transparent px-2 py-0.5">
+          <span className="text-[9.5px] font-medium text-white/90">sample.mp4</span>
+          <span className="font-mono text-[9px] text-white/65">
+            {mode === 'off'
+              ? 'первый кадр'
+              : `${mode === 'scenes' ? 'склейки' : 'редко'} · ${quality === 'low' ? '36 px' : '72 px'}`}
+          </span>
+        </div>
       </div>
     </div>
   )

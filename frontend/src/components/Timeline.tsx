@@ -498,8 +498,9 @@ export function Timeline({
                 ) : (
                   <div className="h-full w-full animate-pulse-soft bg-surface-3/50" />
                 )}
-                {/* Белые границы ключевых кадров в режиме «Без сжатия»: показывают,
-                    где видео реально может обрезаться без перекодирования. */}
+                {/* Бирюзовые границы ключевых кадров в режиме «Без сжатия»: показывают,
+                    где видео реально может обрезаться без перекодирования, не сливаясь
+                    с белыми линиями смены кадра. */}
                 {keyframes && keyframes.length > 0 && (() => {
                   let activeCutKf: number | null = null
                   if (cutting && from > 0.05) {
@@ -535,8 +536,8 @@ export function Timeline({
                           key={m.t}
                           className={
                             m.active
-                              ? 'absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_4px_rgba(255,255,255,0.75)]'
-                              : 'absolute inset-y-0 w-px -translate-x-1/2 bg-white/70'
+                              ? 'absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#5ef0e2] shadow-[0_0_5px_rgba(22,156,145,0.85)]'
+                              : 'absolute inset-y-0 w-px -translate-x-1/2 bg-[#34d1c2]/75'
                           }
                           style={{ left: `${toRatio(m.t) * 100}%` }}
                         />

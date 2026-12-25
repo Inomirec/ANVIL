@@ -50,6 +50,8 @@ export function TrackHeads({
   onEmptyMenu,
   onMoveTrack,
   compact,
+  activeTrackId,
+  onSelectTrack,
 }: {
   tracks: ComposeTrack[]
   width: number
@@ -60,6 +62,8 @@ export function TrackHeads({
   onMenu: (event: React.MouseEvent, id: string) => void
   onEmptyMenu: (event: React.MouseEvent) => void
   onMoveTrack: (id: string, to: number) => void
+  activeTrackId?: string | null
+  onSelectTrack?: (id: string) => void
 }) {
   const updateTrack = useCompose((state) => state.updateTrack)
   const trackFx = useCompose((state) => state.trackFx)
@@ -70,6 +74,7 @@ export function TrackHeads({
   const carry = useRef<{ id: string; kind: 'video' | 'audio'; top: number } | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   const [dropRow, setDropRow] = useState<number | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   useEffect(() => {
     const move = (event: MouseEvent) => {
@@ -89,15 +94,20 @@ export function TrackHeads({
   }, [onWidth])
 
   // Нажали на колонку дорожки — это может быть и правка названия, и
-  // перетаскивание. Решаем по ходу мыши: сдвинулась по вертикали — тащим.
-  const pending = useRef<{ id: string; kind: 'video' | 'audio'; top: number; y: number } | null>(null)
+  // перетаскивание. Решаем по ходу мыши: сдвинулась по вертикали — тащим;
+  // отпустили без сдвига по названию — открываем поле ввода.
+  const pending = useRef<{
+    id: string
+    kind: 'video' | 'audio'
+    top: number
+    y: number
+    editName?: boolean
+  } | null>(null)
   useEffect(() => {
     const move = (event: MouseEvent) => {
       const held = pending.current
       if (!held || Math.abs(event.clientY - held.y) < DRAG_START) return
       pending.current = null
-      // Если нажимали в поле названия, оно успело получить фокус и начать
-      // выделение текста — снимаем и то, и другое.
       ;(document.activeElement as HTMLElement | null)?.blur?.()
       window.getSelection()?.removeAllRanges()
       carry.current = { id: held.id, kind: held.kind, top: held.top }
@@ -105,7 +115,9 @@ export function TrackHeads({
       setDropRow(tracks.findIndex((track) => track.id === held.id))
     }
     const up = () => {
+      const held = pending.current
       pending.current = null
+      if (held?.editName) setEditingId(held.id)
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -198,10 +210,15 @@ export function TrackHeads({
         // ему нужно больше: иначе от названия остаётся пара букв.
         const narrow = heightOf(track, compact) < 56
         const withLevel = width >= (narrow ? LEVEL_NARROW_FROM : LEVEL_FROM)
+        const active = activeTrackId === track.id
+        const editing = editingId === track.id
+        const defaultName = track.kind === 'audio' ? 'Звук' : 'Видео'
         return (
           <div
             key={track.id}
-            className={`relative flex cursor-grab items-center gap-1.5 overflow-hidden border-b border-line-soft pr-1.5 active:cursor-grabbing ${
+            className={`relative flex cursor-grab items-center gap-1.5 overflow-hidden border-b border-line-soft pr-1.5 transition-colors active:cursor-grabbing ${
+              active ? 'bg-black/25 shadow-[inset_0_1px_5px_rgba(0,0,0,0.5)] ring-1 ring-inset ring-black/45' : ''
+            } ${
               dragging === track.id || track.ghost ? 'opacity-50' : ''
             } ${
               dropRow === tracks.indexOf(track) && dragging && dragging !== track.id
@@ -215,15 +232,19 @@ export function TrackHeads({
             title="Потяните вверх или вниз, чтобы переставить дорожку"
             onMouseDown={(event) => {
               if (event.button !== 0) return
+              onSelectTrack?.(track.id)
               const target = event.target as HTMLElement
               if (target instanceof HTMLInputElement && target.type === 'range') return
-              if (!(target instanceof HTMLInputElement)) event.preventDefault()
+              if (target instanceof HTMLInputElement) return
+              const isName = Boolean(target.closest('[data-track-name="1"]'))
+              event.preventDefault()
               const box = event.currentTarget.parentElement?.getBoundingClientRect()
               pending.current = {
                 id: track.id,
                 kind: track.kind,
                 top: box?.top ?? 0,
                 y: event.clientY,
+                editName: isName,
               }
             }}
           >
@@ -250,19 +271,31 @@ export function TrackHeads({
                 }`}
               >
                 <div className={`flex min-w-0 items-center gap-1 ${narrow ? 'flex-1' : 'w-full'}`}>
-                  <input
-                    data-context-only-focused="1"
-                    value={track.name ?? ''}
-                    onChange={(event) => onRename(track.id, event.target.value)}
-                    onContextMenu={(event) => {
-                      if (document.activeElement === event.currentTarget) {
-                        event.stopPropagation()
-                      }
-                    }}
-                    placeholder={track.kind === 'audio' ? 'Звук' : 'Видео'}
-                    title="Название дорожки — нажмите, чтобы переименовать; потяните, чтобы переставить"
-                    className="min-w-0 flex-1 cursor-grab truncate bg-transparent text-[11.5px] text-ink outline-none placeholder:text-ink-faint/60 focus:cursor-text"
-                  />
+                  {editing ? (
+                    <input
+                      autoFocus
+                      value={track.name ?? ''}
+                      onChange={(event) => onRename(track.id, event.target.value)}
+                      onBlur={() => setEditingId(null)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === 'Escape') {
+                          event.preventDefault()
+                          setEditingId(null)
+                        }
+                      }}
+                      onContextMenu={(event) => event.stopPropagation()}
+                      placeholder={defaultName}
+                      className="min-w-0 flex-1 cursor-text truncate rounded bg-surface-2/80 px-1 text-[11.5px] text-ink outline-none ring-1 ring-accent/50 placeholder:text-ink-faint/60"
+                    />
+                  ) : (
+                    <span
+                      data-track-name="1"
+                      title="Название дорожки — нажмите ЛКМ, чтобы переименовать; потяните, чтобы переставить"
+                      className="min-w-0 flex-1 select-none truncate text-[11.5px] text-ink"
+                    >
+                      {track.name?.trim() || defaultName}
+                    </span>
+                  )}
                   {width >= BUTTONS_FROM && (
                     <TrackButtons
                       track={track}

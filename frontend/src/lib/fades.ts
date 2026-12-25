@@ -72,12 +72,12 @@ export function fadeClip(curve: FadeCurve | undefined, side: 'in' | 'out', sound
   return `polygon(${points.join(', ')}, 100% 0, 0 0)`
 }
 
-/** Линия кривой для значка: точки в квадрате 0…100, сверху — полная сила. */
-export function fadeLine(curve: FadeCurve, side: 'in' | 'out'): string {
+/** Линия кривой для значка и зоны перехода: точки в квадрате 0…100, сверху — полная сила. */
+export function fadeLine(curve: FadeCurve, side: 'in' | 'out', sound = false): string {
   const points: string[] = []
   for (let index = 0; index <= 20; index++) {
     const x = index / 20
-    const gain = side === 'in' ? fadeInGain(curve, x) : fadeOutGain(curve, 1 - x)
+    const gain = side === 'in' ? fadeInGain(curve, x, sound) : fadeOutGain(curve, 1 - x, sound)
     points.push(`${(x * 100).toFixed(1)},${((1 - gain) * 100).toFixed(1)}`)
   }
   return points.join(' ')
