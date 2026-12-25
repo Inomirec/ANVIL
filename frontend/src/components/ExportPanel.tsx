@@ -506,7 +506,7 @@ export function ExportPanel({
                   }`}
                 >
                   <span className="text-ink-faint">FPS:</span>
-                  <span className="font-mono tabular-nums text-ink">{fpsLabel(fpsCap || sourceFps)}</span>
+                  <span className={`font-mono tabular-nums ${fpsCap ? 'text-accent-soft' : 'text-ink-dim'}`}>{fpsLabel(fpsCap || sourceFps)}</span>
                   <ChevronDown size={12} className="text-ink-faint" />
                 </Dropdown>
               ) : undefined

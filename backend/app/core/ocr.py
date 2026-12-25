@@ -87,9 +87,9 @@ def _worker_script() -> Path:
 
 
 def _python_exe() -> str:
-    """Подменяет pythonw.exe на соседний python.exe, чтобы читать stdout/stderr."""
+    """Подменяет оконный интерпретатор (pythonw.exe / ANVIL.exe) на соседний python.exe, чтобы читать stdout/stderr."""
     exe = Path(sys.executable)
-    if exe.name.lower() == "pythonw.exe":
+    if exe.name.lower() != "python.exe":
         console = exe.with_name("python.exe")
         if console.is_file():
             return str(console)

@@ -376,7 +376,7 @@ export function Choice({
         value={value}
         options={options}
         onChange={onChange}
-        className="field flex w-full items-center gap-1 text-left text-[12.5px] hover:border-line"
+        className="field flex w-full items-center gap-1 text-left text-[12.5px] text-ink-dim hover:border-line hover:text-ink"
       >
         <span className="min-w-0 flex-1 truncate">
           {chosen?.short ?? chosen?.label ?? value}

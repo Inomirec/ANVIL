@@ -18,6 +18,7 @@ import contextlib
 import os
 import queue
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -211,6 +212,127 @@ def clicked_at() -> float | None:
     return None
 
 
+def _pad4(data: bytes) -> bytes:
+    rem = len(data) & 3
+    return data if rem == 0 else data + b"\x00" * (4 - rem)
+
+
+def _ver_node(key: str, val: bytes, wtype: int, children: bytes = b"") -> bytes:
+    key_u16 = (key + "\x00").encode("utf-16le")
+    header = _pad4(struct.pack("<HHH", 0, 0, wtype) + key_u16)
+    val_len = (len(val) // 2 if wtype == 1 else len(val)) if val else 0
+    body = _pad4(val) if val else b""
+    pad = b"\x00" * (len(header) - 6 - len(key_u16))
+    if children:
+        total = len(header) + len(body) + len(children)
+        return struct.pack("<HHH", total, val_len, wtype) + key_u16 + pad + body + children
+    total = len(header) + len(val)
+    return struct.pack("<HHH", total, val_len, wtype) + key_u16 + pad + val
+
+
+def _build_version_info(version: str) -> bytes:
+    nums = [int(x) for x in (version.split(".") + ["0", "0", "0", "0"])[:4] if x.isdigit()]
+    while len(nums) < 4:
+        nums.append(0)
+    ms = (nums[0] << 16) | nums[1]
+    ls = (nums[2] << 16) | nums[3]
+    fixed = struct.pack(
+        "<13I",
+        0xFEEF04BD, 0x00010000, ms, ls, ms, ls,
+        0x3F, 0, 0x00040004, 1, 0, 0, 0,
+    )
+    ver_str = ".".join(str(n) for n in nums)
+    entries = [
+        ("CompanyName", APP_NAME),
+        ("FileDescription", APP_NAME),
+        ("FileVersion", ver_str),
+        ("InternalName", APP_NAME),
+        ("OriginalFilename", f"{APP_NAME}.exe"),
+        ("ProductName", APP_NAME),
+        ("ProductVersion", ver_str),
+    ]
+    strings = b"".join(_pad4(_ver_node(k, (v + "\x00").encode("utf-16le"), 1)) for k, v in entries)
+    str_table = _ver_node("040904b0", b"", 1, strings)
+    str_file_info = _ver_node("StringFileInfo", b"", 1, _pad4(str_table))
+    var_node = _ver_node("Translation", struct.pack("<HH", 0x0409, 0x04B0), 0)
+    var_file_info = _ver_node("VarFileInfo", b"", 1, _pad4(var_node))
+    return _ver_node("VS_VERSION_INFO", fixed, 0, _pad4(str_file_info) + _pad4(var_file_info))
+
+
+def _brand_exe(target: Path, ico_path: Path, version: str) -> None:
+    """Прописывает копии pythonw.exe имя «ANVIL» и иконку программы, чтобы
+    в Диспетчере задач Windows процесс отображался как ANVIL, а не Python."""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    k32.BeginUpdateResourceW.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
+    k32.BeginUpdateResourceW.restype = ctypes.c_void_p
+    k32.UpdateResourceW.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_uint16, ctypes.c_char_p, ctypes.c_uint32,
+    ]
+    k32.UpdateResourceW.restype = ctypes.c_int
+    k32.EndUpdateResourceW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    k32.EndUpdateResourceW.restype = ctypes.c_int
+
+    handle = k32.BeginUpdateResourceW(str(target), 0)
+    if not handle:
+        raise OSError(f"BeginUpdateResourceW failed: {ctypes.GetLastError()}")
+    try:
+        ver = _build_version_info(version)
+        if not k32.UpdateResourceW(handle, 16, 1, 0, ver, len(ver)):
+            raise OSError(f"UpdateResourceW VERSION failed: {ctypes.GetLastError()}")
+        if ico_path.is_file():
+            raw = ico_path.read_bytes()
+            _, rtype, count = struct.unpack_from("<HHH", raw, 0)
+            if rtype == 1 and count > 0:
+                grp = bytearray(struct.pack("<HHH", 0, 1, count))
+                for idx in range(count):
+                    w, h_px, colors, res, planes, bitcount, size, offset = struct.unpack_from(
+                        "<BBBBHHII", raw, 6 + idx * 16
+                    )
+                    icon_id = idx + 1
+                    img_data = raw[offset : offset + size]
+                    k32.UpdateResourceW(handle, 3, icon_id, 0, img_data, len(img_data))
+                    grp += struct.pack("<BBBBHHIH", w, h_px, colors, res, planes, bitcount, size, icon_id)
+                k32.UpdateResourceW(handle, 14, 1, 0, bytes(grp), len(grp))
+    except Exception:
+        k32.EndUpdateResourceW(handle, 1)
+        raise
+    if not k32.EndUpdateResourceW(handle, 0):
+        raise OSError(f"EndUpdateResourceW failed: {ctypes.GetLastError()}")
+
+
+def branded_python(folder: Path, pythonw: Path) -> Path:
+    """Возвращает копию pythonw.exe под именем ANVIL.exe рядом с ним.
+
+    Если файл уже актуален — просто возвращает его за 0 мс. Если занят
+    работающей копией — тоже безопасно использует его как есть.
+    """
+    if os.name != "nt" or not pythonw.is_file():
+        return pythonw
+    target = pythonw.with_name(f"{APP_NAME}.exe")
+    ico = folder / "assets" / "icon.ico"
+    version = read_version(folder) or "2.1.1"
+    stamp_file = pythonw.with_name(f".{APP_NAME.lower()}-brand")
+    try:
+        py_st = pythonw.stat()
+        ico_mtime = ico.stat().st_mtime_ns if ico.is_file() else 0
+        expected = f"{version}|{py_st.st_size}|{py_st.st_mtime_ns}|{ico_mtime}"
+        if target.is_file() and stamp_file.is_file() and stamp_file.read_text("utf-8").strip() == expected:
+            return target
+        tmp = pythonw.with_name(f".{APP_NAME}.tmp.exe")
+        shutil.copy2(pythonw, tmp)
+        _brand_exe(tmp, ico, version)
+        os.replace(tmp, target)
+        stamp_file.write_text(expected, encoding="utf-8")
+        return target
+    except OSError:
+        with contextlib.suppress(OSError):
+            pythonw.with_name(f".{APP_NAME}.tmp.exe").unlink(missing_ok=True)
+        return target if target.is_file() else pythonw
+
+
 def start_app(folder: Path, extra: list[str] | None = None) -> None:
     """Открывает саму программу, передавая ей наши аргументы.
 
@@ -218,6 +340,7 @@ def start_app(folder: Path, extra: list[str] | None = None) -> None:
     и без передачи дальше он бы просто потерялся.
     """
     python = installed_python(folder) or folder / "runtime" / "pythonw.exe"
+    runner = branded_python(folder, python)
     env = os.environ.copy()
     # Программа пишет в журнал, через сколько после запуска ANVIL.exe
     # открылся интерфейс, — с распаковкой запускалки, которой ей не видно.
@@ -225,7 +348,7 @@ def start_app(folder: Path, extra: list[str] | None = None) -> None:
     if started:
         env["SGH_CLICKED_AT"] = f"{started:.3f}"
     subprocess.Popen(
-        [str(python), str(folder / "backend" / "run.py"), "--window", *(extra or [])],
+        [str(runner), str(folder / "backend" / "run.py"), "--window", *(extra or [])],
         cwd=str(folder),
         env=env,
         creationflags=CREATE_NO_WINDOW,

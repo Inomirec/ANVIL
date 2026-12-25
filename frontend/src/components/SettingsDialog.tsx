@@ -1100,7 +1100,7 @@ function MicPicker() {
             setDevice(value)
             savePrefs({ micDevice: value })
           }}
-          className="field flex w-full items-center justify-between gap-2 text-left"
+          className="field flex w-full items-center justify-between gap-2 text-left text-ink-dim hover:text-ink"
         >
           <span className="truncate">{shown}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
@@ -1209,7 +1209,7 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
             setDoomed(false)
             void onPatch({ speech: { model: value } }).then(() => refreshSpeech())
           }}
-          className="field flex w-full items-center justify-between gap-2 text-left"
+          className="field flex w-full items-center justify-between gap-2 text-left text-ink-dim hover:text-ink"
         >
           <span className="truncate">{chosen.label}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />

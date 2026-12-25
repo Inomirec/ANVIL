@@ -410,6 +410,16 @@ def ejs_mismatch() -> tuple[str | None, str, str] | None:
     return installed, required, f"yt-dlp-ejs{op}{required}"
 
 
+def _console_python() -> str:
+    """Соседний python.exe (с консольным выводом), если процесс запущен под pythonw.exe / ANVIL.exe."""
+    exe = Path(sys.executable)
+    if exe.name.lower() != "python.exe":
+        console = exe.with_name("python.exe")
+        if console.is_file():
+            return str(console)
+    return str(exe)
+
+
 async def repair_ytdlp_ejs() -> tuple[bool, str]:
     """Доустанавливает совместимый ``yt-dlp-ejs`` для текущего ``yt-dlp``."""
     mismatch = ejs_mismatch()
@@ -417,7 +427,7 @@ async def repair_ytdlp_ejs() -> tuple[bool, str]:
         return True, "yt-dlp-ejs уже совместим с yt-dlp"
     _, _, spec = mismatch
     args = [
-        sys.executable, "-m", "pip", "install", "--upgrade",
+        _console_python(), "-m", "pip", "install", "--upgrade",
         "--no-warn-script-location", spec,
     ]
     proc = await asyncio.create_subprocess_exec(
@@ -446,7 +456,7 @@ async def upgrade_downloader(tool: str) -> tuple[bool, str]:
     else:
         package = upgrade_package(tool)
         args = [
-            sys.executable, "-m", "pip", "install", "--upgrade",
+            _console_python(), "-m", "pip", "install", "--upgrade",
             "--no-warn-script-location", package,
         ]
 

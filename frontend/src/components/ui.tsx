@@ -151,7 +151,7 @@ export function Toggle({
         />
       </button>
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium leading-tight text-ink">{label}</span>
+        <span className="block text-[13px] font-medium leading-tight text-ink-dim">{label}</span>
         {hint && !quiet && (
           <span className="mt-0.5 block text-[11px] leading-snug text-ink-faint">{hint}</span>
         )}
@@ -302,7 +302,7 @@ export function Select<T extends string>({
     <div title={hintTitle}>
       {label && <span className="label">{label}</span>}
       <select
-        className="field cursor-pointer"
+        className="field cursor-pointer text-ink-dim"
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value as T)}

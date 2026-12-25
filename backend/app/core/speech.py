@@ -208,7 +208,7 @@ def _gigaam_worker() -> Path:
 
 def _python_exe() -> str:
     exe = Path(sys.executable)
-    if exe.name.lower() == "pythonw.exe":
+    if exe.name.lower() != "python.exe":
         console = exe.with_name("python.exe")
         if console.is_file():
             return str(console)
