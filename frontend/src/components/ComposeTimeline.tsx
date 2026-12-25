@@ -887,6 +887,7 @@ export function ComposeTimeline({
           const row = rowAt(current.clientY!)
           const track = state.tracks[row]
           if (track) {
+            setActiveTrackId(track.id)
             const hits = track.clips.filter((clip) => at >= clip.start && at <= clip.start + clip.duration)
             const hit =
               hits.find((clip) => state.selected.includes(clip.id)) ??
@@ -2325,6 +2326,8 @@ export function ComposeTimeline({
           <PlayheadLine
             scale={scale}
             onGrab={(event) => {
+              const hitTrack = useCompose.getState().tracks[rowAt(event.clientY)]
+              if (hitTrack) setActiveTrackId(hitTrack.id)
               drag.current = {
                 kind: 'playhead',
                 fromX: event.clientX,

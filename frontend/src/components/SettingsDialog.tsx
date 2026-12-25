@@ -360,7 +360,7 @@ export function SettingsDialog({
         <div className="grid min-w-0 flex-1">
           <div className={`grid content-start gap-7 ${panel('main')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'main'}>
             <div className="space-y-7">
-            <Section title="Обновление программы">
+            <Section title="Версия программы">
               <AppVersionRow open={open} currentFallback={status?.version} />
             </Section>
 

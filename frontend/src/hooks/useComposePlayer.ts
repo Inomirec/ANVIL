@@ -385,7 +385,9 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
 
   const graph = useCallback((): Graph => {
     if (!audio.current) {
-      const ctx = new AudioContext()
+      // Буфер режима playback спасает от «роботизированного» треска в первые
+      // секунды, когда процессор резко нагружается сборкой следующего куска.
+      const ctx = new AudioContext({ latencyHint: 'playback' })
       const splitter = ctx.createChannelSplitter(2)
       const left = ctx.createAnalyser()
       const right = ctx.createAnalyser()
@@ -878,9 +880,9 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       return
     }
     setPreparing(false)
-    // Звук — с того же мгновения, что и видео; дальше видео подстраивается
-    // под звук.
-    const begin = ctx.currentTime + 0.02
+    // Звук — с небольшим запасом на пробуждение аудиокарты, чтобы не хрипело
+    // в первую долю секунды; дальше видео подстраивается под звук.
+    const begin = ctx.currentTime + 0.05
     current.current = { chunk: first, index, begin, offset, source: sound(first, begin, offset) }
     reveal(index)
     state.moveHead(at)
@@ -987,14 +989,17 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
   const startRef = useRef(start)
   startRef.current = start
 
-  // Сменили частоту просмотра — собранные куски в прежней частоте больше не
-  // «готовы»: полоска на линейке и выбор первого куска смотрят на них.
+  // Сменили частоту просмотра или кодирование на видеокарте — собранные
+  // куски в прежнем режиме больше не «готовы».
   useEffect(() => {
     let half = loadPrefs().composeHalfFps === true
+    let gpu = loadPrefs().composeGpuPreview === true
     return onPrefs(() => {
-      const now = loadPrefs().composeHalfFps === true
-      if (now === half) return
-      half = now
+      const nowHalf = loadPrefs().composeHalfFps === true
+      const nowGpu = loadPrefs().composeGpuPreview === true
+      if (nowHalf === half && nowGpu === gpu) return
+      half = nowHalf
+      gpu = nowGpu
       usePreviewReady.getState().clear()
     })
   }, [])

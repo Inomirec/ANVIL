@@ -217,7 +217,7 @@ export function TrackHeads({
           <div
             key={track.id}
             className={`relative flex cursor-grab items-center gap-1.5 overflow-hidden border-b border-line-soft pr-1.5 transition-colors active:cursor-grabbing ${
-              active ? 'bg-black/25 shadow-[inset_0_1px_5px_rgba(0,0,0,0.5)] ring-1 ring-inset ring-black/45' : ''
+              active ? 'bg-black/10 shadow-[inset_0_1px_3px_rgba(0,0,0,0.28)] ring-1 ring-inset ring-black/20' : ''
             } ${
               dragging === track.id || track.ghost ? 'opacity-50' : ''
             } ${
@@ -291,7 +291,7 @@ export function TrackHeads({
                     <span
                       data-track-name="1"
                       title="Название дорожки — нажмите ЛКМ, чтобы переименовать; потяните, чтобы переставить"
-                      className="min-w-0 flex-1 select-none truncate text-[11.5px] text-ink"
+                      className="min-w-0 flex-1 select-none truncate text-[11.5px] text-ink-dim"
                     >
                       {track.name?.trim() || defaultName}
                     </span>
