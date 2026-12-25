@@ -47,6 +47,20 @@ DRAFT_CODEC = [
     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
 ]
 
+
+def draft_codec(use_gpu: bool = False) -> list[str]:
+    """Кодек черновика просмотра: процессор или аппаратный H.264 на видеокарте."""
+    if not use_gpu:
+        return DRAFT_CODEC
+    hw = binaries.hardware_codec("h264")
+    if hw == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "25", "-b:v", "0", "-pix_fmt", "yuv420p"]
+    if hw == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "25", "-pix_fmt", "yuv420p"]
+    if hw == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "25", "-qp_p", "25", "-pix_fmt", "yuv420p"]
+    return DRAFT_CODEC
+
 #: Пометка цвета готового видео: все куски и итог — одинаково, bt709.
 COLOUR_TAGS = [
     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",

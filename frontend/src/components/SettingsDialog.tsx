@@ -628,7 +628,7 @@ export function SettingsDialog({
               <TimelineFrames />
             </Section>
             <Section title="Просмотр монтажа">
-              <PreviewOptions />
+              <PreviewOptions gpu={gpu} />
             </Section>
 
             </div>
@@ -1664,9 +1664,10 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
   )
 }
 
-function PreviewOptions() {
+function PreviewOptions({ gpu }: { gpu: boolean }) {
   const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
   const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
+  const [gpuPreview, setGpuPreview] = useState(() => loadPrefs().composeGpuPreview === true)
   const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
   // Описания — в подсказках: с ними глава не влезала в окно 1150 × 720.
   return (
@@ -1690,6 +1691,17 @@ function PreviewOptions() {
         label="Просмотр в половинной частоте кадров"
         hint="Монтаж в 60 кадров в секунду смотрится в 30 (50 — в 25): просмотр собирается быстрее и реже встаёт на слабом компьютере. Готовый файл, кадр под иглой и снимок — в частоте проекта. Проекты в 30 кадров и меньше смотрятся как есть"
       />
+      {gpu && (
+        <Toggle
+          checked={gpuPreview}
+          onChange={(value) => {
+            setGpuPreview(value)
+            savePrefs({ composeGpuPreview: value })
+          }}
+          label="Ускорять предпросмотр видеокартой"
+          hint="Сжатие кусков предпросмотра переносится на видеокарту — это разгружает процессор при сложных эффектах и почти вдвое уменьшает размер временных файлов. Сами видеофильтры и наложения слоёв по-прежнему считает процессор"
+        />
+      )}
       <Toggle
         checked={stereoWave}
         onChange={(value) => {

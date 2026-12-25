@@ -115,15 +115,6 @@ def _run(args: argparse.Namespace) -> None:
         print(f"ANVIL_GIGAAM_PROGRESS {frac:.4f}", file=sys.stderr, flush=True)
 
     transcript = segments_to_transcript(collected)
-    # Silero VAD и RNNT-метки слегка запаздывают относительно начала звучания
-    # речи (примерно 1–2 кадра): сдвигаем начало слова чуть раньше, не залезая
-    # на предыдущее.
-    prev_end = 0.0
-    for item in transcript["words"]:
-        shifted = round(max(prev_end, item["start"] - 0.05), 3)
-        item["start"] = shifted
-        item["end"] = round(max(item["end"], shifted), 3)
-        prev_end = item["end"]
     Path(args.output).write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
     print("ANVIL_GIGAAM_PROGRESS 1.0000", file=sys.stderr, flush=True)
 

@@ -163,7 +163,7 @@ _STYLE_PROMPTS = {
 }
 
 #: На сколько DTW отстаёт от начала голоса (см. начало файла).
-_DTW_LAG = 0.16
+_DTW_LAG = 0.12
 
 #: Одна расшифровка за раз: две модели сразу не влезут в память видеокарты.
 _lock = asyncio.Lock()
@@ -609,6 +609,85 @@ async def _transcribe_gigaam(ctx: Any, item: Model, sound: Path, out_json: Path)
     return json.loads(out_json.read_text("utf-8"))
 
 
+def _snap_to_voice_onset(sound: Path, words: list[dict[str, Any]]) -> None:
+    """Подтягивает начало фраз к реальному появлению голоса в WAV-дорожке.
+
+    Модели распознавания (Whisper DTW и GigaAM+Silero) порой отмечают начало
+    фразы на 1–3 кадра позже первого слога. Вместо слепого сдвига всех слов
+    влево проверяем реальную энергию звука (RMS по окнам 10 мс):
+    - если прямо перед меткой тишина — метку НЕ трогаем (никогда не сдвигаем
+      субтитр в тишину);
+    - если голос уже звучит до метки — шагаем назад до границы речи (не более
+      0.18 с и не залезая на предыдущее слово).
+    """
+    if not words or not sound.is_file():
+        return
+    import array
+    import math
+    import wave as _wave
+
+    try:
+        with _wave.open(str(sound), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getnchannels() != 1:
+                return
+            sr = wf.getframerate() or 16000
+            raw = wf.readframes(wf.getnframes())
+    except OSError:
+        return
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if not samples:
+        return
+
+    bin_sec = 0.01  # 10 мс на шаг (~1/4 кадра при 24 fps)
+    step = max(1, int(round(sr * bin_sec)))
+    n_bins = len(samples) // step
+    if n_bins < 4:
+        return
+
+    rms: list[float] = []
+    for i in range(n_bins):
+        base = i * step
+        acc = 0.0
+        for s in samples[base : base + step]:
+            acc += s * s
+        rms.append(math.sqrt(acc / step))
+
+    # Уровень фонового шума: 15-й перцентиль энергии по дорожке.
+    ordered = sorted(rms)
+    noise_floor = max(120.0, ordered[int(len(ordered) * 0.15)])
+    max_back_bins = int(round(0.18 / bin_sec))
+
+    prev_end = 0.0
+    for idx, word in enumerate(words):
+        start = float(word.get("start", 0.0))
+        end = float(word.get("end", start))
+        is_phrase_start = idx == 0 or (start - prev_end) >= 0.15
+        if is_phrase_start:
+            b0 = min(n_bins - 1, max(0, int(start / bin_sec)))
+            b1 = min(n_bins, max(b0 + 1, int(min(end, start + 0.35) / bin_sec)))
+            phrase_peak = max(rms[b0:b1], default=0.0)
+            thresh = max(noise_floor * 2.5, phrase_peak * 0.08)
+            # Сдвигаем только если прямо перед меткой реально уже есть звук.
+            if phrase_peak > noise_floor * 2.0 and b0 > 0 and rms[b0 - 1] >= thresh:
+                min_bin = max(0, int(math.ceil(prev_end / bin_sec)), b0 - max_back_bins)
+                cur = b0 - 1
+                while cur > min_bin:
+                    if rms[cur - 1] >= thresh:
+                        cur -= 1
+                    elif cur - 1 > min_bin and rms[cur - 2] >= thresh * 1.4:
+                        # Короткий 10-мс провал внутри глухого согласного.
+                        cur -= 2
+                    else:
+                        break
+                snapped = round(max(prev_end, cur * bin_sec), 3)
+                if snapped < start:
+                    word["start"] = snapped
+                    word["end"] = round(max(end, snapped), 3)
+        prev_end = float(word.get("end", end))
+
+
 async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
     item = model()
     if item is None:
@@ -624,7 +703,9 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
             "-map", "0:a:0", "-ac", "1", "-ar", "16000", str(sound),
         ], "ffmpeg не смог достать звук")
         if item.backend == "gigaam":
-            return await _transcribe_gigaam(ctx, item, sound, folder / "out.json")
+            result = await _transcribe_gigaam(ctx, item, sound, folder / "out.json")
+            await asyncio.to_thread(_snap_to_voice_onset, sound, result.get("words", []))
+            return result
         program = engine()
         if program is None:
             raise RuntimeError("Движок Whisper не установлен")
@@ -654,6 +735,7 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
         await _run(ctx, args, "Распознавание не удалось", progress=True, total_sec=total_sec)
         result = _read(folder / "out.json")
         if not _looped(result["segments"]):
+            await asyncio.to_thread(_snap_to_voice_onset, sound, result.get("words", []))
             return result
         # Модель всё же сорвалась в повтор одной фразы по кругу. Заново — без
         # прошлого текста (`-mc 0`): петель так не бывает, но теряются знаки
@@ -664,7 +746,9 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
         index = fallback.index("-mc")
         fallback[index + 1] = "0"
         await _run(ctx, fallback, "Распознавание не удалось", progress=True, total_sec=total_sec)
-        return _read(folder / "out.json")
+        result = _read(folder / "out.json")
+        await asyncio.to_thread(_snap_to_voice_onset, sound, result.get("words", []))
+        return result
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

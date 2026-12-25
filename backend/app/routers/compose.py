@@ -243,7 +243,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
     # запаса куски, собранные прежней (с пропавшим кадром на стыке).
     stamp = (
         f"{_DRAFT_VERSION}|{_draft_contents(project, at, span)}|"
-        f"{at:.3f}|{span:.3f}|{request.height}|{int(request.compare)}"
+        f"{at:.3f}|{span:.3f}|{request.height}|{int(request.compare)}|{int(request.use_gpu)}"
     )
     key = hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:20]
     target = _draft_dir() / f"{key}.mp4"
@@ -267,33 +267,46 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
             else:
                 width = round(request.height * project.width / project.height)
                 await compose.prepare_fills(project, width, request.height, at=at, span=span)
-                args = compose.build_segment(
-                    project, target, at=at, span=span,
-                    width=width, height=request.height, preview=True,
-                    compare=request.compare,
-                )
-                process = await asyncio.create_subprocess_exec(
-                    *args,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
-                    creationflags=binaries.CREATE_NO_WINDOW,
-                    env=binaries.subprocess_env(),
-                )
-                # Окно отозвало запрос посреди сборки — останавливаем ffmpeg.
-                async def watch() -> None:
-                    while process.returncode is None:
-                        await asyncio.sleep(0.25)
-                        if await http.is_disconnected():
-                            with contextlib.suppress(ProcessLookupError):
-                                process.kill()
-                            return
 
-                watcher = asyncio.create_task(watch())
-                try:
-                    _, err = await process.communicate()
-                finally:
-                    watcher.cancel()
-                if process.returncode != 0 or not target.exists():
+                async def _encode_draft(codec_args: list[str]) -> tuple[int, bytes]:
+                    args = compose.build_segment(
+                        project, target, at=at, span=span,
+                        width=width, height=request.height, preview=True,
+                        compare=request.compare, codec=codec_args,
+                    )
+                    proc = await asyncio.create_subprocess_exec(
+                        *args,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.PIPE,
+                        creationflags=binaries.CREATE_NO_WINDOW,
+                        env=binaries.subprocess_env(),
+                    )
+                    async def watch() -> None:
+                        while proc.returncode is None:
+                            await asyncio.sleep(0.25)
+                            if await http.is_disconnected():
+                                with contextlib.suppress(ProcessLookupError):
+                                    proc.kill()
+                                return
+
+                    watcher = asyncio.create_task(watch())
+                    try:
+                        _, err_out = await proc.communicate()
+                    finally:
+                        watcher.cancel()
+                    return proc.returncode or 0, err_out
+
+                chosen_codec = await asyncio.to_thread(compose.draft_codec, request.use_gpu)
+                rc, err = await _encode_draft(chosen_codec)
+                # Если аппаратное кодирование черновика не прошло (например,
+                # заняты сессии видеокарты или редкий размер кадра) — тихо
+                # повторяем на процессоре, чтобы просмотр не обрывался.
+                if (rc != 0 or not target.exists()) and chosen_codec is not compose.DRAFT_CODEC:
+                    target.unlink(missing_ok=True)
+                    if not await http.is_disconnected():
+                        rc, err = await _encode_draft(compose.DRAFT_CODEC)
+
+                if rc != 0 or not target.exists():
                     target.unlink(missing_ok=True)
                     if await http.is_disconnected():
                         raise HTTPException(409, "Кусок больше не нужен")

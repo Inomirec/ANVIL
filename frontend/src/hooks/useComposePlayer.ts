@@ -469,6 +469,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
           total: useCompose.getState().duration(),
           height: previewHeight(asked === 'auto' ? height.current : asked),
           compare: compareRef.current,
+          useGpu: loadPrefs().composeGpuPreview === true,
           },
           signal ?? aborter.current.signal,
         )
