@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,6 +91,28 @@ class Scenes:
         }
 
 
+@dataclass
+class _Inflight:
+    """Промежуточное состояние сборки ленты кадров: отдаёт уже готовые
+    кадры слева направо, пока ffmpeg продолжает читать ролик."""
+
+    tile_width: int
+    tile_height: int
+    columns: int
+    fps: float
+    duration: float
+    partial_sprite: Path
+    times: list[float] = field(default_factory=list)
+    cuts: list[int] = field(default_factory=list)
+    version: int = 0
+    error: str | None = None
+
+
+_inflight: dict[str, _Inflight] = {}
+_tasks: dict[str, asyncio.Task[Scenes | None]] = {}
+_empty: set[str] = set()
+
+
 def cache_dir() -> Path:
     return data_dir() / "scenes"
 
@@ -126,16 +150,83 @@ def cached(source: Path, height: int = TILE_HEIGHT) -> Scenes | None:
     return _load(cache_dir() / f"{_key(source, height)}.jpg")
 
 
-async def _run(args: list[str]) -> tuple[int, str]:
+def partial_sprite(source: Path, size: str = "normal") -> Path | None:
+    """Путь к промежуточному (или уже готовому) спрайту кадров."""
+    tile_height, _ = SIZES.get(size, SIZES["normal"])
+    sprite = cache_dir() / f"{_key(source, tile_height)}.jpg"
+    if sprite.exists():
+        return sprite
+    inf = _inflight.get(str(sprite))
+    if inf and inf.partial_sprite.exists():
+        return inf.partial_sprite
+    return None
+
+
+def start_or_status(source: Path, size: str = "normal") -> tuple[Scenes | None, _Inflight | None, bool]:
+    """Возвращает `(готовые, прогресс, пусто)`: запускает сборку в фоне, если ещё не идёт."""
+    tile_height, _ = SIZES.get(size, SIZES["normal"])
+    sprite = cache_dir() / f"{_key(source, tile_height)}.jpg"
+    ready = _load(sprite)
+    if ready:
+        return ready, None, False
+
+    key = str(sprite)
+    if key in _empty:
+        return None, None, True
+
+    task = _tasks.get(key)
+    if task is None or task.done():
+        if task is not None and task.done() and not task.cancelled():
+            exc = task.exception()
+            _tasks.pop(key, None)
+            if exc is not None:
+                inf = _inflight.pop(key, None)
+                if inf is not None:
+                    inf.error = str(exc)
+                    return None, inf, False
+                raise RuntimeError(str(exc)) from exc
+            ready = _load(sprite)
+            if ready:
+                return ready, None, False
+            return None, None, True
+        task = asyncio.create_task(build(source, size))
+        _tasks[key] = task
+        task.add_done_callback(lambda _t, k=key: _tasks.pop(k, None) if _tasks.get(k) is _t else None)
+
+    return None, _inflight.get(key), False
+
+
+async def _tile_frames(work: Path, count: int, wide: int, dest: Path, quality: int = 4) -> int:
+    """Склеивает первые `count` кадров `f%05d.jpg` в одну сетку JPEG через ffmpeg.
+    Пишет во временный файл и атомарно заменяет `dest`. Возвращает число столбцов."""
+    if count <= 0:
+        return 0
+    cols = min(wide, count)
+    rows = (count + wide - 1) // wide
+    tmp = dest.with_name(dest.stem + ".tmp.jpg")
     process = await asyncio.create_subprocess_exec(
-        *args,
+        binaries.ffmpeg(),
+        "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+        "-framerate", "1",
+        "-i", str(work / "f%05d.jpg"),
+        "-vf", f"trim=end_frame={count},tile={cols}x{rows}:padding=0:margin=0",
+        "-frames:v", "1",
+        "-q:v", str(quality),
+        str(tmp),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
         creationflags=binaries.BACKGROUND,
         env=binaries.subprocess_env(),
     )
     _, err = await process.communicate()
-    return process.returncode or 0, err.decode("utf-8", "replace")
+    if process.returncode != 0 or not tmp.exists():
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return 0
+    os.replace(tmp, dest)
+    return cols
 
 
 async def build(source: Path, size: str = "normal") -> Scenes | None:
@@ -151,7 +242,8 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
     if ready:
         return ready
 
-    lock = _locks.setdefault(str(sprite), asyncio.Lock())
+    key = str(sprite)
+    lock = _locks.setdefault(key, asyncio.Lock())
     async with lock:
         ready = _load(sprite)
         if ready:
@@ -160,6 +252,7 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
         info = await probe(source)
         video = info.video
         if not video or not video.width or not video.height or not info.duration:
+            _empty.add(key)
             return None
         duration = info.duration
         fps = video.fps or 25.0
@@ -172,10 +265,22 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
         # двух третях: 33 минуты аниме упирались в 1500 кадров к 22-й минуте,
         # и дальше дорожка тянула последний кадр.
         gap = max(MIN_SCENE, duration / (limit * 0.85))
+        wide = COLUMNS // 2 if large else COLUMNS
 
         work = cache_dir() / f"{sprite.stem}-frames"
+        partial = cache_dir() / f"{sprite.stem}.partial.jpg"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True, exist_ok=True)
+        inflight = _Inflight(
+            tile_width=tile_width,
+            tile_height=tile_height,
+            columns=wide,
+            fps=fps,
+            duration=duration,
+            partial_sprite=partial,
+        )
+        _inflight[key] = inflight
+
         try:
             chain = (
                 f"scale={tile_width}:{tile_height}:flags=fast_bilinear,"
@@ -183,8 +288,37 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                 f"+gte(t-prev_selected_t\\,{step:.3f})',"
                 "metadata=print:key=lavfi.scene_score,showinfo"
             )
+            times: list[float] = []
+            scores: list[float] = []
+            cuts: list[int] = []
+            last_cut = 0.0
+            pending = 0.0
+            tail_lines: list[str] = []
+            last_flush = time.monotonic()
+            last_flushed_count = 0
+
+            async def flush_partial() -> None:
+                nonlocal last_flush, last_flushed_count
+                if len(times) <= last_flushed_count:
+                    return
+                # Берём на 1 кадр меньше самого свежего, пока ffmpeg пишет в него,
+                # и проверяем, что файл уже лежит на диске.
+                safe_count = max(1, len(times) - 1) if len(times) > 1 else 1
+                while safe_count > last_flushed_count and not (work / f"f{safe_count:05d}.jpg").exists():
+                    safe_count -= 1
+                if safe_count <= last_flushed_count:
+                    return
+                cols = await _tile_frames(work, safe_count, wide, partial, quality=6)
+                if cols > 0:
+                    inflight.columns = cols
+                    inflight.times = times[:safe_count]
+                    inflight.cuts = [c for c in cuts if c < safe_count]
+                    inflight.version += 1
+                    last_flushed_count = safe_count
+                    last_flush = time.monotonic()
+
             async with _gate:
-                code, log = await _run([
+                process = await asyncio.create_subprocess_exec(
                     binaries.ffmpeg(),
                     "-hide_banner", "-nostdin", "-loglevel", "info", "-y",
                     "-i", str(source),
@@ -194,57 +328,73 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                     "-frames:v", str(limit),
                     "-q:v", "4",
                     str(work / "f%05d.jpg"),
-                ])
-            if code != 0:
-                raise RuntimeError(log.strip().splitlines()[-1] if log.strip() else "ffmpeg не смог прочитать ролик")
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=binaries.BACKGROUND,
+                    env=binaries.subprocess_env(),
+                )
+                assert process.stderr is not None
+                while True:
+                    raw = await process.stderr.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    tail_lines.append(line)
+                    if len(tail_lines) > 12:
+                        tail_lines.pop(0)
 
-            # На каждый выбранный кадр ffmpeg пишет строку с оценкой, затем
-            # строку с временем — идут парами и по порядку.
-            times: list[float] = []
-            scores: list[float] = []
-            pending = 0.0
-            for line in log.splitlines():
-                score = _SCORE.search(line)
-                if score:
-                    pending = float(score.group(1))
-                    continue
-                if "Parsed_showinfo" in line and " n:" in line:
-                    moment = _SHOWINFO.search(line)
-                    if moment:
-                        times.append(float(moment.group(1)))
-                        scores.append(pending)
-                        pending = 0.0
+                    score = _SCORE.search(line)
+                    if score:
+                        pending = float(score.group(1))
+                        continue
+                    if "Parsed_showinfo" in line and " n:" in line:
+                        moment = _SHOWINFO.search(line)
+                        if moment:
+                            t = float(moment.group(1))
+                            idx = len(times)
+                            times.append(t)
+                            scores.append(pending)
+                            if idx == 0:
+                                last_cut = t
+                            elif pending > THRESHOLD and t - last_cut >= MIN_SCENE:
+                                cuts.append(idx)
+                                last_cut = t
+                            pending = 0.0
+
+                            now = time.monotonic()
+                            # Первые пару кадров отдаём почти сразу, дальше раз в ~1.1 с.
+                            if (
+                                (last_flushed_count == 0 and len(times) >= 4)
+                                or (now - last_flush >= 1.1 and len(times) - last_flushed_count >= 4)
+                            ):
+                                await flush_partial()
+
+                code = await process.wait()
+
+            if code != 0:
+                msg = tail_lines[-1] if tail_lines else "ffmpeg не смог прочитать ролик"
+                raise RuntimeError(msg)
 
             count = len(list(work.glob("f*.jpg")))
             times = times[:count]
+            cuts = [c for c in cuts if c < len(times)]
             if not times:
+                _empty.add(key)
                 return None
 
-            cuts: list[int] = []
-            last_cut = times[0]
-            for index, (moment, score) in enumerate(zip(times, scores)):
-                if index and score > THRESHOLD and moment - last_cut >= MIN_SCENE:
-                    cuts.append(index)
-                    last_cut = moment
-
-            wide = COLUMNS // 2 if large else COLUMNS
-            rows = (len(times) + wide - 1) // wide
-            columns = min(wide, len(times))
-            code, log = await _run([
-                binaries.ffmpeg(),
-                "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-                "-framerate", "1",
-                "-i", str(work / "f%05d.jpg"),
-                "-vf", f"tile={columns}x{rows}:padding=0:margin=0",
-                "-frames:v", "1",
-                "-q:v", "4",
-                str(sprite),
-            ])
-            if code != 0 or not sprite.exists():
-                raise RuntimeError(log.strip()[:200] or "ffmpeg не смог собрать кадры")
+            columns = await _tile_frames(work, len(times), wide, sprite, quality=4)
+            if not sprite.exists() or columns <= 0:
+                raise RuntimeError("ffmpeg не смог собрать кадры")
 
             result = Scenes(sprite, tile_width, tile_height, columns, fps, times, cuts)
             sprite.with_suffix(".json").write_text(json.dumps(result.as_json()), encoding="utf-8")
             return result
         finally:
+            _inflight.pop(key, None)
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
             shutil.rmtree(work, ignore_errors=True)

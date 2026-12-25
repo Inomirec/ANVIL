@@ -14,25 +14,65 @@ export type FrameSize = 'small' | 'normal' | 'large'
  */
 
 const cache = new Map<string, SceneInfo | null>()
+const partialCache = new Map<string, SceneInfo>()
 const waiting = new Map<string, Promise<SceneInfo | null>>()
 const listeners = new Set<() => void>()
 
 /** Ключ кэша: каждый размер кадров — отдельный ответ сервера. */
 const slot = (path: string, size: FrameSize) => (size === 'normal' ? path : `${path}#${size}`)
 
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 function load(path: string, size: FrameSize = 'normal'): Promise<SceneInfo | null> {
   const id = slot(path, size)
   const known = waiting.get(id)
   if (known) return known
-  const promise = api
-    .scenes(path, size)
-    .catch(() => null)
-    .then((data) => {
-      cache.set(id, data)
-      waiting.delete(id)
-      listeners.forEach((listener) => listener())
-      return data
-    })
+  const promise = (async (): Promise<SceneInfo | null> => {
+    try {
+      while (true) {
+        const res = await api.scenesProgress(path, size)
+        if (res.ready) {
+          if (res.empty) return null
+          const readyInfo: SceneInfo = {
+            url: res.url,
+            tileWidth: res.tileWidth,
+            tileHeight: res.tileHeight,
+            columns: res.columns,
+            fps: res.fps,
+            times: res.times,
+            cuts: res.cuts,
+          }
+          return readyInfo
+        }
+        if ('partial' in res && res.partial && res.times.length > 0) {
+          const prev = partialCache.get(id)
+          if (!prev || prev.url !== res.url) {
+            partialCache.set(id, {
+              url: res.url,
+              tileWidth: res.tileWidth,
+              tileHeight: res.tileHeight,
+              columns: res.columns,
+              fps: res.fps,
+              times: res.times,
+              cuts: res.cuts,
+              partial: true,
+              loadedUntil: res.loadedUntil,
+            })
+            listeners.forEach((listener) => listener())
+          }
+        }
+        await delay(650)
+      }
+    } catch {
+      return null
+    }
+  })().then((data) => {
+    partialCache.delete(id)
+    cache.set(id, data)
+    waiting.delete(id)
+    listeners.forEach((listener) => listener())
+    return data
+  })
   waiting.set(id, promise)
   return promise
 }
@@ -47,6 +87,7 @@ export function invalidateScenes(path: string) {
   for (const size of ['normal', 'small', 'large'] as FrameSize[]) {
     const id = slot(path, size)
     cache.delete(id)
+    partialCache.delete(id)
     waiting.delete(id)
   }
   for (const suffix of ['#strip', '#strip-low']) {
@@ -63,24 +104,36 @@ export function useScenes(
   stamp = '',
 ): SceneInfo | null {
   const id = path ? slot(path, size) : ''
-  const [info, setInfo] = useState<SceneInfo | null>(() => (path ? cache.get(id) ?? cache.get(path) ?? null : null))
+  const resolveNow = () => {
+    if (!path) return null
+    if (cache.has(id)) return cache.get(id) ?? null
+    const part = partialCache.get(id)
+    if (part) return part
+    if (size !== 'normal' && cache.get(path)) return cache.get(path) ?? null
+    return null
+  }
+  const [info, setInfo] = useState<SceneInfo | null>(resolveNow)
   useEffect(() => {
     if (!path || !enabled) {
       setInfo(path ? cache.get(id) ?? null : null)
       return
     }
-    if (cache.has(id)) {
-      setInfo(cache.get(id) ?? null)
-      return
-    }
-    // Пока кадры нужного размера готовятся, показываем обычные, если они есть.
-    if (size !== 'normal' && cache.get(path)) setInfo(cache.get(path) ?? null)
+    setInfo(resolveNow())
+    if (cache.has(id)) return
+
     let alive = true
+    const sync = () => {
+      if (!alive) return
+      const next = resolveNow()
+      if (next) setInfo(next)
+    }
+    listeners.add(sync)
     void load(path, size).then((data) => {
       if (alive && data) setInfo(data)
     })
     return () => {
       alive = false
+      listeners.delete(sync)
     }
   }, [path, id, enabled, size, stamp])
   return info

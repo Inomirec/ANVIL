@@ -300,22 +300,33 @@ export function ComposeTimeline({
   const prevScaleRef = useRef(scale)
   /** Куда поставить прокрутку, когда масштаб сменится: готовый отступ слева. */
   const pendingScroll = useRef<{ left: number } | null>(null)
+  const lastScrollLeft = useRef(-1)
+  const syncViewRaf = useRef<number | null>(null)
   const syncView = useCallback(() => {
-    const element = scroller.current
-    if (!element || pendingScroll.current) return
-    const left = element.scrollLeft
-    const width = element.clientWidth || 4000
-    const s = Math.max(useCompose.getState().scale, 0.05)
-    const from = left / s
-    const to = (left + width) / s
-    const spanSec = Math.max(to - from, 1e-3)
-    setView((was) =>
-      Math.abs(was.from - from) < spanSec / 4 &&
-      Math.abs(was.to - to) < spanSec / 4 &&
-      was.width === width
-        ? was
-        : { from, to, width },
-    )
+    if (syncViewRaf.current !== null) return
+    syncViewRaf.current = requestAnimationFrame(() => {
+      syncViewRaf.current = null
+      const element = scroller.current
+      if (!element || pendingScroll.current) return
+      const left = element.scrollLeft
+      const width = element.clientWidth || 4000
+      const s = Math.max(useCompose.getState().scale, 0.05)
+      const from = left / s
+      const to = (left + width) / s
+      const spanSec = Math.max(to - from, 1e-3)
+      setView((was) =>
+        Math.abs(was.from - from) < spanSec / 3 &&
+        Math.abs(was.to - to) < spanSec / 3 &&
+        was.width === width
+          ? was
+          : { from, to, width },
+      )
+    })
+  }, [])
+  useEffect(() => {
+    return () => {
+      if (syncViewRaf.current !== null) cancelAnimationFrame(syncViewRaf.current)
+    }
   }, [])
   useEffect(() => {
     syncView()
@@ -1382,6 +1393,7 @@ export function ComposeTimeline({
     if (target) {
       pendingScroll.current = null
       el.scrollLeft = target.left
+      lastScrollLeft.current = el.scrollLeft
       if (rulerBox.current) rulerBox.current.scrollLeft = el.scrollLeft
       if (hbar.current) hbar.current.scrollLeft = el.scrollLeft
       prevScaleRef.current = scale
@@ -1984,6 +1996,8 @@ export function ComposeTimeline({
         onScroll={(event) => {
           if (pendingScroll.current) return
           const left = event.currentTarget.scrollLeft
+          if (Math.abs(left - lastScrollLeft.current) < 0.5) return
+          lastScrollLeft.current = left
           if (hbar.current && Math.abs(hbar.current.scrollLeft - left) > 0.5) hbar.current.scrollLeft = left
           if (rulerBox.current && Math.abs(rulerBox.current.scrollLeft - left) > 0.5) rulerBox.current.scrollLeft = left
           syncView()
@@ -2003,7 +2017,7 @@ export function ComposeTimeline({
               className={`relative border-b border-line-soft ${
                 track.ghost ? 'bg-accent/5 outline-dashed outline-1 -outline-offset-1 outline-accent/60' : ''
               }`}
-              style={{ height: heightFor(track) }}
+              style={{ height: heightFor(track), contain: 'layout style' }}
               onMouseDown={(event) => {
                 if (event.button !== 0) return
                 setActiveTrackId(track.id)
@@ -2290,7 +2304,7 @@ export function ComposeTimeline({
             )
           })}
 
-          {/* Белая направляющая при совпадении краёв клипов на дорожках (как в Vegas) */}
+          {/* Белая направляющая при совпадении краёв клипов на дорожках (как в монтажных программах) */}
           {snapGuide && (() => {
             let guideTop = 0
             let guideHeight = 0
@@ -2370,7 +2384,11 @@ export function ComposeTimeline({
           onScroll={(event) => {
             if (pendingScroll.current) return
             const left = event.currentTarget.scrollLeft
+            if (Math.abs(left - lastScrollLeft.current) < 0.5) return
+            lastScrollLeft.current = left
             if (scroller.current && Math.abs(scroller.current.scrollLeft - left) > 0.5) scroller.current.scrollLeft = left
+            if (rulerBox.current && Math.abs(rulerBox.current.scrollLeft - left) > 0.5) rulerBox.current.scrollLeft = left
+            syncView()
           }}
         >
           <div style={{ width, minWidth: '100%', height: 1 }} />

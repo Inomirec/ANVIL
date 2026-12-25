@@ -8,6 +8,7 @@ import type {
   Preset,
   FilmstripInfo,
   SceneInfo,
+  SceneProgressResponse,
   ResolvedLink,
   SystemStatus,
   Waveform,
@@ -193,6 +194,8 @@ export const api = {
     ),
   scenes: (path: string, size: 'small' | 'normal' | 'large' = 'normal') =>
     request<SceneInfo>(`/api/library/scenes?path=${encodeURIComponent(path)}&size=${size}`),
+  scenesProgress: (path: string, size: 'small' | 'normal' | 'large' = 'normal') =>
+    request<SceneProgressResponse>(`/api/library/scenes/progress?path=${encodeURIComponent(path)}&size=${size}`),
   keyframes: (path: string) =>
     request<{ keyframes: number[] }>(`/api/library/keyframes?path=${encodeURIComponent(path)}`),
   deleteFile: (path: string) => post<{ ok: boolean }>('/api/library/delete', { path }),

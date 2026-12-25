@@ -1,7 +1,7 @@
 /**
  * Клип на дорожке монтажа: кадры, волна, затухания, линия уровня.
  */
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link2, Music2, Type, VolumeX } from 'lucide-react'
 import { api } from '../lib/api'
@@ -104,6 +104,8 @@ function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
  * на длинных 20-минутных проектах это заменяет 24 000-вершинный SVG на
  * быструю отрисовку за доли миллисекунды.
  */
+let cachedOkColor = ''
+
 function WaveCanvas({
   heights,
   boxWidth,
@@ -138,9 +140,10 @@ function WaveCanvas({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, cw, ch)
-    const style = getComputedStyle(canvas)
-    const baseColor = style.color || '#22c55e'
-    ctx.fillStyle = baseColor
+    if (!cachedOkColor) {
+      cachedOkColor = getComputedStyle(canvas).color || '#22c55e'
+    }
+    ctx.fillStyle = cachedOkColor
     ctx.globalAlpha = muted ? 0.3 : 0.7
     const mid = ch / 2
     const maxAmp = ch * 0.46
@@ -192,13 +195,26 @@ export function WaveFill({
   const floor = useCompose((state) => state.waveFloor)
   const silent = gain <= 0 || clip.muted
   const axisClass = silent ? 'bg-ok/30' : 'bg-ok/45'
+  const stereoReady = Boolean(stereo && wave.left?.length && wave.right?.length)
+  const speed = speedOf(clip)
 
-  if (stereo && wave.left?.length && wave.right?.length) {
-    const leftSlice = slicePeaks(clip, wave.left)
-    const rightSlice = slicePeaks(clip, wave.right)
-    if (!leftSlice.length && !rightSlice.length) return null
-    const leftH = leftSlice.map((value) => scaledWaveHeight(value, gain, floor))
-    const rightH = rightSlice.map((value) => scaledWaveHeight(value, gain, floor))
+  const { leftH, rightH, monoH } = useMemo(() => {
+    if (stereoReady) {
+      return {
+        leftH: slicePeaks(clip, wave.left!).map((value) => scaledWaveHeight(value, gain, floor)),
+        rightH: slicePeaks(clip, wave.right!).map((value) => scaledWaveHeight(value, gain, floor)),
+        monoH: null,
+      }
+    }
+    return {
+      leftH: null,
+      rightH: null,
+      monoH: slicePeaks(clip, wave.peaks).map((value) => scaledWaveHeight(value, gain, floor)),
+    }
+  }, [stereoReady, wave, clip.sourceIn, clip.duration, clip.sourceDuration, speed, gain, floor])
+
+  if (stereoReady && leftH && rightH) {
+    if (!leftH.length && !rightH.length) return null
     return (
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
@@ -214,13 +230,11 @@ export function WaveFill({
     )
   }
 
-  const slice = slicePeaks(clip, wave.peaks)
-  if (!slice.length) return null
-  const heights = slice.map((value) => scaledWaveHeight(value, gain, floor))
+  if (!monoH || !monoH.length) return null
   return (
     <div className="pointer-events-none absolute inset-0">
       <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-      <WaveCanvas heights={heights} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
+      <WaveCanvas heights={monoH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
     </div>
   )
 }
@@ -243,16 +257,24 @@ const VideoClipBg = memo(function VideoClipBg({
   const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
   if (scenes) {
     return (
-      <SceneStrip
-        info={scenes}
-        from={clip.sourceIn}
-        to={clip.sourceIn + clip.duration * speedOf(clip)}
-        reverse={Boolean(clip.reverse)}
-        width={box}
-        height={height - 3}
-        viewFromPx={viewFromPx}
-        viewToPx={viewToPx}
-      />
+      <>
+        {scenes.partial && (
+          <div
+            className="absolute inset-0 bg-cover bg-center opacity-20"
+            style={{ backgroundImage: `url(${thumb})` }}
+          />
+        )}
+        <SceneStrip
+          info={scenes}
+          from={clip.sourceIn}
+          to={clip.sourceIn + clip.duration * speedOf(clip)}
+          reverse={Boolean(clip.reverse)}
+          width={box}
+          height={height - 3}
+          viewFromPx={viewFromPx}
+          viewToPx={viewToPx}
+        />
+      </>
     )
   }
   return (

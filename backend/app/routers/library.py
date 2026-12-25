@@ -265,6 +265,64 @@ async def video_scenes(path: str, large: bool = False, size: str = "") -> dict[s
     }
 
 
+@router.get("/scenes/progress")
+async def video_scenes_progress(path: str, large: bool = False, size: str = "") -> dict[str, Any]:
+    """Постепенная подгрузка ленты кадров слева направо, пока ролик ещё читается."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if fsutil.media_kind(target) != "video":
+        raise HTTPException(400, "Сцены есть только у видео")
+    size = size if size in scenes.SIZES else ("large" if large else "normal")
+    try:
+        ready, inflight, empty = scenes.start_or_status(target, size)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(500, f"Не удалось найти сцены: {exc}") from exc
+    if empty:
+        return {"ready": True, "empty": True}
+    if ready:
+        return {
+            "ready": True,
+            **ready.as_json(),
+            "url": f"/api/library/scenes/image?path={quote(str(target))}&size={size}&v={ready.sprite.stem[:12]}",
+        }
+    if inflight and inflight.error:
+        raise HTTPException(500, f"Не удалось найти сцены: {inflight.error}")
+    if inflight and inflight.version > 0 and inflight.times:
+        return {
+            "ready": False,
+            "partial": True,
+            "loadedUntil": inflight.times[-1],
+            "tileWidth": inflight.tile_width,
+            "tileHeight": inflight.tile_height,
+            "columns": inflight.columns,
+            "fps": inflight.fps,
+            "times": inflight.times,
+            "cuts": inflight.cuts,
+            "url": f"/api/library/scenes/partial?path={quote(str(target))}&size={size}&v={inflight.version}",
+        }
+    return {"ready": False, "pending": True}
+
+
+@router.get("/scenes/partial")
+async def video_scenes_partial(path: str, size: str = "normal", v: str = "") -> FileResponse:
+    """Промежуточная сетка кадров (пока ролик ещё сканируется)."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    size = size if size in scenes.SIZES else "normal"
+    file_path = scenes.partial_sprite(target, size)
+    if not file_path:
+        raise HTTPException(404, "Кадры ещё не готовы")
+    return FileResponse(
+        file_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/scenes/image")
 async def video_scenes_image(path: str, large: int = 0, size: str = "") -> FileResponse:
     """Сетка кадров по сценам одной картинкой."""

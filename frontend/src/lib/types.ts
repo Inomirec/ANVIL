@@ -358,7 +358,17 @@ export interface SceneInfo {
   times: number[]
   /** Номера кадров сетки, с которых начинается новая сцена. */
   cuts: number[]
+  /** true, пока ролик ещё сканируется и кадры подгружаются слева направо. */
+  partial?: boolean
+  /** До какой секунды ролика кадры уже готовы (при partial = true). */
+  loadedUntil?: number
 }
+
+export type SceneProgressResponse =
+  | ({ ready: true; empty?: false } & SceneInfo)
+  | { ready: true; empty: true }
+  | ({ ready: false; partial: true; loadedUntil: number } & SceneInfo)
+  | { ready: false; pending: true }
 
 export interface FilmstripInfo {
   url: string
