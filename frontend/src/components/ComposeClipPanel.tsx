@@ -976,7 +976,7 @@ function EffectCard({ clipId, effect, ordinal }: { clipId: string; effect: ClipE
                           mark()
                           setParam({ [param.key]: next })
                         }}
-                        className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[12px] text-ink-dim hover:text-ink"
+                        className="field flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[12px] text-ink-soft hover:text-ink"
                       >
                         <span className="truncate">{currentOption ? currentOption.label : 'Свой'}</span>
                         <ChevronDown size={13} className="shrink-0 text-ink-faint" />

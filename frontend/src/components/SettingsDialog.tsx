@@ -627,6 +627,9 @@ export function SettingsDialog({
             <Section title="Кадры на таймлайне">
               <TimelineFrames />
             </Section>
+            <Section title="Качество при ведении иглы">
+              <ScrubQualityOption />
+            </Section>
             <Section title="Просмотр монтажа">
               <PreviewOptions gpu={gpu} />
             </Section>
@@ -1100,7 +1103,7 @@ function MicPicker() {
             setDevice(value)
             savePrefs({ micDevice: value })
           }}
-          className="field flex w-full items-center justify-between gap-2 text-left text-ink-dim hover:text-ink"
+          className="field flex w-full items-center justify-between gap-2 text-left text-ink-soft hover:text-ink"
         >
           <span className="truncate">{shown}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
@@ -1209,7 +1212,7 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
             setDoomed(false)
             void onPatch({ speech: { model: value } }).then(() => refreshSpeech())
           }}
-          className="field flex w-full items-center justify-between gap-2 text-left text-ink-dim hover:text-ink"
+          className="field flex w-full items-center justify-between gap-2 text-left text-ink-soft hover:text-ink"
         >
           <span className="truncate">{chosen.label}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
@@ -1684,17 +1687,38 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
   )
 }
 
-function PreviewOptions({ gpu }: { gpu: boolean }) {
-  const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
-  const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
-  const [gpuPreview, setGpuPreview] = useState(() => loadPrefs().composeGpuPreview === true)
-  const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
+function ScrubQualityOption() {
   const [scrubHeight, setScrubHeight] = useState<'360' | '480' | '720' | 'full'>(() => {
     const saved = loadPrefs().composeScrubHeight
     if (saved === 0) return 'full'
     if (saved === 360 || saved === 720) return String(saved) as '360' | '720'
     return '480'
   })
+  return (
+    <Segmented<'360' | '480' | '720' | 'full'>
+      value={scrubHeight}
+      onChange={(value) => {
+        setScrubHeight(value)
+        savePrefs({
+          composeScrubHeight:
+            value === 'full' ? 0 : (Number(value) as 360 | 480 | 720),
+        })
+      }}
+      options={[
+        { value: '360', label: '360p', title: 'Самое быстрое листание на тяжёлых проектах' },
+        { value: '480', label: '480p', title: 'Баланс чёткости и плавности при ведении иглы' },
+        { value: '720', label: '720p', title: 'Чёткая картинка в движении, чуть выше нагрузка' },
+        { value: 'full', label: 'Полное', title: 'Всегда в выбранном качестве просмотра (вплоть до Full HD)' },
+      ]}
+    />
+  )
+}
+
+function PreviewOptions({ gpu }: { gpu: boolean }) {
+  const [prebuild, setPrebuild] = useState(() => loadPrefs().composePrebuild !== false)
+  const [half, setHalf] = useState(() => loadPrefs().composeHalfFps === true)
+  const [gpuPreview, setGpuPreview] = useState(() => loadPrefs().composeGpuPreview === true)
+  const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
   // Описания — в подсказках: с ними глава не влезала в окно 1150 × 720.
   return (
     <QuietHints>
@@ -1737,30 +1761,6 @@ function PreviewOptions({ gpu }: { gpu: boolean }) {
         label="Стерео-волна звука (2 канала)"
         hint="Показывать на звуковых дорожках левый и правый каналы раздельно — сверху и снизу. Для моно-записей остаётся одна волна"
       />
-      <div className="space-y-1.5 pt-2">
-        <span
-          className="label"
-          title="В каком качестве обновлять кадр, пока вы быстро ведёте иглу по таймлайну. После остановки иглы кадр всегда дорисовывается в выбранное качество просмотра"
-        >
-          Качество при ведении иглы
-        </span>
-        <Segmented<'360' | '480' | '720' | 'full'>
-          value={scrubHeight}
-          onChange={(value) => {
-            setScrubHeight(value)
-            savePrefs({
-              composeScrubHeight:
-                value === 'full' ? 0 : (Number(value) as 360 | 480 | 720),
-            })
-          }}
-          options={[
-            { value: '360', label: '360p', title: 'Самое быстрое листание на тяжёлых проектах' },
-            { value: '480', label: '480p', title: 'Баланс чёткости и плавности при ведении иглы' },
-            { value: '720', label: '720p', title: 'Чёткая картинка в движении, чуть выше нагрузка' },
-            { value: 'full', label: 'Полное', title: 'Всегда в выбранном качестве просмотра (вплоть до Full HD)' },
-          ]}
-        />
-      </div>
     </div>
     </QuietHints>
   )
