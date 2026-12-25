@@ -120,6 +120,7 @@ export function ExportPanel({
   fades,
   trackVolume,
   onDone,
+  onStreamCopyChange,
 }: {
   file: FileInfo | null
   trim: TrimState
@@ -127,6 +128,7 @@ export function ExportPanel({
   /** Громкость дорожки с таймлайна: 1 — как есть, 0 — без звука. */
   trackVolume: number
   onDone?: () => void
+  onStreamCopyChange?: (active: boolean) => void
 }) {
   const presets = useStore((state) => state.presets)
   const checked = useStore((state) => state.checked)
@@ -260,6 +262,10 @@ export function ExportPanel({
 
   const activePreset = kindPresets.find((preset) => preset.id === presetId)
   const toWebp = gif && presetId === GIF_WEBP.id
+
+  useEffect(() => {
+    onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
+  }, [streamCopy, gif, isAudio, onStreamCopyChange])
 
   // WebM держит только AV1 и Opus: у пресетов на H.264 или с AAC он
   // недоступен, и тогда собираем в MP4.

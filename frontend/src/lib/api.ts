@@ -193,6 +193,8 @@ export const api = {
     ),
   scenes: (path: string, size: 'small' | 'normal' | 'large' = 'normal') =>
     request<SceneInfo>(`/api/library/scenes?path=${encodeURIComponent(path)}&size=${size}`),
+  keyframes: (path: string) =>
+    request<{ keyframes: number[] }>(`/api/library/keyframes?path=${encodeURIComponent(path)}`),
   deleteFile: (path: string) => post<{ ok: boolean }>('/api/library/delete', { path }),
   renameFile: (path: string, newName: string) =>
     post<{ ok: boolean; path: string }>('/api/library/rename', { path, new_name: newName }),

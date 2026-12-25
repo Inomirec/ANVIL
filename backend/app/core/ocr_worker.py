@@ -342,6 +342,8 @@ def _crop_matches(
     sy: float,
     ox: int,
     oy: int,
+    *,
+    for_refine: bool = False,
 ) -> bool:
     rh, rw = frame_bgr.shape[:2]
     pad = 16
@@ -369,11 +371,16 @@ def _crop_matches(
     if not res or not txts:
         return False
     short = len(_HAS_ALNUM.findall(ref_text)) <= 4
-    thresh = min_score if short else min_score * 0.85
+    if for_refine:
+        thresh = max(0.32, min_score * (0.75 if short else 0.65))
+        min_sim = 0.50 if short else 0.45
+    else:
+        thresh = min_score if short else min_score * 0.85
+        min_sim = 0.60
     joined = " ".join(str(t) for t, sc in zip(txts, scores or []) if float(sc or 0.0) >= thresh)
     if _digits_differ(joined, ref_text):
         return False
-    return _similarity(joined, ref_text) >= 0.60
+    return _similarity(joined, ref_text) >= min_sim
 
 
 def _iou(a: list[int], b: list[int]) -> float:
@@ -430,7 +437,7 @@ def _refine_appearance(
     while lo <= hi:
         mid = (lo + hi) // 2
         f_idx, f_bgr = ring[mid]
-        if _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
+        if _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy, for_refine=True):
             best = f_idx
             hi = mid - 1
         else:
@@ -455,7 +462,7 @@ def _refine_disappearance(
     while lo <= hi:
         mid = (lo + hi) // 2
         f_idx, f_bgr = ring[mid]
-        if _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
+        if _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy, for_refine=True):
             best = f_idx
             lo = mid + 1
         else:
@@ -492,57 +499,40 @@ def _region_geometry(W: int, H: int, region: list[float] | None) -> dict:
     }
 
 
-def _read_cap_frame(cap, f_idx: int, geom: dict):
-    import cv2
+def _extract_window_ffmpeg(
+    ffmpeg: str, source: str, f_lo: int, f_hi: int, fps: float, geom: dict
+) -> list[tuple[int, object]]:
+    """Декодирует короткое окно кадров [f_lo..f_hi] тем же ffmpeg, что и монтаж.
 
-    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-    ok, bgr = cap.read()
-    if not ok or bgr is None:
-        return None
-    ox, oy, cw, ch = geom["ox"], geom["oy"], geom["cw"], geom["ch"]
+    В отличие от `cv2.VideoCapture.set(CAP_PROP_POS_FRAMES)` (который на H.264/AV1
+    с B-кадрами часто ошибается на 1–3 кадра), последовательное чтение через
+    ffmpeg даёт точные номера кадров, совпадающие с таймлайном.
+    """
+    import numpy as np
+
+    f_lo = max(0, int(f_lo))
+    f_hi = max(f_lo, int(f_hi))
+    count = f_hi - f_lo + 1
+    start_t = max(0.0, (f_lo - 0.25) / max(fps, 1.0))
     rw, rh = geom["rw"], geom["rh"]
-    sub = bgr[oy:oy + ch, ox:ox + cw]
-    if sub.size == 0:
-        return None
-    if cw != rw or ch != rh:
-        sub = cv2.resize(sub, (rw, rh), interpolation=cv2.INTER_AREA)
-    return sub
-
-
-def _refine_appearance_cap(
-    engine, cap, f_lo: int, f_hi: int, box: list[int], text: str,
-    min_score: float, geom: dict,
-) -> int:
-    sx, sy, ox, oy = geom["sx"], geom["sy"], geom["ox"], geom["oy"]
-    lo, hi = f_lo, f_hi
-    best = f_hi
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        f_bgr = _read_cap_frame(cap, mid, geom)
-        if f_bgr is not None and _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
-            best = mid
-            hi = mid - 1
-        else:
-            lo = mid + 1
-    return best
-
-
-def _refine_disappearance_cap(
-    engine, cap, f_lo: int, f_hi: int, box: list[int], text: str,
-    min_score: float, geom: dict,
-) -> int:
-    sx, sy, ox, oy = geom["sx"], geom["sy"], geom["ox"], geom["oy"]
-    lo, hi = f_lo, f_hi
-    best = f_lo
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        f_bgr = _read_cap_frame(cap, mid, geom)
-        if f_bgr is not None and _crop_matches(engine, f_bgr, box, text, min_score, sx, sy, ox, oy):
-            best = mid
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best
+    vf_parts = []
+    if geom["vf"] and geom["vf"] != "null":
+        vf_parts.append(geom["vf"])
+    cmd = [
+        ffmpeg, "-v", "error", "-ss", f"{start_t:.6f}", "-i", source, "-an",
+        *(["-vf", ",".join(vf_parts)] if vf_parts else []),
+        "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if res.returncode != 0 or not res.stdout:
+        return []
+    frame_bytes = rw * rh * 3
+    got = len(res.stdout) // frame_bytes
+    frames: list[tuple[int, object]] = []
+    for k in range(min(got, count)):
+        chunk = res.stdout[k * frame_bytes : (k + 1) * frame_bytes]
+        frames.append((f_lo + k, np.frombuffer(chunk, np.uint8).reshape((rh, rw, 3)).copy()))
+    return frames
 
 
 def _scan_video(args) -> None:
@@ -564,11 +554,9 @@ def _scan_video(args) -> None:
     _emit_progress(0.03, f"Движок OCR: {provider} ({args.lang})")
 
     if decimate:
-        eff_fps = fps / step
-        parts = []
+        parts = [f"select=not(mod(n\\,{step}))"]
         if geom["cw"] != W or geom["ch"] != H or ox != 0 or oy != 0:
             parts.append(f"crop={geom['cw']}:{geom['ch']}:{ox}:{oy}")
-        parts.append(f"fps={eff_fps:.4f}")
         if rw != geom["cw"] or rh != geom["ch"]:
             parts.append(f"scale={rw}:{rh}")
         pipe_vf = ",".join(parts)
@@ -577,7 +565,9 @@ def _scan_video(args) -> None:
 
     cmd = [
         args.ffmpeg, "-v", "error", "-i", args.source, "-an",
-        "-vf", pipe_vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+        "-vf", pipe_vf,
+        *(["-fps_mode", "passthrough"] if decimate else []),
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     assert proc.stdout is not None
@@ -679,27 +669,28 @@ def _scan_video(args) -> None:
                         ]
 
                 if decimate and (need_appear or need_disappear):
-                    if cap is None:
-                        cap = cv2.VideoCapture(args.source)
-                    if cap.isOpened():
-                        for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:4]:
-                            nb["f0"] = _refine_appearance_cap(
-                                engine, cap, prev_sampled_idx + 1, idx, nb["box"], nb["text"], args.min_score, geom
+                    win_lo = 0 if prev_sampled_idx == 0 else prev_sampled_idx
+                    win_frames = _extract_window_ffmpeg(args.ffmpeg, args.source, win_lo, idx, fps, geom)
+                    if win_frames:
+                        for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:8]:
+                            nb["f0"] = _refine_appearance(
+                                engine, win_frames, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
                             )
-                        for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:4]:
-                            last_f = _refine_disappearance_cap(
-                                engine, cap, prev_sampled_idx, idx - 1, pb["box"], pb["text"], args.min_score, geom
+                        for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:8]:
+                            last_f = _refine_disappearance(
+                                engine, win_frames[:-1] if len(win_frames) > 1 else win_frames,
+                                pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
                             )
                             for kb in keyframes[-1]["blocks"]:
                                 if kb["box"] == pb["box"] and kb["text"] == pb["text"]:
                                     kb["f1"] = max(kb.get("f1", keyframes[-1]["frame"]), last_f)
                                     break
                 else:
-                    for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:4]:
+                    for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:8]:
                         nb["f0"] = _refine_appearance(
                             engine, ring_list, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
                         )
-                    for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:4]:
+                    for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:8]:
                         last_f = _refine_disappearance(
                             engine, ring_list[:-1], pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
                         )

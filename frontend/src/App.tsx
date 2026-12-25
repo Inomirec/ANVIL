@@ -88,6 +88,8 @@ export default function App() {
   const [fades, setFades] = useState<Fades>(emptyFades)
   // Громкость дорожки: 1 — как есть, 0 — совсем без звука.
   const [trackVolume, setTrackVolume] = useState(1)
+  // Выбран ли пресет «Без сжатия» — тогда на таймлайне видео показываем белые границы ключевых кадров.
+  const [streamCopy, setStreamCopy] = useState(false)
 
   useEffect(() => {
     void bootstrap()
@@ -313,6 +315,7 @@ export default function App() {
                   trackVolume={trackVolume}
                   onTrackVolumeChange={setTrackVolume}
                   onFadesChange={setFades}
+                  streamCopy={streamCopy}
                 />
               )}
             </div>
@@ -365,6 +368,7 @@ export default function App() {
                 trim={trim}
                 fades={fades}
                 trackVolume={trackVolume}
+                onStreamCopyChange={setStreamCopy}
               />
             )}
           </SideColumn>

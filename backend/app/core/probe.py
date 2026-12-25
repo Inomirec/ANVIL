@@ -503,3 +503,63 @@ async def duration_of(path: str | Path) -> float:
     except (OSError, RuntimeError, json.JSONDecodeError):
         return 0.0
     return info.duration or 0.0
+
+
+#: Кэш опорных кадров (keyframe) видео: путь + mtime + размер -> секунды.
+_kf_cache: dict[tuple[str, float, int], list[float]] = {}
+_KF_CACHE_LIMIT = 128
+
+
+async def keyframes(path: str | Path) -> list[float]:
+    """Времена опорных кадров видео (в секундах) без декодирования кадра.
+
+    Читает только заголовки пакетов через ffprobe: для длинного ролика это
+    доли секунды. Нужно для подсказки границ реальной обрезки в режиме
+    «Без сжатия».
+    """
+    file = Path(path).resolve()
+    stat = file.stat()
+    key = (str(file), stat.st_mtime, stat.st_size)
+    cached = _kf_cache.get(key)
+    if cached is not None:
+        return cached
+
+    args = [
+        binaries.require("ffprobe"),
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time,dts_time,flags",
+        "-of", "csv=p=0",
+        str(file),
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    out, _ = await proc.communicate()
+    if proc.returncode != 0:
+        return []
+
+    times: list[float] = []
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.split(",")
+        if len(parts) < 3 or "K" not in parts[2]:
+            continue
+        raw = parts[0] if parts[0] not in ("", "N/A") else parts[1]
+        if raw in ("", "N/A"):
+            continue
+        try:
+            t = round(float(raw), 4)
+            if t >= 0:
+                times.append(t)
+        except ValueError:
+            continue
+
+    result = sorted(set(times))
+    if len(_kf_cache) >= _KF_CACHE_LIMIT:
+        _kf_cache.clear()
+    _kf_cache[key] = result
+    return result

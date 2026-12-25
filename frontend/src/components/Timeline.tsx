@@ -71,6 +71,7 @@ export function Timeline({
   strip,
   stripLoading,
   scenes,
+  keyframes,
   fps,
   hasVideo = true,
   hasAudio = true,
@@ -95,6 +96,8 @@ export function Timeline({
   stripLoading?: boolean
   /** Кадры по сценам: если пришли, лента рисуется по ним. */
   scenes?: SceneInfo | null
+  /** Опорные кадры видео в режиме «Без сжатия» — рисуются белыми линиями на дорожке видео. */
+  keyframes?: number[] | null
   /** Кадров в секунду: метки и игла встают на кадры. */
   fps?: number
   hasVideo?: boolean
@@ -495,6 +498,52 @@ export function Timeline({
                 ) : (
                   <div className="h-full w-full animate-pulse-soft bg-surface-3/50" />
                 )}
+                {/* Белые границы ключевых кадров в режиме «Без сжатия»: показывают,
+                    где видео реально может обрезаться без перекодирования. */}
+                {keyframes && keyframes.length > 0 && (() => {
+                  let activeCutKf: number | null = null
+                  if (cutting && from > 0.05) {
+                    for (const kf of keyframes) {
+                      if (kf <= from + 1e-4) activeCutKf = kf
+                      else break
+                    }
+                  }
+                  const widthPx = trackWidth || 600
+                  const minGapSec = (4 / widthPx) * span
+                  let lastShown = -Infinity
+                  const marks: { t: number; active: boolean }[] = []
+                  for (const kf of keyframes) {
+                    if (kf <= 0.001 || kf < start || kf > end) continue
+                    const isActive = activeCutKf !== null && Math.abs(kf - activeCutKf) < 1e-4
+                    if (isActive || kf - lastShown >= minGapSec) {
+                      marks.push({ t: kf, active: isActive })
+                      lastShown = kf
+                    }
+                  }
+                  if (
+                    activeCutKf !== null &&
+                    activeCutKf >= start &&
+                    activeCutKf <= end &&
+                    !marks.some((m) => m.active)
+                  ) {
+                    marks.push({ t: activeCutKf, active: true })
+                  }
+                  return (
+                    <div className="pointer-events-none absolute inset-0 z-[2]">
+                      {marks.map((m) => (
+                        <div
+                          key={m.t}
+                          className={
+                            m.active
+                              ? 'absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_4px_rgba(255,255,255,0.75)]'
+                              : 'absolute inset-y-0 w-px -translate-x-1/2 bg-white/70'
+                          }
+                          style={{ left: `${toRatio(m.t) * 100}%` }}
+                        />
+                      ))}
+                    </div>
+                  )
+                })()}
               </TrackLane>
             )}
 

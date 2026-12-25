@@ -473,8 +473,8 @@ def _consensus_event(obs: list[dict[str, Any]], f0: int, f1: int, fps: float) ->
     lines = max(1, consensus_text.count("\n") + 1, int(best_sample.get("lines") or 1))
 
     return {
-        "start": round(f0 / fps, 3),
-        "end": round((f1 + 1) / fps, 3),
+        "start": round(f0 / fps, 4),
+        "end": round((f1 + 1) / fps, 4),
         "f0": int(f0),
         "f1": int(f1),
         "mid_f": int(mid_item["frame"]),
@@ -1304,7 +1304,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr8", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr9", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),

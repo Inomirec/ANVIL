@@ -60,6 +60,7 @@ export function MediaEditor({
   onFadesChange,
   trackVolume,
   onTrackVolumeChange,
+  streamCopy = false,
 }: {
   file: FileInfo
   trim: TrimState
@@ -69,6 +70,8 @@ export function MediaEditor({
   /** Громкость дорожки в результате — не громкость предпросмотра. */
   trackVolume: number
   onTrackVolumeChange: (volume: number) => void
+  /** Выбран режим «Без сжатия» — показываем на таймлайне места ключевых кадров. */
+  streamCopy?: boolean
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
 
@@ -81,6 +84,7 @@ export function MediaEditor({
   const [error, setError] = useState<string | null>(null)
   const [peaks, setPeaks] = useState<number[] | null>(null)
   const [peaksLoading, setPeaksLoading] = useState(false)
+  const [keyframes, setKeyframes] = useState<number[] | null>(null)
   const [grabbing, setGrabbing] = useState(false)
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
 
@@ -272,6 +276,27 @@ export function MediaEditor({
   // Склейки ролика: Shift со стрелкой шагает к соседней смене сцены.
   // Кадры на дорожке — по настройке «Кадры на таймлайне», общей с монтажом.
   const { frames: scenes, mode: framesMode } = useFrames(isVideo ? file.path : null, isVideo, false, stamp)
+
+  // В режиме «Без сжатия» запрашиваем времена опорных кадров, чтобы показать
+  // белые границы реального реза прямо на видеодорожке.
+  useEffect(() => {
+    if (!isVideo || !streamCopy) {
+      setKeyframes(null)
+      return
+    }
+    let cancelled = false
+    api
+      .keyframes(file.path)
+      .then((data) => {
+        if (!cancelled) setKeyframes(data.keyframes ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setKeyframes(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [file.path, stamp, isVideo, streamCopy])
   const toScene = useCallback(
     (forward: boolean) => {
       const media = mediaRef.current
@@ -654,6 +679,7 @@ export function MediaEditor({
         peaksLoading={peaksLoading}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}
+        keyframes={streamCopy ? keyframes : null}
         fps={isVideo ? fps : undefined}
         hasVideo={isVideo}
         hasAudio={file.media?.hasAudio ?? !isVideo}

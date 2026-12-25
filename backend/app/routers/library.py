@@ -364,3 +364,17 @@ async def rename_file(payload: RenameRequest) -> dict[str, Any]:
         raise HTTPException(500, f"Не удалось переименовать: {exc}") from exc
     bus.publish("library.changed", {"path": str(destination.parent)})
     return {"ok": True, "path": str(destination)}
+
+
+@router.get("/keyframes")
+async def video_keyframes(path: str) -> dict[str, Any]:
+    """Времена опорных кадров видео — для показа границ обрезки в «Без сжатия»."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if fsutil.media_kind(target) != "video":
+        return {"keyframes": []}
+    from ..core import probe as media_probe
+
+    return {"keyframes": await media_probe.keyframes(target)}

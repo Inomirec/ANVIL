@@ -163,7 +163,7 @@ _STYLE_PROMPTS = {
 }
 
 #: На сколько DTW отстаёт от начала голоса (см. начало файла).
-_DTW_LAG = 0.12
+_DTW_LAG = 0.16
 
 #: Одна расшифровка за раз: две модели сразу не влезут в память видеокарты.
 _lock = asyncio.Lock()
@@ -628,9 +628,15 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
         program = engine()
         if program is None:
             raise RuntimeError("Движок Whisper не установлен")
+        import wave as _wave
+
+        with _wave.open(str(sound), "rb") as _wf:
+            _sr = _wf.getframerate() or 16000
+            total_sec = max(0.1, _wf.getnframes() / float(_sr))
+
         args = [
             str(program), "-m", str(_model_path(item)), "-f", str(sound), "-l", language,
-            "-ojf", "-of", str(folder / "out"), "-np", "-pp",
+            "-ojf", "-of", str(folder / "out"), "-pp",
             # DTW — точное время слов; со «вспышкой внимания» он не работает,
             # а без неё ещё и не теряются знаки препинания и заглавные буквы.
             "-dtw", item.dtw, "-nfa",
@@ -644,8 +650,8 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
         args += ["-mc", "128"]
         if language in _STYLE_PROMPTS:
             args += ["--carry-initial-prompt", "--prompt", _STYLE_PROMPTS[language]]
-        ctx.progress(0.03, f"Распознаю речь · {item.label}")
-        await _run(ctx, args, "Распознавание не удалось", progress=True)
+        ctx.progress(0.03, f"Загружаю модель · {item.label}")
+        await _run(ctx, args, "Распознавание не удалось", progress=True, total_sec=total_sec)
         result = _read(folder / "out.json")
         if not _looped(result["segments"]):
             return result
@@ -657,13 +663,14 @@ async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
         fallback = [arg for arg in args if arg != "--carry-initial-prompt"]
         index = fallback.index("-mc")
         fallback[index + 1] = "0"
-        await _run(ctx, fallback, "Распознавание не удалось", progress=True)
+        await _run(ctx, fallback, "Распознавание не удалось", progress=True, total_sec=total_sec)
         return _read(folder / "out.json")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
 _PERCENT = re.compile(r"progress\s*=\s*(\d+)%")
+_SEG_END = re.compile(r"-->\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
 _GIGAAM_PROGRESS = re.compile(r"^ANVIL_GIGAAM_PROGRESS\s+([0-9.]+)")
 
 
@@ -695,17 +702,31 @@ def _norm_text(text: str) -> str:
     return " ".join(_norm(word) for word in text.split() if _norm(word))
 
 
-async def _run(ctx: Any, args: list[str], failure: str, progress: bool = False) -> None:
+async def _run(
+    ctx: Any,
+    args: list[str],
+    failure: str,
+    progress: bool = False,
+    total_sec: float = 0.0,
+) -> None:
     process = await asyncio.create_subprocess_exec(
         *args,
-        stdout=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE if (progress and total_sec > 0) else asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
     )
     ctx.track(process)
     tail: list[str] = []
-    try:
+    best_frac = [0.0]
+
+    def _report_frac(frac: float) -> None:
+        clamped = max(0.0, min(1.0, frac))
+        if clamped > best_frac[0]:
+            best_frac[0] = clamped
+            ctx.progress(0.03 + 0.95 * clamped, f"Распознаю речь · {round(clamped * 100)}%")
+
+    async def _read_stderr() -> None:
         assert process.stderr is not None
         async for raw in process.stderr:
             line = raw.decode("utf-8", "replace").strip()
@@ -715,13 +736,33 @@ async def _run(ctx: Any, args: list[str], failure: str, progress: bool = False) 
                 gmatch = _GIGAAM_PROGRESS.match(line)
                 if gmatch:
                     with contextlib.suppress(ValueError):
-                        frac = max(0.0, min(1.0, float(gmatch.group(1))))
-                        ctx.progress(0.03 + 0.95 * frac, f"Распознаю речь · {round(frac * 100)}%")
+                        _report_frac(float(gmatch.group(1)))
                     continue
-            tail = (tail + [line])[-30:]
+                if "whisper_init_state:" in line and best_frac[0] < 0.02:
+                    ctx.progress(0.05, "Модель загружена · распознаю речь…")
+            tail[:] = (tail + [line])[-30:]
             found = _PERCENT.search(line) if progress else None
             if found:
-                ctx.progress(0.03 + 0.95 * int(found.group(1)) / 100, f"Распознаю речь · {found.group(1)}%")
+                _report_frac(int(found.group(1)) / 100.0)
+
+    async def _read_stdout() -> None:
+        if process.stdout is None:
+            return
+        async for raw in process.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line or total_sec <= 0:
+                continue
+            m = _SEG_END.search(line)
+            if m:
+                hh, mm, ss, ms = (int(v) for v in m.groups())
+                sec = hh * 3600 + mm * 60 + ss + ms / 1000.0
+                _report_frac(min(0.98, sec / total_sec))
+
+    try:
+        if process.stdout is not None:
+            await asyncio.gather(_read_stderr(), _read_stdout())
+        else:
+            await _read_stderr()
         await process.wait()
     finally:
         ctx.untrack(process)
