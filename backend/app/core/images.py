@@ -302,7 +302,12 @@ def build_args(
             # значении ползунка, а текст на скриншотах превращался в кашу.
             "-qscale:v", str(native),
             "-compression_level", str(max(0, min(6, 6 - options.effort // 2))),
-            "-pix_fmt", "yuva420p" if keep_alpha else "yuv420p",
+            # Подаём в libwebp RGB (bgra), а не yuv420p: при прямой подаче
+            # YUV из BT.709-исходников (AVIF, кадры видео) libwebp кодирует
+            # плоскости как BT.601 без пересчёта матрицы, и цвета уходят в
+            # зелёный. Из bgra libwebp сам переводит цвет точно; прозрачность
+            # сохраняется при наличии и отбрасывается у непрозрачных картинок.
+            "-pix_fmt", "bgra",
             *(["-loop", "0"] if animated else []),
             *still,
             "-f", "webp",

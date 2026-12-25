@@ -15,7 +15,7 @@ import {
   Type,
   Undo2,
 } from 'lucide-react'
-import { mediaUrl } from '../lib/api'
+import { fileStamp, mediaUrl } from '../lib/api'
 import { noStraySelection } from '../lib/noSelect'
 import { humanSize } from '../lib/format'
 import { clientToShare, orientTransform, sideways, type Orient } from '../lib/orient'
@@ -1231,7 +1231,7 @@ export function ImageEditor({
         >
           <img
             ref={imageRef}
-            src={mediaUrl(file.path)}
+            src={mediaUrl(file.path, fileStamp(file))}
             alt={file.name}
             onLoad={bumpRender}
             className={`block select-none object-contain ${

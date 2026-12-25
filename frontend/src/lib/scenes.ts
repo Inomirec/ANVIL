@@ -42,10 +42,25 @@ export function scenesOf(path: string): SceneInfo | null {
   return cache.get(path) ?? cache.get(slot(path, 'large')) ?? cache.get(slot(path, 'small')) ?? null
 }
 
+/** Сбрасывает кэш кадров и склеек для заменённого файла. */
+export function invalidateScenes(path: string) {
+  for (const size of ['normal', 'small', 'large'] as FrameSize[]) {
+    const id = slot(path, size)
+    cache.delete(id)
+    waiting.delete(id)
+  }
+  for (const suffix of ['#strip', '#strip-low']) {
+    stripCache.delete(`${path}${suffix}`)
+    stripWaiting.delete(`${path}${suffix}`)
+  }
+  listeners.forEach((listener) => listener())
+}
+
 export function useScenes(
   path: string | null | undefined,
   enabled = true,
   size: FrameSize = 'normal',
+  stamp = '',
 ): SceneInfo | null {
   const id = path ? slot(path, size) : ''
   const [info, setInfo] = useState<SceneInfo | null>(() => (path ? cache.get(id) ?? cache.get(path) ?? null : null))
@@ -67,7 +82,7 @@ export function useScenes(
     return () => {
       alive = false
     }
-  }, [path, id, enabled, size])
+  }, [path, id, enabled, size, stamp])
   return info
 }
 
@@ -111,7 +126,7 @@ function loadStrip(path: string, low: boolean): Promise<SceneInfo | null> {
   return promise
 }
 
-function useStrip(path: string | null | undefined, enabled: boolean, low: boolean): SceneInfo | null {
+function useStrip(path: string | null | undefined, enabled: boolean, low: boolean, stamp = ''): SceneInfo | null {
   const id = path ? `${path}#strip${low ? '-low' : ''}` : ''
   const [info, setInfo] = useState<SceneInfo | null>(() => stripCache.get(id) ?? null)
   useEffect(() => {
@@ -127,7 +142,7 @@ function useStrip(path: string | null | undefined, enabled: boolean, low: boolea
     return () => {
       alive = false
     }
-  }, [path, id, enabled, low])
+  }, [path, id, enabled, low, stamp])
   return enabled ? info : null
 }
 
@@ -143,12 +158,12 @@ export function framePrefs(): { mode: 'scenes' | 'sparse' | 'off'; low: boolean 
  * хорошего. Настройку меняют на ходу — дорожки перерисовываются сразу.
  * ``tall`` — растянутая дорожка: в хорошем качестве ей нужны кадры крупнее.
  */
-export function useFrames(path: string | null | undefined, enabled = true, tall = false) {
+export function useFrames(path: string | null | undefined, enabled = true, tall = false, stamp = '') {
   const [prefs, setPrefs] = useState(framePrefs)
   useEffect(() => onPrefs(() => setPrefs(framePrefs())), [])
   const size: FrameSize = prefs.low ? 'small' : tall ? 'large' : 'normal'
-  const scenes = useScenes(path, enabled && prefs.mode === 'scenes', size)
-  const strip = useStrip(path, enabled && prefs.mode === 'sparse', prefs.low)
+  const scenes = useScenes(path, enabled && prefs.mode === 'scenes', size, stamp)
+  const strip = useStrip(path, enabled && prefs.mode === 'sparse', prefs.low, stamp)
   const frames = !enabled ? null : prefs.mode === 'scenes' ? scenes : prefs.mode === 'sparse' ? strip : null
   return { frames, mode: prefs.mode }
 }

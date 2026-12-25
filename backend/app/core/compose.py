@@ -2409,10 +2409,13 @@ def _video_fade_filters(clip: ComposeClip, at: float, take: float, fps: float = 
     skip = max(0.0, at - clip.start)
     parts: list[str] = []
 
-    # Кусок, начавшийся посреди появления, тоже идёт командами: `fade` начал
-    # бы появление с нуля, и на стыке кусков клип мигал бы в чёрное.
-    midway = 0 < skip < clip.fade_in - MIN_FADE
-    if fades.custom(clip.fade_in_curve) or fades.custom(clip.fade_out_curve) or midway:
+    # Кусок, начавшийся посреди появления или ухода, тоже идёт командами:
+    # `fade` начал бы появление с нуля, а уход — со 100%, и на стыке кусков
+    # клип мигал бы в чёрное или резко вспыхивал обратно.
+    midway_in = 0 < skip < clip.fade_in - MIN_FADE
+    starts_out = (clip.duration - skip) - clip.fade_out
+    midway_out = clip.fade_out > MIN_FADE and starts_out < 0
+    if fades.custom(clip.fade_in_curve) or fades.custom(clip.fade_out_curve) or midway_in or midway_out:
         # Форму, кроме линейной, `fade` не рисует: видимость вместе с
         # непрозрачностью шлём на каждый кадр командой, как ключи. Формулой
         # `geq` выходило вшестеро медленнее: она считается для каждой точки.
@@ -2504,20 +2507,39 @@ def audio_filter(
 
     # Сколько клипа осталось за левым краем окна.
     skip = max(0.0, at - clip.start)
+    midway_in = 0 < skip < clip.fade_in - MIN_FADE
+    starts_out = (clip.duration - skip) - clip.fade_out
+    midway_out = clip.fade_out > MIN_FADE and starts_out < 0
 
-    if clip.fade_in - skip > MIN_FADE:
-        parts.append(
-            f"afade=t=in:curve={fades.afade_curve(clip.fade_in_curve, 'in')}:st=0:d={clip.fade_in - skip:.3f}"
-        )
-
-    if clip.fade_out > MIN_FADE:
-        # Начало ухода в координатах читаемого куска.
-        starts = (clip.duration - skip) - clip.fade_out
-        if starts < take:
+    if midway_in or midway_out:
+        # Кусок начался посреди появления или ухода: сдвигаем временную метку
+        # на позицию внутри клипа, чтобы `afade` продолжил кривую с того же
+        # уровня громкости, а не сбрасывал её в 0% или 100% на стыке кусков.
+        parts.append(f"asetpts=N/SR/TB+{skip:.6f}/TB")
+        if clip.fade_in - skip > MIN_FADE:
             parts.append(
-                f"afade=t=out:curve={fades.afade_curve(clip.fade_out_curve, 'out')}:st={max(starts, 0.0):.3f}"
+                f"afade=t=in:curve={fades.afade_curve(clip.fade_in_curve, 'in')}:st=0:d={clip.fade_in:.3f}"
+            )
+        if clip.fade_out > MIN_FADE and starts_out < take:
+            fade_out_st = max(0.0, clip.duration - clip.fade_out)
+            parts.append(
+                f"afade=t=out:curve={fades.afade_curve(clip.fade_out_curve, 'out')}:st={fade_out_st:.3f}"
                 f":d={min(clip.fade_out, clip.duration):.3f}"
             )
+        parts.append("asetpts=N/SR/TB")
+    else:
+        if clip.fade_in - skip > MIN_FADE:
+            parts.append(
+                f"afade=t=in:curve={fades.afade_curve(clip.fade_in_curve, 'in')}:st=0:d={clip.fade_in - skip:.3f}"
+            )
+
+        if clip.fade_out > MIN_FADE:
+            # Начало ухода в координатах читаемого куска.
+            if starts_out < take:
+                parts.append(
+                    f"afade=t=out:curve={fades.afade_curve(clip.fade_out_curve, 'out')}:st={max(starts_out, 0.0):.3f}"
+                    f":d={min(clip.fade_out, clip.duration):.3f}"
+                )
 
     shift = round(offset * 1000)
     if shift:
@@ -2676,13 +2698,20 @@ def build_segment(
     #: Данные корректирующих клипов: ``(take, offset, shape_placeholder)``.
     effect_meta: dict[int, tuple[float, float, str]] = {}
     for _, clip in clips_at(project, at, span):
-        # Кадр под иглой — только то, что видно в сам этот миг. Окно в кадр
-        # длиной захватывало и клип, который начинается чуть позже иглы, а
-        # его начало внутри окна округлялось к первому кадру: на стыке двух
-        # субтитров на паузе стояли оба разом, буквами друг на друге.
-        if still and not (clip.start <= at + 1e-6 < clip.end):
-            continue
+        # Кадр под иглой — строго то, что попадает в этот же номер кадра при
+        # обычной сборке (с тем же округлением границ клипа к сетке кадров, что
+        # и `_place_in_time`). Так стык двух субтитров никогда не показывает оба
+        # разом, а клип, начавшийся на доли кадра рядом с иглой, не пропадает.
+        if still:
+            frame_idx = round(at * fps)
+            clip_f0 = round(clip.start * fps)
+            clip_f1 = max(clip_f0 + 1, round(clip.end * fps))
+            if not (clip_f0 <= frame_idx < clip_f1):
+                continue
         seek, take, offset = _window(clip, at, span)
+        if still:
+            offset = 0.0
+            take = max(take, 1.0 / max(fps, 1))
         if take <= 0:
             continue
         if clip.kind == "effect":

@@ -176,7 +176,7 @@ export default function App() {
     setActiveLayerId('base')
     setFades(emptyFades)
     setTrackVolume(1)
-  }, [activeInfo?.path, activeInfo?.media?.duration])
+  }, [activeInfo?.path, activeInfo?.modified, activeInfo?.size, activeInfo?.media?.duration])
 
   // Выбор файла в медиатеке всегда возвращает на вкладку редактора.
   useEffect(() => {

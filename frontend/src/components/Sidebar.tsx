@@ -19,7 +19,7 @@ import {
   Trash2,
   Video,
 } from 'lucide-react'
-import { api, thumbUrl } from '../lib/api'
+import { api, fileStamp, thumbUrl } from '../lib/api'
 import { fileName, humanSize } from '../lib/format'
 import type { LibraryFile } from '../lib/types'
 import { useStore, type FilterKind } from '../store'
@@ -556,7 +556,7 @@ function FileRow({
         <div className="relative h-9 w-14 shrink-0 overflow-hidden rounded bg-surface-3">
           {showThumb ? (
             <img
-              src={thumbUrl(file.path)}
+              src={thumbUrl(file.path, fileStamp(file))}
               alt=""
               draggable={false}
               loading="lazy"
@@ -663,7 +663,7 @@ function FileTile({
         <div className="relative aspect-video bg-surface-3">
           {showThumb ? (
             <img
-              src={thumbUrl(file.path)}
+              src={thumbUrl(file.path, fileStamp(file))}
               alt=""
               draggable={false}
               loading="lazy"

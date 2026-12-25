@@ -694,6 +694,7 @@ def launch_window(
     server_failed,
     *,
     attach_to: tuple[str, int] | None = None,
+    log_level: str = "info",
 ) -> str:
     """Открывает окно программы и держит его до закрытия.
 
@@ -786,24 +787,53 @@ def launch_window(
         window.events.loaded += _on_app_page(window, url, lambda: _lock_navigation(window, url))
 
     attached_hwnd: list[int] = [0]
-    if attach_to is not None and sys.platform == "win32":
+    owned_server: list[ServerHandle | None] = [None]
+    stop_watch = threading.Event()
+    if attach_to is not None:
         attach_host, attach_port = attach_to
 
+        def _watch_headless() -> None:
+            log_w = logging.getLogger("anvil")
+            misses = 0
+            while not stop_watch.wait(2.0):
+                if running_instance(attach_host, attach_port):
+                    misses = 0
+                    continue
+                misses += 1
+                if misses < 2:
+                    continue
+                log_w.info("фоновый сервер остановился — запускаю встроенный сервер в окне")
+                try:
+                    taken = run_server(attach_host, attach_port, log_level=log_level)
+                    owned_server[0] = taken
+                    from app.core import appwindow
+
+                    appwindow.register(lambda: bring_to_front(window))
+                    appwindow.register_login(lambda: _youtube_login(icon), window.clear_cookies)
+                    if wait_until_up(attach_host, attach_port, timeout=15.0, thread=taken.thread):
+                        log_w.info("встроенный сервер подхватил работу на %s:%s", attach_host, attach_port)
+                    else:
+                        log_w.warning("встроенный сервер не ответил при перехвате")
+                except Exception:
+                    log_w.exception("не удалось автоматически поднять сервер")
+                return
+
         def _register_attached() -> None:
-            form = getattr(window, "native", None)
-            if form is None:
-                return
-            try:
-                handle = int(form.Handle.ToInt64())
-            except Exception:
-                return
-            if handle:
-                attached_hwnd[0] = handle
-                threading.Thread(
-                    target=_notify_attached_window,
-                    args=(attach_host, attach_port, "attach", handle),
-                    daemon=True,
-                ).start()
+            if sys.platform == "win32":
+                form = getattr(window, "native", None)
+                if form is not None:
+                    try:
+                        handle = int(form.Handle.ToInt64())
+                    except Exception:
+                        handle = 0
+                    if handle:
+                        attached_hwnd[0] = handle
+                        threading.Thread(
+                            target=_notify_attached_window,
+                            args=(attach_host, attach_port, "attach", handle),
+                            daemon=True,
+                        ).start()
+            threading.Thread(target=_watch_headless, daemon=True, name="headless-watch").start()
 
         window.events.shown += _register_attached
 
@@ -842,7 +872,11 @@ def launch_window(
         logging.getLogger("anvil").exception("Не удалось открыть окно приложения")
         return "unavailable"
     finally:
-        if attach_to is not None and attached_hwnd[0]:
+        stop_watch.set()
+        if owned_server[0] is not None:
+            owned_server[0].stop()
+            owned_server[0].thread.join(timeout=5)
+        elif attach_to is not None and attached_hwnd[0]:
             _notify_attached_window(attach_to[0], attach_to[1], "detach", attached_hwnd[0])
     return outcome["value"]
 
@@ -986,6 +1020,7 @@ def main() -> int:
                     lambda: True,
                     lambda: None,
                     attach_to=(args.host, args.port),
+                    log_level=args.log_level,
                 )
                 if outcome == "unavailable":
                     print("PyWebView недоступен — открываю в браузере.")

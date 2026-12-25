@@ -457,16 +457,17 @@ export function ComposeTab() {
   // Правило то же, что у рамки ниже: выделена ровно одна видимая надпись
   // на невыключенной дорожке (M/S скрывают и живой слой в кадре).
   const liveTextId = (() => {
+    const rate = fps || 30
+    const frameIdx = Math.round(playhead * rate)
     const visible = tracks
       .filter((track) => trackAudible(tracks, track))
       .flatMap((track) => track.clips)
-      .filter(
-        (clip) =>
-          selected.includes(clip.id) &&
-          clip.kind !== 'audio' &&
-          clip.start <= playhead &&
-          clip.start + clip.duration > playhead,
-      )
+      .filter((clip) => {
+        if (!selected.includes(clip.id) || clip.kind === 'audio') return false
+        const f0 = Math.round(clip.start * rate)
+        const f1 = Math.max(f0 + 1, Math.round((clip.start + clip.duration) * rate))
+        return f0 <= frameIdx && frameIdx < f1
+      })
     return visible.length === 1 && visible[0].kind === 'text' ? visible[0].id : null
   })()
 

@@ -418,8 +418,16 @@ export const api = {
     }),
 }
 
+/** Метка версии файла на диске: при замене файла под тем же именем URL меняется. */
+export const fileStamp = (file: { modified?: number; size?: number } | null | undefined): string =>
+  file && (file.modified !== undefined || file.size !== undefined)
+    ? `${file.modified ?? 0}-${file.size ?? 0}`
+    : ''
+
 /** URL для тега <video>/<audio>/<img>. */
-export const mediaUrl = (path: string) => `/api/media/raw?path=${encodeURIComponent(path)}`
+export const mediaUrl = (path: string, stamp?: string | number) =>
+  `/api/media/raw?path=${encodeURIComponent(path)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
 /** URL миниатюры файла. */
-export const thumbUrl = (path: string) => `/api/library/thumbnail?path=${encodeURIComponent(path)}`
+export const thumbUrl = (path: string, stamp?: string | number) =>
+  `/api/library/thumbnail?path=${encodeURIComponent(path)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`

@@ -110,7 +110,7 @@ async def frame(request: ComposeFrameRequest) -> Response:
 _DRAFT_KEEP = 80
 #: Версия сборки черновиков. Меняется, когда меняется то, как собирается
 #: кусок, — иначе просмотр брал бы из запаса куски, собранные по-старому.
-_DRAFT_VERSION = "24"
+_DRAFT_VERSION = "25"
 #: Пока собирается один кусок, следующий ждёт: иначе десяток ffmpeg разом
 #: положит машину, ради которой всё это и затевалось.
 _draft_lock = asyncio.Lock()
@@ -171,16 +171,23 @@ def _draft_contents(project, at: float, span: float) -> str:
     """
     head = project.model_dump(mode="json", exclude={"tracks"})
     tracks = []
+    source_stamps: dict[str, tuple[int, int] | None] = {}
     for track in project.tracks:
+        track_clips = []
+        for clip in track.clips:
+            if clip.start < at + span + 1.0 and clip.end > at - 1.0:
+                track_clips.append(clip.model_dump(mode="json"))
+                if clip.source and clip.source not in source_stamps:
+                    try:
+                        st = os.stat(clip.source)
+                        source_stamps[clip.source] = (st.st_mtime_ns, st.st_size)
+                    except OSError:
+                        source_stamps[clip.source] = None
         tracks.append([
             track.model_dump(mode="json", exclude={"clips"}),
-            [
-                clip.model_dump(mode="json")
-                for clip in track.clips
-                if clip.start < at + span + 1.0 and clip.end > at - 1.0
-            ],
+            track_clips,
         ])
-    return json.dumps([head, tracks], sort_keys=True, default=str)
+    return json.dumps([head, tracks, source_stamps], sort_keys=True, default=str)
 
 
 @router.post("/warm")

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, FileX2, FolderInput, Play, Terminal } from 'lucide-react'
-import { api, mediaUrl } from '../lib/api'
+import { api, fileStamp, mediaUrl } from '../lib/api'
 import { parentDir, plural } from '../lib/format'
 import { imageEffort, loadPrefs, savePrefs, SPEED_LABELS } from '../lib/prefs'
 import { outputSuffix } from '../lib/suffix'
@@ -211,7 +211,7 @@ export function ImagePanel({
       baseImgRef.current = img
       setBaseReady((n) => n + 1)
     }
-    img.src = mediaUrl(file.path)
+    img.src = mediaUrl(file.path, fileStamp(file))
     return () => {
       img.onload = null
     }

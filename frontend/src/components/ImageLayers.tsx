@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { GripVertical, Pencil, Plus, X } from 'lucide-react'
-import { mediaUrl } from '../lib/api'
+import { fileStamp, mediaUrl } from '../lib/api'
 import {
   DEFAULT_BASE_LAYER,
   getPatchImage,
@@ -135,7 +135,7 @@ export function ImageLayersSection({
   // В панели верхний слой — первый в списке (наверху), нижний — внизу.
   const displayLayers = [...layers].reverse()
   const natural = { width: file.media?.width ?? 0, height: file.media?.height ?? 0 }
-  const baseImg = getPatchImage(mediaUrl(file.path), bumpRender)
+  const baseImg = getPatchImage(mediaUrl(file.path, fileStamp(file)), bumpRender)
   const paintColor = (() => {
     try {
       return localStorage.getItem(COLOR_KEY) || '#000000'

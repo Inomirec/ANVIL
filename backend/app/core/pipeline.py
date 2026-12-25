@@ -459,8 +459,8 @@ def animation_args(request: AnimationRequest, source: Path, output: Path, durati
         ]
     else:
         args += [
-            "-vf", f"fps={rate}{scale}",
-            "-c:v", "libwebp", "-qscale:v", "75", "-compression_level", "4", "-loop", "0",
+            "-vf", f"fps={rate}{scale},format=bgra",
+            "-c:v", "libwebp", "-pix_fmt", "bgra", "-qscale:v", "75", "-compression_level", "4", "-loop", "0",
         ]
     args.append(str(output))
     return args

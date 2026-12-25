@@ -99,7 +99,7 @@ def ranged_file(target: Path, request: Request) -> Response:
     media_type = fsutil.mime_for(target)
     common = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-store",
         "Content-Disposition": _disposition(target.name),
     }
 

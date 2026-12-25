@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { api } from './lib/api'
 import { parentDir } from './lib/format'
+import { invalidateScenes } from './lib/scenes'
+import { invalidateWave } from './components/ComposeClipBox'
 import type {
   AppSettings,
   FileInfo,
@@ -181,6 +183,16 @@ export const useStore = create<State>((set, get) => ({
         recursive,
       })
       if (mine !== librarySeq) return
+      // Если файл на диске удалили и положили новый с тем же именем — сбрасываем
+      // кэш его кадров и волны, чтобы редактор и таймлайн не показывали старый.
+      const prevByPath = new Map(get().files.map((item) => [item.path, item]))
+      for (const item of data.files) {
+        const old = prevByPath.get(item.path)
+        if (old && (old.modified !== item.modified || old.size !== item.size)) {
+          invalidateScenes(item.path)
+          invalidateWave(item.path)
+        }
+      }
       set({
         files: data.files,
         folders: data.folders ?? [],
@@ -191,11 +203,33 @@ export const useStore = create<State>((set, get) => ({
         libraryMissing: data.exists === false,
       })
 
-      // Если открытый файл исчез (удалили, переименовали) — снимаем выбор.
+      // Если открытый файл исчез (удалили, переименовали) — снимаем выбор;
+      // если под тем же именем лежит уже другой файл — перечитываем его.
       const active = get().activePath
-      if (active && !data.files.some((file) => file.path === active)) {
-        const stillExists = await api.fileInfo(active).catch(() => null)
-        if (!stillExists) set({ activePath: null, activeInfo: null })
+      const activeInfo = get().activeInfo
+      if (active) {
+        const listed = data.files.find((file) => file.path === active)
+        if (!listed) {
+          const stillExists = await api.fileInfo(active).catch(() => null)
+          if (!stillExists) {
+            set({ activePath: null, activeInfo: null })
+          } else if (
+            activeInfo &&
+            (stillExists.modified !== activeInfo.modified || stillExists.size !== activeInfo.size)
+          ) {
+            invalidateScenes(active)
+            invalidateWave(active)
+            if (get().activePath === active) set({ activeInfo: stillExists })
+          }
+        } else if (
+          activeInfo &&
+          (listed.modified !== activeInfo.modified || listed.size !== activeInfo.size)
+        ) {
+          invalidateScenes(active)
+          invalidateWave(active)
+          const fresh = await api.fileInfo(active).catch(() => null)
+          if (fresh && get().activePath === active) set({ activeInfo: fresh })
+        }
       }
     } catch (error) {
       if (mine === librarySeq) get().toast((error as Error).message, 'error')
@@ -301,19 +335,24 @@ export const useStore = create<State>((set, get) => ({
       set({ activePath: null, activeInfo: null, infoLoading: false })
       return
     }
-    if (get().activePath === path && get().activeInfo) return
-    // Не обнуляем activeInfo во время загрузки нового файла: иначе на каждом
-    // переключении пропадают центральный редактор и правая колонка, а экран
-    // мигает пустым спиннером.
-    set({ activePath: path, infoLoading: true })
+    const prev = get().activePath === path ? get().activeInfo : null
+    // Всегда проверяем файл на диске: если старый файл удалили и положили
+    // новый под тем же именем, кэш и плеер должны сразу подхватить новый.
+    set({ activePath: path, infoLoading: !prev })
     try {
       const info = await api.fileInfo(path)
-      // Пока грузили — пользователь мог кликнуть другой файл.
-      if (get().activePath === path) set({ activeInfo: info })
+      if (get().activePath !== path) return
+      if (prev && (prev.modified !== info.modified || prev.size !== info.size)) {
+        invalidateScenes(path)
+        invalidateWave(path)
+      }
+      if (!prev || prev.modified !== info.modified || prev.size !== info.size) {
+        set({ activeInfo: info })
+      }
     } catch (error) {
       if (get().activePath === path) {
         get().toast((error as Error).message, 'error')
-        set({ activePath: null })
+        set({ activePath: null, activeInfo: null })
       }
     } finally {
       if (get().activePath === path) set({ infoLoading: false })

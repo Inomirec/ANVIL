@@ -174,7 +174,7 @@ async def file_info(path: str) -> dict[str, Any]:
 
 
 @router.get("/thumbnail")
-async def thumbnail(path: str) -> FileResponse:
+async def thumbnail(path: str, v: str = "") -> FileResponse:
     """Миниатюра файла (генерируется и кэшируется на диске)."""
     try:
         target = fsutil.safe_path(path)
@@ -187,7 +187,7 @@ async def thumbnail(path: str) -> FileResponse:
     return FileResponse(
         generated,
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=86400" if v else "no-cache"},
     )
 
 
@@ -212,7 +212,7 @@ async def video_filmstrip(
         raise HTTPException(404, "У файла нет видеодорожки")
 
     return {
-        "url": f"/api/library/filmstrip/image?path={quote(str(target))}&frames={strip.frames}&height={strip.tile_height}",
+        "url": f"/api/library/filmstrip/image?path={quote(str(target))}&frames={strip.frames}&height={strip.tile_height}&v={strip.path.stem[:12]}",
         "frames": strip.frames,
         # Лента без склеек рисуется так же, как по сценам: каждой плитке —
         # время, а для этого нужна длина ролика.
@@ -224,7 +224,7 @@ async def video_filmstrip(
 
 @router.get("/filmstrip/image")
 async def video_filmstrip_image(
-    path: str, frames: int = filmstrip.DEFAULT_FRAMES, height: int = filmstrip.TILE_HEIGHT
+    path: str, frames: int = filmstrip.DEFAULT_FRAMES, height: int = filmstrip.TILE_HEIGHT, v: str = ""
 ) -> FileResponse:
     """Сам спрайт с кадрами (одна картинка на всю дорожку)."""
     try:
@@ -238,7 +238,7 @@ async def video_filmstrip_image(
     return FileResponse(
         strip.path,
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=86400" if v else "no-cache"},
     )
 
 

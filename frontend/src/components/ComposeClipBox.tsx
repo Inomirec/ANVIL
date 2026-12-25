@@ -31,6 +31,12 @@ export interface WaveData {
 
 export const waveCache = new Map<string, WaveData | null>()
 
+/** Сбрасывает кэш звуковой волны для заменённого файла. */
+export function invalidateWave(path: string) {
+  waveCache.delete(path)
+  waveCache.delete(`${path}#st`)
+}
+
 function useStereoWavePref(): boolean {
   const [stereo, setStereo] = useState(() => loadPrefs().stereoWaveform === true)
   useEffect(() => onPrefs(() => setStereo(loadPrefs().stereoWaveform === true)), [])

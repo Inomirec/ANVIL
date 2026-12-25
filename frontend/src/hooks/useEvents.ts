@@ -39,6 +39,10 @@ export function useEvents() {
           // инструментов и видеокарты (если проверка уже успела завершиться).
           void store.refreshJobs()
           void store.refreshStatus(false)
+          if (store.ready) {
+            void store.refreshSettings()
+            scheduleLibraryRefresh()
+          }
           break
 
         case 'tools.changed':

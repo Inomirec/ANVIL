@@ -8,7 +8,7 @@ import {
   SkipBack,
   Volume2,
 } from 'lucide-react'
-import { api, mediaUrl } from '../lib/api'
+import { api, fileStamp, mediaUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -143,6 +143,7 @@ export function MediaEditor({
 
   // При смене файла сбрасываем состояние плеера, но не трогаем метки:
   // ими управляет родитель, который сам обнуляет их при выборе другого файла.
+  const stamp = fileStamp(file)
   useEffect(() => {
     setTime(0)
     setPlaying(false)
@@ -155,7 +156,7 @@ export function MediaEditor({
     const total = file.media?.duration ?? 0
     setDuration(total)
     ensureTrimRef.current(total)
-  }, [file.path, file.media?.duration])
+  }, [file.path, stamp, file.media?.duration])
 
   // Осциллограмму считает бэкенд и кэширует на диске: во второй раз она
   // появляется мгновенно. Пока считается — на дорожке видна заглушка.
@@ -182,7 +183,7 @@ export function MediaEditor({
     return () => {
       cancelled = true
     }
-  }, [file.path, file.media?.hasAudio])
+  }, [file.path, stamp, file.media?.hasAudio])
 
   /** Держит громкость и затемнение в соответствии с нарисованными затуханиями. */
   const applyFades = useCallback(
@@ -270,7 +271,7 @@ export function MediaEditor({
 
   // Склейки ролика: Shift со стрелкой шагает к соседней смене сцены.
   // Кадры на дорожке — по настройке «Кадры на таймлайне», общей с монтажом.
-  const { frames: scenes, mode: framesMode } = useFrames(isVideo ? file.path : null, isVideo)
+  const { frames: scenes, mode: framesMode } = useFrames(isVideo ? file.path : null, isVideo, false, stamp)
   const toScene = useCallback(
     (forward: boolean) => {
       const media = mediaRef.current
@@ -565,7 +566,7 @@ export function MediaEditor({
         {isVideo ? (
           <video
             ref={mediaRef as React.RefObject<HTMLVideoElement>}
-            src={mediaUrl(file.path)}
+            src={mediaUrl(file.path, stamp)}
             className="max-h-full max-w-full bg-black shadow-xl ring-1 ring-line"
             // Затухание картинки — потемнением самого кадра: вуаль поверх
             // всего окна закрасила бы и поле вокруг.
@@ -595,7 +596,7 @@ export function MediaEditor({
             <p className="max-w-full truncate text-center text-[14px] text-ink-dim">{file.name}</p>
             <audio
               ref={mediaRef as React.RefObject<HTMLAudioElement>}
-              src={mediaUrl(file.path)}
+              src={mediaUrl(file.path, stamp)}
               onLoadedMetadata={(event) => {
                 const total = event.currentTarget.duration || 0
                 setDuration(total)

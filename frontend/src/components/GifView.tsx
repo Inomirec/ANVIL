@@ -1,4 +1,4 @@
-import { mediaUrl } from '../lib/api'
+import { fileStamp, mediaUrl } from '../lib/api'
 import { humanSize } from '../lib/format'
 import type { FileInfo } from '../lib/types'
 import { useZoomPan } from '../lib/zoomPan'
@@ -29,7 +29,7 @@ export function GifView({ file }: { file: FileInfo }) {
           </button>
         )}
         <img
-          src={mediaUrl(file.path)}
+          src={mediaUrl(file.path, fileStamp(file))}
           alt=""
           draggable={false}
           className="max-h-full max-w-full object-contain shadow-xl ring-1 ring-line"
