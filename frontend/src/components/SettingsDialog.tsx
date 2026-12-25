@@ -222,6 +222,9 @@ export function SettingsDialog({
     if (open && tab === 'speed' && !hardwareKnown) void refreshStatus()
   }, [open, tab, hardwareKnown, refreshStatus])
 
+  const [folderDraft, setFolderDraft] = useState<string | null>(null)
+  const [suffixDraft, setSuffixDraft] = useState<string | null>(null)
+
   if (!settings) return null
 
   async function applyPools() {
@@ -259,10 +262,6 @@ export function SettingsDialog({
     setBenchId(null)
     await applyPools()
   }
-
-  // Приписку применяем, когда поле оставили: на каждую букву переписывать
-  // настройки незачем.
-  const [suffixDraft, setSuffixDraft] = useState<string | null>(null)
 
   async function patch(value: Record<string, unknown>) {
     try {
@@ -364,8 +363,22 @@ export function SettingsDialog({
             <Section title="Название создаваемой подпапки">
               <input
                 className="field font-mono text-[12px]"
-                value={settings.export.output_folder}
-                onChange={(event) => void patch({ export: { output_folder: event.target.value } })}
+                value={
+                  folderDraft ??
+                  (settings.export.output_folder === 'Обработанное'
+                    ? ''
+                    : settings.export.output_folder ?? '')
+                }
+                placeholder="Обработанное"
+                onChange={(event) => setFolderDraft(event.target.value)}
+                onBlur={() => {
+                  if (folderDraft === null) return
+                  void patch({ export: { output_folder: folderDraft.trim() } })
+                  setFolderDraft(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') (event.target as HTMLInputElement).blur()
+                }}
               />
             </Section>
 

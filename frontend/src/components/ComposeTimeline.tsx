@@ -1719,7 +1719,7 @@ export function ComposeTimeline({
             <Magnet size={14} />
           </IconButton>
           <IconButton className={TOOL}
-            title="Сжать дорожки, чтобы поместились все (Ё)"
+            title="Сжать дорожки, чтобы поместились все (`)"
             active={compact}
             onClick={() => setCompact(!compact)}
           >
@@ -1775,6 +1775,10 @@ export function ComposeTimeline({
         <div
           className="flex shrink-0 items-center justify-center overflow-hidden border-b border-r border-line-soft bg-surface px-1.5"
           style={{ width: headWidth, height: MARKER_LANE_HEIGHT + RULER_HEIGHT }}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            setTrackMenu({ x: event.clientX, y: event.clientY, id: '', where: 'empty', at: 0 })
+          }}
         >
           {headWidth >= 88 && (
             marked ? (
@@ -2063,17 +2067,19 @@ export function ComposeTimeline({
                   return (
                     <Fragment key={`${zone.lower.id}-${zone.upper.id}`}>
                       <div
-                        className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/40"
+                        className="pointer-events-none absolute top-0 z-[5] overflow-hidden bg-accent/10 ring-1 ring-inset ring-accent/25"
                         style={{
                           left: zone.from * scale,
                           width: Math.max(overlapPx, 2),
                           height: trackH,
                         }}
                       >
-                        <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
-                          <line x1="0" y1="100" x2="100" y2="0" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-                          <line x1="0" y1="0" x2="100" y2="100" className="stroke-accent-soft" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-                        </svg>
+                        {overlapPx >= 6 && (
+                          <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+                            <line x1="0" y1="100" x2="100" y2="0" className="stroke-accent/55" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                            <line x1="0" y1="0" x2="100" y2="100" className="stroke-accent/55" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                          </svg>
+                        )}
                       </div>
                       {/* Края перекрывающихся клипов вынесены поверх обоих, чтобы
                           границу левого клипа можно было тянуть без предварительного выделения. */}

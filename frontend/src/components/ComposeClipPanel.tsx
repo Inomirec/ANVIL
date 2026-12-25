@@ -245,10 +245,6 @@ export function ComposeTrackFxPanel({ trackId }: { trackId: string }) {
           <X size={14} />
         </button>
       </div>
-      <p className="px-0.5 text-[11.5px] leading-snug text-ink-faint">
-        Действуют на каждый клип этой дорожки — и на те, что положите на неё
-        потом. Свои эффекты клипа идут раньше.
-      </p>
       {(() => {
         const ordinals = effectOrdinals(effects)
         return effects.map((effect) => (

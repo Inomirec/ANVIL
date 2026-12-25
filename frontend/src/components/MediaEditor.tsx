@@ -479,7 +479,7 @@ export function MediaEditor({
       <IconButton className="h-7 w-7" onClick={() => seek(trim.in ?? 0)} title="К началу отрезка (Home — к началу файла)">
         <SkipBack size={14} />
       </IconButton>
-      <IconButton className="h-7 w-7" onClick={togglePlay} active={playing} title="Воспроизведение / пауза (Пробел)">
+      <IconButton className="h-7 w-7" onClick={togglePlay} active={playing} title="Воспроизведение / пауза (Space)">
         {playing ? <Pause size={14} /> : <Play size={14} />}
       </IconButton>
       <IconButton className="h-7 w-7"

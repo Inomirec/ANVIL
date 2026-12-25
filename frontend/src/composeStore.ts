@@ -2777,6 +2777,7 @@ export const useCompose = create<State>((set, get) => ({
         playhead: 0,
         renderIn: null,
         renderOut: null,
+        markers: [],
       }
     })
     save(get())

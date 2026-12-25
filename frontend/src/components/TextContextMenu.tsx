@@ -42,6 +42,9 @@ export function TextContextMenu() {
       if (target instanceof HTMLInputElement && !/^(text|search|url|email|tel|password|number)$/.test(target.type)) {
         return
       }
+      if (target.hasAttribute('data-context-only-focused') && document.activeElement !== target) {
+        return
+      }
 
       event.preventDefault()
       const field = target as Target

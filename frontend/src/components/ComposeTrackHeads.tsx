@@ -251,8 +251,14 @@ export function TrackHeads({
               >
                 <div className={`flex min-w-0 items-center gap-1 ${narrow ? 'flex-1' : 'w-full'}`}>
                   <input
+                    data-context-only-focused="1"
                     value={track.name ?? ''}
                     onChange={(event) => onRename(track.id, event.target.value)}
+                    onContextMenu={(event) => {
+                      if (document.activeElement === event.currentTarget) {
+                        event.stopPropagation()
+                      }
+                    }}
                     placeholder={track.kind === 'audio' ? 'Звук' : 'Видео'}
                     title="Название дорожки — нажмите, чтобы переименовать; потяните, чтобы переставить"
                     className="min-w-0 flex-1 cursor-grab truncate bg-transparent text-[11.5px] text-ink outline-none placeholder:text-ink-faint/60 focus:cursor-text"

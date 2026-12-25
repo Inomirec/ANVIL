@@ -797,12 +797,6 @@ export function ExportPanel({
             </Button>
           </div>
         )}
-          {streamCopy && (
-            <p className="text-[11px] leading-snug text-ink-faint">
-              Выбран режим без сжатия — звук копируется как есть, поэтому галочки
-              звука ни на что не влияют.
-            </p>
-          )}
         </Section>
 
         </>
