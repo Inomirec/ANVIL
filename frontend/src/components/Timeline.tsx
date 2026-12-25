@@ -428,6 +428,51 @@ export function Timeline({
                 </span>
               </div>
             ))}
+            {/* Засечки ключевых кадров на линейке (режим «Без сжатия»):
+                кадры видео остаются чистыми, а все возможные точки реза видны сверху. */}
+            {keyframes && keyframes.length > 0 && (() => {
+              let activeCutKf: number | null = null
+              if (cutting && from > 0.05) {
+                for (const kf of keyframes) {
+                  if (kf <= from + 1e-4) activeCutKf = kf
+                  else break
+                }
+              }
+              const widthPx = trackWidth || 600
+              const minGapSec = (7 / widthPx) * span
+              let lastShown = -Infinity
+              const marks: { t: number; active: boolean }[] = []
+              for (const kf of keyframes) {
+                if (kf <= 0.001 || kf < start || kf > end) continue
+                const isActive = activeCutKf !== null && Math.abs(kf - activeCutKf) < 1e-4
+                if (isActive || kf - lastShown >= minGapSec) {
+                  marks.push({ t: kf, active: isActive })
+                  lastShown = kf
+                }
+              }
+              if (
+                activeCutKf !== null &&
+                activeCutKf >= start &&
+                activeCutKf <= end &&
+                !marks.some((m) => m.active)
+              ) {
+                marks.push({ t: activeCutKf, active: true })
+              }
+              return marks.map((m) => (
+                <div
+                  key={m.t}
+                  className="pointer-events-none absolute bottom-[1px] z-[3] -translate-x-1/2"
+                  style={{
+                    left: `${toRatio(m.t) * 100}%`,
+                    width: 0,
+                    height: 0,
+                    borderLeft: '3.5px solid transparent',
+                    borderRight: '3.5px solid transparent',
+                    borderTop: m.active ? '5px solid #f0a35e' : '5px solid #d4d4d4',
+                  }}
+                />
+              ))
+            })()}
           </div>
 
           <div
@@ -498,50 +543,22 @@ export function Timeline({
                 ) : (
                   <div className="h-full w-full animate-pulse-soft bg-surface-3/50" />
                 )}
-                {/* Бирюзовые границы ключевых кадров в режиме «Без сжатия»: показывают,
-                    где видео реально может обрезаться без перекодирования, не сливаясь
-                    с белыми линиями смены кадра. */}
-                {keyframes && keyframes.length > 0 && (() => {
+                {/* Одна контрастная линия с тёмной каймой ровно в месте реального
+                    реза по ключевому кадру (если поставлена левая метка «От»):
+                    читается одинаково чётко и на тёмной, и на ярко-белой сцене. */}
+                {keyframes && keyframes.length > 0 && cutting && from > 0.05 && (() => {
                   let activeCutKf: number | null = null
-                  if (cutting && from > 0.05) {
-                    for (const kf of keyframes) {
-                      if (kf <= from + 1e-4) activeCutKf = kf
-                      else break
-                    }
-                  }
-                  const widthPx = trackWidth || 600
-                  const minGapSec = (4 / widthPx) * span
-                  let lastShown = -Infinity
-                  const marks: { t: number; active: boolean }[] = []
                   for (const kf of keyframes) {
-                    if (kf <= 0.001 || kf < start || kf > end) continue
-                    const isActive = activeCutKf !== null && Math.abs(kf - activeCutKf) < 1e-4
-                    if (isActive || kf - lastShown >= minGapSec) {
-                      marks.push({ t: kf, active: isActive })
-                      lastShown = kf
-                    }
+                    if (kf <= from + 1e-4) activeCutKf = kf
+                    else break
                   }
-                  if (
-                    activeCutKf !== null &&
-                    activeCutKf >= start &&
-                    activeCutKf <= end &&
-                    !marks.some((m) => m.active)
-                  ) {
-                    marks.push({ t: activeCutKf, active: true })
-                  }
+                  if (activeCutKf === null || activeCutKf < start || activeCutKf > end) return null
                   return (
-                    <div className="pointer-events-none absolute inset-0 z-[2]">
-                      {marks.map((m) => (
-                        <div
-                          key={m.t}
-                          className={
-                            m.active
-                              ? 'absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#5ef0e2] shadow-[0_0_5px_rgba(22,156,145,0.85)]'
-                              : 'absolute inset-y-0 w-px -translate-x-1/2 bg-[#34d1c2]/75'
-                          }
-                          style={{ left: `${toRatio(m.t) * 100}%` }}
-                        />
-                      ))}
+                    <div className="pointer-events-none absolute inset-0 z-[3]">
+                      <div
+                        className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white shadow-[-1px_0_0_rgba(0,0,0,0.85),1px_0_0_rgba(0,0,0,0.85)]"
+                        style={{ left: `${toRatio(activeCutKf) * 100}%` }}
+                      />
                     </div>
                   )
                 })()}

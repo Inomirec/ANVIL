@@ -475,42 +475,100 @@ export function ComposeTab() {
   // всё равно гасим: игла ходит непрерывно, и без этого мы бы отправляли по
   // запросу на каждый пиксель её пути.
   const pending = useRef<AbortController | null>(null)
+  const inFlightRef = useRef(false)
+  const dirtyRef = useRef(false)
+  const lastPlayheadRef = useRef(playhead)
+  const lastNonPlayheadKeyRef = useRef<unknown[]>([])
+  const lastScrubAtRef = useRef(0)
+  const lastRenderedWidthRef = useRef(0)
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const editTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const decodedFrameRef = useRef<HTMLImageElement | null>(null)
   const decodedRawRef = useRef<HTMLImageElement | null>(null)
+  const frameParamsRef = useRef({
+    clips,
+    playing: player.playing,
+    quality: player.quality,
+    liveTextId,
+    compare,
+  })
+  frameParamsRef.current = {
+    clips,
+    playing: player.playing,
+    quality: player.quality,
+    liveTextId,
+    compare,
+  }
+
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
+      if (editTimerRef.current) clearTimeout(editTimerRef.current)
+      pending.current?.abort()
+    }
+  }, [])
+
   useEffect(() => {
     const liveSwitched = liveTextId !== prevLiveIdRef.current
     prevLiveIdRef.current = liveTextId
+    const now = performance.now()
+    const nonPlayhead = [clips, tracks, player.playing, player.quality, liveTextId, width, height, fps, refresh, cropping, masking, compare]
+    const otherChanged =
+      lastNonPlayheadKeyRef.current.length !== nonPlayhead.length ||
+      nonPlayhead.some((val, idx) => val !== lastNonPlayheadKeyRef.current[idx])
+    lastNonPlayheadKeyRef.current = nonPlayhead
+    const playheadOnly = !otherChanged && Math.abs(playhead - lastPlayheadRef.current) > 1e-6
+    lastPlayheadRef.current = playhead
+    if (playheadOnly) {
+      lastScrubAtRef.current = now
+    }
+
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = null
+    }
+    if (editTimerRef.current) {
+      clearTimeout(editTimerRef.current)
+      editTimerRef.current = null
+    }
+
     if (!clips || player.playing) {
+      pending.current?.abort()
+      inFlightRef.current = false
+      dirtyRef.current = false
       if (!clips) {
         setFrameUrl(null)
         setRenderedForLiveId(null)
       }
       return
     }
-    const targetLiveId = liveTextId
-    let slow: ReturnType<typeof setTimeout> | null = null
-    const timer = setTimeout(() => {
-      pending.current?.abort()
-      const control = new AbortController()
-      pending.current = control
-      slow = setTimeout(() => setSlowFrame(true), 400)
+
+    const requestFrame = (forceFullQuality: boolean) => {
+      const { clips: curClips, playing: curPlaying, quality: curQuality, liveTextId: curLiveId, compare: curCompare } =
+        frameParamsRef.current
+      if (!curClips || curPlaying) return
       const view = useCompose.getState()
-      // Надпись, которую правят в кадре, рисует само окно — живьём, на каждую
-      // букву. Программе её рисовать незачем: получилось бы две.
-      // Обрезаемый клип показываем целиком: отрезаемое затемняет рамка
-      // обрезки, и видно, что уходит, а что остаётся.
+      const at = view.playhead
+      const fullWidth = (() => {
+        if (curQuality === 'auto') return Math.min(view.width, 960)
+        const targetShort = view.custom ? curQuality : Math.min(curQuality, view.quality)
+        const targetH = Math.round((targetShort * view.height) / Math.min(view.width, view.height))
+        return Math.min(3840, Math.max(160, Math.round((targetH * view.width) / view.height)))
+      })()
+      // Пока человек активно водит иглой — запрашиваем облегчённый кадр (до 480 px),
+      // чтобы кадры сменялись живо в динамике; после остановки иглы сразу
+      // подтягиваем чёткий кадр в выбранном качестве (вплоть до Full HD).
+      const scrubbing = !forceFullQuality && performance.now() - lastScrubAtRef.current < 140
+      const stillWidth = scrubbing ? Math.min(fullWidth, 480) : fullWidth
+
       const shownTracks = view.tracks.map((track) => ({
         ...track,
         clips: track.clips
-          // Кадру нужны только клипы около иглы (секунда запаса — на
-          // переходы). Прежде на каждый шаг иглы уходил весь монтаж: с
-          // полутысячей субтитров — полмегабайта, которые сервер разбирал
-          // заново на каждый кадр.
           .filter(
             (clip) =>
-              clip.id !== liveTextId &&
-              clip.start <= playhead + 1 &&
-              clip.start + clip.duration >= playhead - 1,
+              clip.id !== curLiveId &&
+              clip.start <= at + 1 &&
+              clip.start + clip.duration >= at - 1,
           )
           .map((clip) => {
             if (clip.id === view.cropping) {
@@ -524,7 +582,7 @@ export function ComposeTab() {
               }
             }
             if (clip.id === view.masking && clip.mask?.on) {
-              const shownMask = shownAt(clip, playhead).mask ?? clip.mask
+              const shownMask = shownAt(clip, at).mask ?? clip.mask
               const drawingCustom = shownMask.shape === 'custom' && (shownMask.points?.length ?? 0) < 3
               if (drawingCustom) {
                 return { ...clip, mask: { ...clip.mask, on: false } }
@@ -536,51 +594,51 @@ export function ComposeTab() {
             return clip
           }),
       }))
-      // Кроме правящейся надписи в кадре ничего нет — собирать нечего: просто
-      // чёрный кадр под ней, без сообщения «пусто» за буквами.
+
       if (!shownTracks.some((track) => track.clips.length)) {
-        if (slow) clearTimeout(slow)
+        pending.current?.abort()
+        inFlightRef.current = false
+        dirtyRef.current = false
+        setSlowFrame(false)
         setFrameUrl((old) => {
           if (old) URL.revokeObjectURL(old)
           return null
         })
-        setRenderedForLiveId(targetLiveId)
+        setRenderedForLiveId(curLiveId)
         setFrameError(null)
         return
       }
-      const stillWidth = (() => {
-        if (player.quality === 'auto') return Math.min(view.width, 960)
-        const targetShort = view.custom ? player.quality : Math.min(player.quality, view.quality)
-        const targetH = Math.round((targetShort * view.height) / Math.min(view.width, view.height))
-        return Math.min(3840, Math.max(160, Math.round((targetH * view.width) / view.height)))
-      })()
-      const frameOf = (tracks: typeof shownTracks) =>
+
+      const control = new AbortController()
+      pending.current = control
+      inFlightRef.current = true
+      dirtyRef.current = false
+      const slow = setTimeout(() => {
+        if (!control.signal.aborted) setSlowFrame(true)
+      }, 400)
+
+      const frameOf = (list: typeof shownTracks) =>
         api.composeFrame(
           {
             project: {
               width: view.width,
               height: view.height,
               fps: view.fps,
-              tracks,
+              tracks: list,
             },
-            at: playhead,
+            at,
             preview_width: stillWidth,
           },
           control.signal,
         )
-      // Кадр без эффектов нужен, только когда сравнивают и эффекты есть:
-      // иначе обе половины одинаковые, и второй просчёт ни к чему.
+
       const withEffects = shownTracks.some(
         (track) => (track.effects ?? []).length || track.clips.some((clip) => (clip.effects ?? []).length),
       )
-      // Стабилизатор остаётся в обеих половинах: он приближает и сдвигает
-      // кадр, и без него левая половина съезжала и сжималась относительно
-      // правой. На одном кадре его действия всё равно не видно — оно в
-      // движении.
       const framing = (effects: typeof shownTracks[number]['effects']) =>
         (effects ?? []).filter((effect) => effect.type === 'stabilize')
       const raw =
-        compare && withEffects
+        curCompare && withEffects
           ? frameOf(
               shownTracks.map((track) => ({
                 ...track,
@@ -589,6 +647,7 @@ export function ComposeTab() {
               })),
             )
           : Promise.resolve(null)
+
       Promise.all([frameOf(shownTracks), raw])
         .then(async ([{ blob, missing }, plain]) => {
           const nextUrl = URL.createObjectURL(blob)
@@ -611,18 +670,17 @@ export function ComposeTab() {
           }
           decodedFrameRef.current = decodedMain
           decodedRawRef.current = decodedPlain
+          lastRenderedWidthRef.current = stillWidth
           setFrameUrl((old) => {
             if (old) requestAnimationFrame(() => requestAnimationFrame(() => URL.revokeObjectURL(old)))
             return nextUrl
           })
-          setRenderedForLiveId(targetLiveId)
+          setRenderedForLiveId(curLiveId)
           setRawUrl((old) => {
             if (old) requestAnimationFrame(() => requestAnimationFrame(() => URL.revokeObjectURL(old)))
             return nextRawUrl
           })
           setFrameError(null)
-          // Файл удалили прямо во время работы — кадр собран без него, а
-          // окно пропавших откроется само, как при открытии проекта.
           if (missing.length) useCompose.getState().reportMissing(missing)
         })
         .catch((error: Error) => {
@@ -630,13 +688,56 @@ export function ComposeTab() {
           setFrameError(error.message)
         })
         .finally(() => {
-          if (slow) clearTimeout(slow)
+          clearTimeout(slow)
           setSlowFrame(false)
+          if (pending.current === control) {
+            inFlightRef.current = false
+          }
+          // Пока шёл запрос, игла сдвинулась — сразу забираем свежий кадр
+          // без лишней паузы: при ведении иглы видео плавно листается.
+          if (dirtyRef.current && !frameParamsRef.current.playing && frameParamsRef.current.clips) {
+            dirtyRef.current = false
+            requestFrame(false)
+          } else if (
+            stillWidth < fullWidth &&
+            !frameParamsRef.current.playing &&
+            frameParamsRef.current.clips
+          ) {
+            if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
+            settleTimerRef.current = setTimeout(() => {
+              settleTimerRef.current = null
+              if (!inFlightRef.current && lastRenderedWidthRef.current < fullWidth) {
+                requestFrame(true)
+              }
+            }, 130)
+          }
         })
-    }, liveSwitched ? 0 : 80)
-    return () => {
-      clearTimeout(timer)
-      if (slow) clearTimeout(slow)
+    }
+
+    if (playheadOnly && !liveSwitched) {
+      // Движение иглы: если запрос не идёт — шлём кадр немедленно; если идёт —
+      // не обрываем его, а ставим флаг, чтобы свежий кадр ушёл сразу по приходу.
+      if (inFlightRef.current) {
+        dirtyRef.current = true
+      } else {
+        requestFrame(false)
+      }
+      // После остановки иглы дорисовываем чёткий кадр в полном качестве просмотра.
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null
+        if (!inFlightRef.current) requestFrame(true)
+        else dirtyRef.current = true
+      }, 150)
+    } else {
+      // Правки клипов, эффектов, масок или переключение живого текста:
+      // сбрасываем устаревший запрос и просим свежий кадр полного качества.
+      editTimerRef.current = setTimeout(() => {
+        editTimerRef.current = null
+        pending.current?.abort()
+        inFlightRef.current = false
+        dirtyRef.current = false
+        requestFrame(true)
+      }, liveSwitched ? 0 : 40)
     }
     // Размер кадра тоже: без него после смены формы окно показывало кадр
     // прежней формы, пока не сдвинешь иглу.

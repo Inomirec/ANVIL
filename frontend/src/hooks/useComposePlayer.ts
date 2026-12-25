@@ -43,8 +43,11 @@ const RAMP_SHARE = 0.8
 /** Сколько монтаж должен простоять без правок, чтобы собрать кусок заранее. */
 const PREBUILD_DELAY = 700
 
-/** На сколько секунд вперёд держим собранные куски. */
+/** На сколько секунд вперёд держим декодированный звук в памяти плеера
+ * (сам предпросчёт на сервере во время воспроизведения идёт до самого конца ролика). */
 const AHEAD_SECONDS = 60
+/** Сколько секунд вперёд от иглы тихо предсобирать на паузе. */
+const PREBUILD_AHEAD = 26
 /** С какого качества начинаем. На слабой машине программа понизит сама. */
 const START_HEIGHT = 540
 const MIN_HEIGHT = 288
@@ -455,6 +458,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       from = at,
       length = CHUNK_SECONDS,
       signal?: AbortSignal,
+      skipAudio = false,
     ): Promise<Chunk | null> => {
       const started = performance.now()
       const version = usePreviewReady.getState().version
@@ -476,7 +480,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
           signal ?? aborter.current.signal,
         )
         let sound: AudioBuffer | null = null
-        if (data.audio) {
+        if (data.audio && !skipAudio) {
           const bytes = await (await fetch(data.audio)).arrayBuffer()
           // С вкладки ушли, пока кусок собирался, — звуковой граф уже закрыт,
           // и заводить новый незачем.
@@ -674,42 +678,74 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     upcoming.current = { chunk: next, index, begin, offset: 0, source: sound(next, begin, 0) }
   }, [graph, load, sound])
 
-  /** Собирает куски впрок, один за другим, пока не наберётся запас. */
+  /** Собирает куски впрок: первые 60 с держит с готовым звуком в очереди,
+   * а дальше продолжает предпросчёт на сервере вплоть до конца ролика. */
   const fill = useCallback(async () => {
     if (filling.current) return
     filling.current = true
     const mine = run.current
+    // Указатель для дальнего предпросчёта (дальше 60 с в очереди — на диск сервера).
+    let farCursor: number | null = null
     try {
       while (alive.current && mine === run.current) {
         if (!current.current) break
         const ahead = queue.current.reduce((sum, item) => sum + item.span, 0)
-        if (ahead >= AHEAD_SECONDS) break
-        const at = nextStart()
-        if (at === null) break
-        const version = usePreviewReady.getState().version
-        const ranges = usePreviewReady.getState().ranges
-        const maxEnd = loopRange(at)?.end ?? Infinity
-        const cachedNext = findReadyStarting(ranges, at, maxEnd)
-        const length = cachedNext ? cachedNext.span : clipToNextReady(ranges, at, pieceLength(at))
-        // Пока собирается этот кусок — прогреваем следующий, если он ещё не собран.
-        if (!cachedNext && !findReadyStarting(ranges, at + length, maxEnd)) {
-          warm(at + length, CHUNK_SECONDS)
+        if (ahead < AHEAD_SECONDS) {
+          farCursor = null
+          const at = nextStart()
+          if (at === null) break
+          const version = usePreviewReady.getState().version
+          const ranges = usePreviewReady.getState().ranges
+          const maxEnd = loopRange(at)?.end ?? Infinity
+          const cachedNext = findReadyStarting(ranges, at, maxEnd)
+          const length = cachedNext ? cachedNext.span : clipToNextReady(ranges, at, pieceLength(at))
+          // Пока собирается этот кусок — прогреваем следующий, если он ещё не собран.
+          if (!cachedNext && !findReadyStarting(ranges, at + length, maxEnd)) {
+            warm(at + length, CHUNK_SECONDS)
+          }
+          const next = await fetchChunk(at, mine, at, length)
+          if (!next || mine !== run.current || !alive.current) break
+          if (next.at >= ramp.current.from - 0.01 && next.at < ramp.current.edge - 0.01) {
+            ramp.current = { ...ramp.current, last: next.span }
+          }
+          // Пока кусок собирался, монтаж поправили — он показывает уже не то.
+          if (
+            version !== usePreviewReady.getState().version ||
+            usePreviewReady.getState().touched(next.at, next.span, next.edit)
+          ) {
+            continue
+          }
+          queue.current.push(next)
+          schedule()
+          preload()
+        } else {
+          // Очередь на 60 с вперёд уже забита — продолжаем собирать оставшийся
+          // ролик на диск сервера до самого конца (не раздувая память браузера
+          // декодированным звуком; когда просмотр дойдёт сюда, файлы уже в кэше).
+          const finish = useCompose.getState().duration()
+          const playingAt = current.current.chunk.at
+          const activeLoop = loopRange(playingAt)
+          const endLimit = activeLoop ? activeLoop.end : finish
+          if (farCursor === null) {
+            const last =
+              queue.current[queue.current.length - 1] ??
+              upcoming.current?.chunk ??
+              current.current?.chunk
+            farCursor = last ? last.at + last.span : finish
+          }
+          if (farCursor >= endLimit - 0.05) break
+          const ranges = usePreviewReady.getState().ranges
+          const existing = findReadyCovering(ranges, farCursor, endLimit, finish)
+          if (existing && existing.at + existing.span > farCursor + 0.05) {
+            farCursor = existing.at + existing.span
+            continue
+          }
+          const len = Math.min(CHUNK_SECONDS, endLimit - farCursor)
+          if (len <= 0.05) break
+          const built = await fetchChunk(farCursor, mine, farCursor, len, undefined, true)
+          if (!built || mine !== run.current || !alive.current) break
+          farCursor = built.at + built.span
         }
-        const next = await fetchChunk(at, mine, at, length)
-        if (!next || mine !== run.current || !alive.current) break
-        if (next.at >= ramp.current.from - 0.01 && next.at < ramp.current.edge - 0.01) {
-          ramp.current = { ...ramp.current, last: next.span }
-        }
-        // Пока кусок собирался, монтаж поправили — он показывает уже не то.
-        if (
-          version !== usePreviewReady.getState().version ||
-          usePreviewReady.getState().touched(next.at, next.span, next.edit)
-        ) {
-          continue
-        }
-        queue.current.push(next)
-        schedule()
-        preload()
       }
     } finally {
       filling.current = false
@@ -1026,10 +1062,46 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
         if (finish <= 0) return
         const at = state.playhead >= finish - 0.05 ? 0 : state.playhead
         const piece = firstPiece(at)
+        const maxEnd = Math.min(finish, loopRange(at)?.end ?? Infinity, at + PREBUILD_AHEAD)
+        const prebuildTail = async (startAt: number, control: AbortController) => {
+          let cursor = startAt
+          while (
+            cursor < maxEnd - 0.05 &&
+            !control.signal.aborted &&
+            !playingRef.current &&
+            !preparingRef.current &&
+            alive.current
+          ) {
+            const ranges = usePreviewReady.getState().ranges
+            const covered = findReadyCovering(ranges, cursor, maxEnd, finish)
+            if (covered && covered.at + covered.span > cursor + 0.05) {
+              cursor = covered.at + covered.span
+              continue
+            }
+            const len = Math.min(CHUNK_SECONDS, maxEnd - cursor)
+            if (len <= 0.05) break
+            const built = await fetchChunk(cursor, -1, cursor, len, control.signal, true)
+            if (!built) break
+            cursor = built.at + built.span
+          }
+        }
         if (piece.ready) {
-          // Под иглой уже есть готовый кусок — лишнюю предсборку отменяем.
+          // Первый кусок под иглой уже готов — тихо дособираем запас до PREBUILD_AHEAD.
+          const tailFrom = piece.ready.at + piece.ready.span
+          if (tailFrom >= maxEnd - 0.05) {
+            prebuilt.current?.control.abort()
+            prebuilt.current = null
+            return
+          }
+          const tailKey = `tail|${pieceKey(tailFrom, Math.min(CHUNK_SECONDS, maxEnd - tailFrom))}`
+          if (prebuilt.current?.key === tailKey) return
           prebuilt.current?.control.abort()
-          prebuilt.current = null
+          const control = new AbortController()
+          prebuilt.current = {
+            key: tailKey,
+            control,
+            promise: prebuildTail(tailFrom, control).then(() => null),
+          }
           return
         }
         const key = pieceKey(at, piece.span)
@@ -1037,7 +1109,8 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
         prebuilt.current?.control.abort()
         const control = new AbortController()
         // Номер -1: ошибка сборки заранее никому не показывается.
-        prebuilt.current = { key, control, promise: fetchChunk(at, -1, at, piece.span, control.signal) }
+        const firstPromise = fetchChunk(at, -1, at, piece.span, control.signal)
+        prebuilt.current = { key, control, promise: firstPromise }
         // Прогреваем следующий кусок, только если он ещё не собран.
         if (
           !findReadyStarting(
@@ -1048,6 +1121,10 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
         ) {
           warm(at + piece.span, CHUNK_SECONDS, control.signal)
         }
+        // Как только первый кусок готов, тихо добираем ещё ~24 с вперёд от иглы.
+        void firstPromise.then((first) => {
+          if (first) void prebuildTail(first.at + first.span, control)
+        })
       }, PREBUILD_DELAY)
     }
     const offCompose = useCompose.subscribe((state, prev) => {

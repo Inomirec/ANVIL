@@ -1548,23 +1548,27 @@ let knownAppUpdate: {
   page: string | null
   notes: string
   canInstall: boolean
+  downloadedVersion?: string | null
 } | null = null
 
 function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallback?: string }) {
   const toast = useStore((state) => state.toast)
+  const jobs = useStore((state) => state.jobs)
   const revealQueue = useStore((state) => state.revealQueue)
   const [info, setInfo] = useState(() => knownAppUpdate)
   const [checking, setChecking] = useState(false)
   const [updating, setUpdating] = useState(false)
 
+  const downloading = jobs.some(
+    (job) => job.meta?.update && (job.status === 'queued' || job.status === 'running'),
+  )
+  const doneUpdates = jobs.filter((job) => job.meta?.update && job.status === 'done').length
+
   useEffect(() => {
     if (!open) return
-    if (knownAppUpdate) {
-      setInfo(knownAppUpdate)
-      return
-    }
     let alive = true
-    setChecking(true)
+    if (knownAppUpdate) setInfo(knownAppUpdate)
+    else setChecking(true)
     void api
       .appUpdate()
       .then((fresh) => {
@@ -1578,7 +1582,7 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
     return () => {
       alive = false
     }
-  }, [open])
+  }, [open, doneUpdates])
 
   async function recheck() {
     setChecking(true)
@@ -1586,7 +1590,9 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
       const fresh = await api.appUpdate(true)
       knownAppUpdate = fresh
       setInfo(fresh)
-      if (fresh.newer && fresh.latest) {
+      if (fresh.downloadedVersion) {
+        toast(`Обновление ANVIL ${fresh.downloadedVersion} уже скачано и готово к установке`, 'ok')
+      } else if (fresh.newer && fresh.latest) {
         toast(`Доступна новая версия ANVIL ${fresh.latest}`, 'info')
       } else if (fresh.latest) {
         toast(`Установлена актуальная версия ANVIL ${fresh.current}`, 'ok')
@@ -1600,7 +1606,7 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
     }
   }
 
-  async function install() {
+  async function download() {
     setUpdating(true)
     try {
       await api.appUpdateInstall()
@@ -1612,11 +1618,25 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
     }
   }
 
+  async function apply() {
+    setUpdating(true)
+    try {
+      await api.appUpdateApply()
+    } catch (error) {
+      toast((error as Error).message, 'error')
+      setUpdating(false)
+    }
+  }
+
   const current = info?.current ?? currentFallback ?? '—'
+  const readyToApply = Boolean(info?.downloadedVersion && info?.canInstall)
   let note = ''
   let tone = 'text-ink-faint'
   if (checking) {
     note = 'проверяю…'
+  } else if (readyToApply && info?.downloadedVersion) {
+    note = `скачано ${info.downloadedVersion}`
+    tone = 'text-ok/90'
   } else if (info?.newer && info.latest) {
     note = `доступна ${info.latest}`
     tone = 'text-accent-soft'
@@ -1632,17 +1652,17 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
         {note && <span className={`ml-1.5 text-[11.5px] ${tone}`}>· {note}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        {info?.newer && (
-          info.canInstall ? (
+        {(info?.newer || readyToApply) && (
+          info?.canInstall ? (
             <Button
               tone="primary"
-              disabled={updating}
-              onClick={() => void install()}
+              disabled={updating || downloading}
+              onClick={() => (readyToApply ? void apply() : void download())}
               className="!h-7 !px-2.5 text-[11.5px]"
             >
-              {updating ? 'Скачиваю…' : 'Обновить'}
+              {downloading ? 'Скачиваю…' : readyToApply ? 'Применить' : 'Скачать'}
             </Button>
-          ) : info.page ? (
+          ) : info?.page ? (
             <Button
               onClick={() => void api.openLink('release-page').catch(() => undefined)}
               className="!h-7 !px-2.5 text-[11.5px]"
@@ -1652,7 +1672,7 @@ function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallba
           ) : null
         )}
         <Button
-          disabled={checking || updating}
+          disabled={checking || updating || downloading}
           onClick={() => void recheck()}
           title="Проверить наличие новой версии ANVIL на GitHub"
           className="!h-7 !px-2 text-[11.5px]"

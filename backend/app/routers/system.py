@@ -232,19 +232,31 @@ async def app_update(refresh: bool = False) -> dict:
 
 @router.post("/update/install")
 async def app_update_install() -> dict:
-    """Скачать новую версию и открыть её обновление — задачей в очереди."""
+    """Скачать новую версию в фоне задачей в очереди (без закрытия программы)."""
     from ..core import selfupdate
 
     if not selfupdate.can_install():
         raise HTTPException(400, "Эта копия запущена из папки с исходниками — обновите её через git")
     job = jobs.manager.submit(
         kind="download",
-        title="Обновление ANVIL",
+        title="Скачивание обновления ANVIL",
         runner=selfupdate.install,
         pool="download",
         meta={"update": True},
     )
     return job.to_dict()
+
+
+@router.post("/update/apply")
+async def app_update_apply() -> dict:
+    """Применить скачанное обновление: открыть установщик и закрыть программу."""
+    from ..core import selfupdate
+
+    try:
+        await selfupdate.apply()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @router.get("/storage")

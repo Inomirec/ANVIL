@@ -216,12 +216,19 @@ export const api = {
   export: (payload: unknown) => post<Job>('/api/export', payload),
   exportFrame: (payload: unknown) => post<Job>('/api/export/frame', payload),
   /** Незаконченное с прошлого запуска: сколько, продолжить, забыть. */
-  /** Новая версия программы на GitHub и обновление одной кнопкой. */
+  /** Новая версия программы на GitHub и двухшаговое обновление (скачать → применить). */
   appUpdate: (refresh = false) =>
-    request<{ current: string; latest: string | null; newer: boolean; page: string | null; notes: string; canInstall: boolean }>(
-      `/api/update${refresh ? '?refresh=true' : ''}`,
-    ),
+    request<{
+      current: string
+      latest: string | null
+      newer: boolean
+      page: string | null
+      notes: string
+      canInstall: boolean
+      downloadedVersion?: string | null
+    }>(`/api/update${refresh ? '?refresh=true' : ''}`),
   appUpdateInstall: () => post<Job>('/api/update/install'),
+  appUpdateApply: () => post<{ ok: boolean }>('/api/update/apply'),
   leftover: () => request<{ count: number; titles: string[] }>('/api/queue/leftover'),
   leftoverResume: () =>
     post<{ started: number; failed: { title: string; error: string }[] }>('/api/queue/leftover/resume'),

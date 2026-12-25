@@ -37,17 +37,20 @@ export interface AppUpdateInfo {
   page: string | null
   notes: string
   canInstall: boolean
+  downloadedVersion?: string | null
 }
 
 /**
- * Новая версия программы:
- * 1) При запуске один раз тихо проверяется GitHub; если вышла новая версия,
- *    сверху программы на ~5 секунд всплывает ненавязчивое уведомление с кнопкой «Обновить».
- * 2) В шапке остаётся спокойная отметка «Доступна X», а также полный статус
- *    доступен в Настройках → «Основные».
+ * Двухшаговое обновление программы:
+ * 1) При запуске тихо проверяется GitHub; если вышла новая версия, сверху на
+ *    5 секунд всплывает уведомление с кнопкой «Скачать» (не прерывает работу).
+ * 2) После завершения скачивания появляется уведомление «Применить обновление»
+ *    (второе подтверждение) — программа закроется и откроет мастер обновления
+ *    только тогда, когда человек сам нажмёт «Применить».
  */
 export function AppUpdate() {
   const toast = useStore((state) => state.toast)
+  const jobs = useStore((state) => state.jobs)
   const revealQueue = useStore((state) => state.revealQueue)
   const [info, setInfo] = useState<AppUpdateInfo | null>(null)
   const [open, setOpen] = useState(false)
@@ -55,6 +58,7 @@ export function AppUpdate() {
   const [hovered, setHovered] = useState(false)
   const [busy, setBusy] = useState(false)
   const shownOnce = useRef(false)
+  const prevDoneCount = useRef(0)
 
   useEffect(() => {
     // Не мешаем открытию окна: спрашиваем чуть позже.
@@ -63,7 +67,7 @@ export function AppUpdate() {
         .appUpdate()
         .then((data) => {
           setInfo(data)
-          if (data.newer && !shownOnce.current) {
+          if ((data.newer || data.downloadedVersion) && !shownOnce.current) {
             shownOnce.current = true
             setBanner(true)
           }
@@ -73,24 +77,63 @@ export function AppUpdate() {
     return () => clearTimeout(timer)
   }, [])
 
+  // Как только задача скачивания обновления завершилась — показываем второе
+  // подтверждение «Применить обновление».
+  const doneUpdates = jobs.filter((job) => job.meta?.update && job.status === 'done').length
+  const downloading = jobs.some(
+    (job) => job.meta?.update && (job.status === 'queued' || job.status === 'running'),
+  )
   useEffect(() => {
+    if (doneUpdates > prevDoneCount.current) {
+      prevDoneCount.current = doneUpdates
+      void api
+        .appUpdate()
+        .then((fresh) => {
+          setInfo(fresh)
+          if (fresh.downloadedVersion) setBanner(true)
+        })
+        .catch(() => undefined)
+    } else {
+      prevDoneCount.current = doneUpdates
+    }
+  }, [doneUpdates])
+
+  useEffect(() => {
+    // Пока обновление не скачано — плашка прячется через 5 с; когда уже скачано
+    // и ждёт подтверждения «Применить» — даём чуть больше времени (8 с).
     if (!banner || hovered) return
-    const timer = setTimeout(() => setBanner(false), 5000)
+    const ms = info?.downloadedVersion ? 8000 : 5000
+    const timer = setTimeout(() => setBanner(false), ms)
     return () => clearTimeout(timer)
-  }, [banner, hovered])
+  }, [banner, hovered, info?.downloadedVersion])
 
-  if (!info?.newer) return null
+  if (!info?.newer && !info?.downloadedVersion) return null
+  const readyToApply = Boolean(info.downloadedVersion && info.canInstall)
+  const targetVersion = info.downloadedVersion || info.latest
 
-  async function install() {
+  async function download() {
     setBusy(true)
     try {
       await api.appUpdateInstall()
       revealQueue()
       setOpen(false)
       setBanner(false)
+      toast(`Скачиваю ANVIL ${info?.latest} в фоне — вы можете продолжать работу`, 'info')
     } catch (error) {
       toast((error as Error).message, 'error')
     } finally {
+      setBusy(false)
+    }
+  }
+
+  async function apply() {
+    setBusy(true)
+    try {
+      await api.appUpdateApply()
+      setOpen(false)
+      setBanner(false)
+    } catch (error) {
+      toast((error as Error).message, 'error')
       setBusy(false)
     }
   }
@@ -104,11 +147,15 @@ export function AppUpdate() {
           setBanner(false)
           setOpen(true)
         }}
-        title="Вышла новая версия программы — посмотреть, что нового"
+        title={
+          readyToApply
+            ? 'Обновление скачано — нажмите, чтобы перезапустить и применить'
+            : 'Вышла новая версия программы — посмотреть, что нового'
+        }
         className="flex items-center gap-1 rounded-md bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent-soft hover:bg-accent/25"
       >
         <ArrowUpCircle size={12} />
-        Доступна {info.latest}
+        {readyToApply ? `Применить ${targetVersion}` : `Доступна ${targetVersion}`}
       </button>
 
       {banner &&
@@ -128,13 +175,22 @@ export function AppUpdate() {
               className="text-left text-[12px] text-ink hover:text-accent-soft"
               title="Посмотреть список изменений"
             >
-              Доступна новая версия <span className="font-mono font-medium">ANVIL {info.latest}</span>
+              {readyToApply ? (
+                <>
+                  Обновление <span className="font-mono font-medium">ANVIL {targetVersion}</span> готово к установке
+                </>
+              ) : (
+                <>
+                  Доступна новая версия <span className="font-mono font-medium">ANVIL {targetVersion}</span>
+                </>
+              )}
             </button>
             <Button
               tone="primary"
-              disabled={busy}
+              disabled={busy || downloading}
               onClick={() => {
-                if (info.canInstall) void install()
+                if (readyToApply) void apply()
+                else if (info.canInstall) void download()
                 else {
                   setBanner(false)
                   setOpen(true)
@@ -142,12 +198,20 @@ export function AppUpdate() {
               }}
               className="!h-7 !px-2.5 text-[11.5px]"
             >
-              {busy ? 'Скачиваю…' : 'Обновить'}
+              {busy
+                ? readyToApply
+                  ? 'Запускаю…'
+                  : 'Запускаю…'
+                : downloading
+                  ? 'Скачиваю…'
+                  : readyToApply
+                    ? 'Применить обновление'
+                    : 'Скачать'}
             </Button>
             <button
               type="button"
               onClick={() => setBanner(false)}
-              title="Скрыть (обновить можно позже в Настройках → Основные)"
+              title="Скрыть (вернуться можно в шапке или в Настройках → Основные)"
               className="rounded p-1 text-ink-faint hover:bg-surface-3 hover:text-ink"
             >
               <X size={13} />
@@ -156,13 +220,15 @@ export function AppUpdate() {
           document.body,
         )}
 
-      <Modal open={open} onClose={() => setOpen(false)} title={`Вышла версия ${info.latest}`}>
+      <Modal open={open} onClose={() => setOpen(false)} title={`Вышла версия ${targetVersion}`}>
         <div className="space-y-3">
           <p className="text-[12.5px] text-ink-dim">
             Сейчас у вас {info.current}.
-            {info.canInstall
-              ? ' Программа скачает обновление, закроется и откроет окно обновления: меняются только файлы программы, настройки, проекты, ffmpeg и загрузчики остаются.'
-              : ' Эта копия запущена из папки с исходниками — обновите её через git или скачайте выпуск со страницы.'}
+            {readyToApply
+              ? ' Файл обновления уже скачан. Нажмите «Перезапустить и обновить» — программа закроется и откроет мастер обновления (настройки, проекты, ffmpeg и модели останутся на месте).'
+              : info.canInstall
+                ? ' Сначала программа тихо скачает обновление в фоне — вы сможете продолжать работу. Когда загрузка завершится, появится кнопка для перезапуска и установки.'
+                : ' Эта копия запущена из папки с исходниками — обновите её через git или скачайте выпуск со страницы.'}
           </p>
           {info.notes && (
             <div className="max-h-[45vh] space-y-1.5 overflow-y-auto rounded-xl bg-surface-2 px-3 py-2.5 text-[12px] leading-relaxed text-ink-dim select-text">
@@ -179,9 +245,18 @@ export function AppUpdate() {
           )}
           <div className="flex gap-2">
             {info.canInstall && (
-              <Button tone="primary" onClick={() => void install()} disabled={busy} className="flex-1">
+              <Button
+                tone="primary"
+                onClick={() => (readyToApply ? void apply() : void download())}
+                disabled={busy || downloading}
+                className="flex-1"
+              >
                 <ArrowUpCircle size={14} />
-                {busy ? 'Скачиваю…' : 'Обновить'}
+                {downloading
+                  ? 'Скачиваю обновление…'
+                  : readyToApply
+                    ? 'Перезапустить и обновить'
+                    : 'Скачать обновление'}
               </Button>
             )}
             {info.page && (

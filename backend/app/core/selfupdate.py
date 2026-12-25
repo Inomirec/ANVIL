@@ -84,6 +84,26 @@ def can_install() -> bool:
     return os.name == "nt" and not (app_root() / ".git").exists()
 
 
+def _ready_file() -> Path:
+    return paths.data_dir() / "update" / "ready.json"
+
+
+def downloaded_version() -> str | None:
+    """Версия уже скачанного `ANVIL.exe`, готового к установке."""
+    marker = _ready_file()
+    exe = marker.with_name("ANVIL.exe")
+    if not marker.is_file() or not exe.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text("utf-8"))
+        ver = str(data.get("version") or "").strip()
+        if ver and _key(ver) > _key(__version__):
+            return ver
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 async def check(refresh: bool = False) -> dict[str, Any]:
     """Последний выпуск и новее ли он нынешней версии."""
     global _cache
@@ -91,6 +111,7 @@ async def check(refresh: bool = False) -> dict[str, Any]:
         _cache = (time.time(), await asyncio.to_thread(_fetch))
     latest = _cache[1]
     newer = bool(latest and _key(latest["version"]) > _key(__version__))
+    dl = downloaded_version()
     return {
         "current": __version__,
         "latest": latest["version"] if latest else None,
@@ -98,6 +119,7 @@ async def check(refresh: bool = False) -> dict[str, Any]:
         "page": latest["page"] if latest else None,
         "notes": latest["notes"] if latest and newer else "",
         "canInstall": newer and can_install(),
+        "downloadedVersion": dl if (dl and can_install()) else None,
     }
 
 
@@ -132,7 +154,11 @@ def _remember_install(folder: Path) -> None:
 
 
 async def install(ctx) -> None:
-    """Скачать `ANVIL.exe` нового выпуска, запустить его и закрыть программу."""
+    """Скачать `ANVIL.exe` нового выпуска в фоне (программу НЕ закрывает).
+
+    Применяется отдельно по явному подтверждению пользователя (`apply`),
+    чтобы не прерывать текущую работу во время скачивания.
+    """
     if not can_install():
         raise RuntimeError("Эта копия запущена из папки с исходниками — обновите её через git")
     info = await check(refresh=True)
@@ -142,19 +168,36 @@ async def install(ctx) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "ANVIL.exe"
     ctx.progress(0.02, f"Скачиваю ANVIL {info['latest']}")
-    await asyncio.to_thread(_download, _cache[1]["exe"], target, lambda share: ctx.progress(share * 0.95))
-    await asyncio.to_thread(_remember_install, app_root())
+    await asyncio.to_thread(_download, _cache[1]["exe"], target, lambda share: ctx.progress(share * 0.96))
+    await asyncio.to_thread(
+        _ready_file().write_text,
+        json.dumps({"version": info["latest"]}),
+        "utf-8",
+    )
     ctx.job.output = str(target)
-    ctx.progress(1.0, "Скачано — открываю обновление")
-    # Отдельно от программы: она сейчас закроется, а обновление должно жить.
+    ctx.progress(1.0, f"ANVIL {info['latest']} скачан — можно применить обновление")
+
+
+async def apply() -> None:
+    """Запускает уже скачанный `ANVIL.exe` и закрывает текущее окно программы."""
+    if not can_install():
+        raise RuntimeError("Эта копия запущена из папки с исходниками — обновите её через git")
+    target = paths.data_dir() / "update" / "ANVIL.exe"
+    if not target.is_file() or not downloaded_version():
+        raise RuntimeError("Сначала скачайте обновление")
+    await asyncio.to_thread(_remember_install, app_root())
+    # Отдельно от программы: она сейчас закроется, а мастер обновления должен жить.
     subprocess.Popen(
         [str(target)],
-        cwd=str(folder),
+        cwd=str(target.parent),
         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         close_fds=True,
     )
-    # Файлы программы обновлению нужны свободными — закрываемся.
-    await asyncio.sleep(1.5)
-    from . import titlebar
 
-    await asyncio.to_thread(titlebar.act, "close")
+    async def _close_soon() -> None:
+        await asyncio.sleep(0.8)
+        from . import titlebar
+
+        await asyncio.to_thread(titlebar.act, "close")
+
+    asyncio.create_task(_close_soon())
