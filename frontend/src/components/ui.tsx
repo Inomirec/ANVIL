@@ -264,13 +264,13 @@ export function Segmented<T extends string>({
           } ${
             value === option.value
               ? 'bg-surface-3 text-ink shadow-sm'
-              : 'text-ink-faint hover:text-ink-dim'
+              : 'text-ink-dim hover:text-ink-soft'
           }`}
         >
           <span className="max-w-full truncate">{option.label}</span>
           {option.badge !== undefined &&
             (stacked ? (
-              <span className="text-[12px] tabular-nums opacity-80">{option.badge}</span>
+              <span className="text-[12px] tabular-nums opacity-85">{option.badge}</span>
             ) : (
               <span className="shrink-0 rounded bg-base/60 px-1 text-[10px] tabular-nums">
                 {option.badge}
