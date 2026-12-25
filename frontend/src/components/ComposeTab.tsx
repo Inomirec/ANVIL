@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { loadPrefs } from '../lib/prefs'
 import { noStraySelection } from '../lib/noSelect'
 import { parentDir, timecode } from '../lib/format'
 import {
@@ -555,11 +556,20 @@ export function ComposeTab() {
         const targetH = Math.round((targetShort * view.height) / Math.min(view.width, view.height))
         return Math.min(3840, Math.max(160, Math.round((targetH * view.width) / view.height)))
       })()
-      // Пока человек активно водит иглой — запрашиваем облегчённый кадр (до 480 px),
-      // чтобы кадры сменялись живо в динамике; после остановки иглы сразу
-      // подтягиваем чёткий кадр в выбранном качестве (вплоть до Full HD).
+      // Пока человек активно водит иглой — берём качество из настройки
+      // «Качество кадра при ведении иглы» (по умолчанию 480p), чтобы кадры
+      // живо сменялись в динамике; после остановки иглы сразу подтягиваем
+      // чёткий кадр в выбранном качестве просмотра (вплоть до Full HD).
       const scrubbing = !forceFullQuality && performance.now() - lastScrubAtRef.current < 140
-      const stillWidth = scrubbing ? Math.min(fullWidth, 480) : fullWidth
+      const scrubPref = loadPrefs().composeScrubHeight ?? 480
+      const scrubCapWidth =
+        scrubPref === 0
+          ? fullWidth
+          : Math.min(
+              fullWidth,
+              Math.max(160, Math.round((scrubPref * view.width) / Math.min(view.width, view.height))),
+            )
+      const stillWidth = scrubbing ? scrubCapWidth : fullWidth
 
       const shownTracks = view.tracks.map((track) => ({
         ...track,

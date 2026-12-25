@@ -14,18 +14,35 @@
 /**
  * Включены ли подсказки. Опытному человеку они мешают — выключаются в
  * настройках. Выключенные не показываются вовсе, ни свои, ни системные:
- * `title` всё равно убирается на время наведения.
+ * системный атрибут `title` сразу переносится в `data-tip`, поэтому при
+ * кликах и смене состояния кнопок нативная подсказка Windows/браузера
+ * никогда не промигивает.
  */
 let enabled = true
+let hideNow: (() => void) | null = null
 
 export function setTooltipsEnabled(value: boolean): void {
   enabled = value
+  if (!value) hideNow?.()
 }
 
 /** Сколько ждать, прежде чем показать подсказку, — как у системной. */
 const DELAY = 450
 /** Отступ от края окна и от элемента. */
 const GAP = 8
+
+function absorbTitle(el: Element): void {
+  const text = el.getAttribute('title')
+  if (text === null) return
+  if (text) el.setAttribute('data-tip', text)
+  else el.removeAttribute('data-tip')
+  el.removeAttribute('title')
+}
+
+function absorbTree(root: ParentNode): void {
+  if (root instanceof Element && root.hasAttribute('title')) absorbTitle(root)
+  root.querySelectorAll?.('[title]').forEach(absorbTitle)
+}
 
 export function installTooltips(): () => void {
   const tip = document.createElement('div')
@@ -41,15 +58,39 @@ export function installTooltips(): () => void {
     if (timer) clearTimeout(timer)
     timer = null
     tip.classList.remove('sgh-tip-on')
-    if (owner) {
-      const text = owner.dataset.tip
-      // Пока мы держали текст у себя, React мог поставить новый — тогда он
-      // и главный.
-      if (text !== undefined && !owner.hasAttribute('title')) owner.setAttribute('title', text)
-      delete owner.dataset.tip
-    }
     owner = null
   }
+  hideNow = release
+
+  // Сразу убираем все системные `title` в `data-tip` и следим за новыми/обновлёнными
+  // от React: так браузер/WebView2 вообще не знает о `title` и никогда не
+  // показывает системную подсказку на мгновение при смене состояния кнопки.
+  absorbTree(document.body)
+  const observer = new MutationObserver((records) => {
+    for (const rec of records) {
+      if (rec.type === 'attributes' && rec.target instanceof Element) {
+        if (rec.target.hasAttribute('title')) {
+          absorbTitle(rec.target)
+          // Если текст обновился у активной подсказки — обновляем и её.
+          if (enabled && rec.target === owner && tip.classList.contains('sgh-tip-on')) {
+            const fresh = (rec.target as HTMLElement).dataset.tip
+            if (fresh) tip.textContent = fresh
+            else release()
+          }
+        }
+      } else if (rec.type === 'childList') {
+        for (const node of rec.addedNodes) {
+          if (node instanceof Element) absorbTree(node)
+        }
+      }
+    }
+  })
+  observer.observe(document.body, {
+    attributes: true,
+    attributeFilter: ['title'],
+    childList: true,
+    subtree: true,
+  })
 
   const place = () => {
     if (!owner || !enabled) return
@@ -76,10 +117,10 @@ export function installTooltips(): () => void {
     if (target === owner) return
     release()
     if (!target) return
-    const text = target.getAttribute('title') ?? target.dataset.tip
+    if (target.hasAttribute('title')) absorbTitle(target)
+    if (!enabled) return
+    const text = target.dataset.tip
     if (!text) return
-    target.dataset.tip = text
-    target.removeAttribute('title')
     owner = target
     timer = setTimeout(place, DELAY)
   }
@@ -103,6 +144,8 @@ export function installTooltips(): () => void {
 
   return () => {
     release()
+    hideNow = null
+    observer.disconnect()
     document.removeEventListener('mouseover', over)
     document.removeEventListener('mousemove', move)
     document.removeEventListener('mouseout', leave)
