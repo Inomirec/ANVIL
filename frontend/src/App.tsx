@@ -95,6 +95,24 @@ export default function App() {
     void bootstrap()
   }, [bootstrap])
 
+  // Как только интерфейс готов и отрисовался — сообщаем окну программы, чтобы
+  // оно закрыло компактный экран запуска и показало главное окно без мигания.
+  useEffect(() => {
+    if (!ready) return
+    const notify = () => {
+      const bridge = (
+        window as unknown as { pywebview?: { api?: { appReady?: () => void } } }
+      ).pywebview?.api
+      bridge?.appReady?.()
+    }
+    const raf = requestAnimationFrame(notify)
+    window.addEventListener('pywebviewready', notify, { once: true })
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('pywebviewready', notify)
+    }
+  }, [ready])
+
   // После показа интерфейса тихо прогреваем в фоне статус нейросетей и данные
   // настроек: когда человек откроет «Инструменты» или «Настройки», всё уже на
   // месте и не мигает заглушками вроде «не установлено» / «Считаю…».

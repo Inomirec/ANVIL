@@ -173,13 +173,16 @@ def _notify_attached_window(host: str, port: int, action: str, hwnd: int) -> Non
 
 
 class _WindowJsApi:
-    """Прямой мост для верхней панели окна (pywebview -> titlebar).
+    """Прямой мост для верхней панели окна и экрана запуска (pywebview -> Python).
 
     Работает локально в процессе самого окна: благодаря этому своя строка
     заголовка и кнопки «свернуть / развернуть / закрыть» работают и когда
     окно подключено к отдельному фоновому серверу, и даже если тот сервер
     уже остановился.
     """
+
+    def __init__(self, on_ready=None) -> None:
+        self._on_ready = on_ready
 
     def windowState(self) -> dict[str, bool]:
         from app.core import titlebar
@@ -192,6 +195,11 @@ class _WindowJsApi:
         from app.core import titlebar
 
         return {"done": titlebar.act(action)}
+
+    def appReady(self) -> dict[str, bool]:
+        if self._on_ready:
+            self._on_ready()
+        return {"ok": True}
 
 
 def bring_to_front(window) -> bool:
@@ -647,26 +655,202 @@ def _minimum_size() -> tuple[int, int]:
     return MIN_WIDTH + 20, MIN_HEIGHT + 18
 
 
-#: Что окно показывает, пока поднимается сервер: просто фон программы.
-#: Без него окно пришлось бы создавать только после сервера, и движок окна
-#: (около секунды) разогревался бы уже после, а не одновременно.
-_SPLASH = (
+#: Пустая тёмная страница для скрытого главного окна до готовности сервера.
+_BLANK = (
     "<!doctype html><html><body style='margin:0;background:#1b1b1b'></body></html>"
 )
 
+#: Размер компактного экрана запуска (точки интерфейса).
+SPLASH_WIDTH, SPLASH_HEIGHT = 280, 320
 
-def _open_when_ready(window, url: str, server_up, server_failed, outcome: dict) -> None:
-    """Открывает интерфейс, когда сервер ответит. Идёт отдельным потоком."""
+
+def _splash_html(version: str, initial_status: str) -> str:
+    """Компактный экран запуска с анимированным логотипом ANVIL и живым статусом."""
+    safe_ver = version.replace("<", "").replace(">", "")
+    safe_status = initial_status.replace("<", "").replace(">", "")
+    return f"""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; user-select: none; -webkit-user-select: none; }}
+  html, body {{
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #1b1b1b; color: #e8e8e8;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }}
+  .card {{
+    position: relative; width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 28px 24px 26px;
+    background:
+      radial-gradient(180px 160px at 50% 38%, rgba(22, 156, 145, 0.14), transparent 72%),
+      linear-gradient(180deg, #212121 0%, #191919 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+  }}
+  .emblem {{
+    position: relative; width: 92px; height: 92px;
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 18px;
+  }}
+  .ring {{
+    position: absolute; inset: 0;
+    animation: spin 3.2s linear infinite;
+  }}
+  .logo {{
+    width: 58px; height: 58px;
+    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
+  }}
+  .corners {{
+    transform-origin: 32px 32px;
+    animation: breathe 2.2s ease-in-out infinite;
+  }}
+  .tri {{
+    transform-origin: 32px 32px;
+    animation: pulse 2.2s ease-in-out infinite;
+  }}
+  .title {{
+    font-size: 20px; font-weight: 700; letter-spacing: 0.14em;
+    color: #f3f3f3; margin: 0;
+  }}
+  .ver {{
+    margin-top: 4px; font-size: 11px; letter-spacing: 0.06em;
+    color: rgba(255, 255, 255, 0.38); font-variant-numeric: tabular-nums;
+  }}
+  .footer {{
+    position: absolute; left: 24px; right: 24px; bottom: 22px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }}
+  .status {{
+    font-size: 12px; color: rgba(255, 255, 255, 0.62);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    transition: opacity 160ms ease;
+  }}
+  .bar {{
+    position: relative; width: 100%; height: 2px; border-radius: 2px;
+    background: rgba(255, 255, 255, 0.08); overflow: hidden;
+  }}
+  .bar::after {{
+    content: ''; position: absolute; top: 0; left: -40%; width: 42%; height: 100%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, transparent, #169c91, #28bfb2, transparent);
+    animation: slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }}
+  @keyframes spin {{
+    to {{ transform: rotate(360deg); }}
+  }}
+  @keyframes breathe {{
+    0%, 100% {{ transform: scale(1); opacity: 0.92; }}
+    50% {{ transform: scale(1.07); opacity: 1; }}
+  }}
+  @keyframes pulse {{
+    0%, 100% {{ transform: scale(1); opacity: 0.9; }}
+    50% {{ transform: scale(0.94); opacity: 1; }}
+  }}
+  @keyframes slide {{
+    0% {{ left: -42%; }}
+    100% {{ left: 100%; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="emblem">
+      <svg class="ring" viewBox="0 0 92 92" fill="none">
+        <circle cx="46" cy="46" r="43" stroke="rgba(255,255,255,0.06)" stroke-width="1.5" />
+        <path d="M46 3 A43 43 0 0 1 89 46" stroke="url(#g)" stroke-width="2" stroke-linecap="round" />
+        <defs>
+          <linearGradient id="g" x1="46" y1="3" x2="89" y2="46" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#169c91" stop-opacity="0" />
+            <stop offset="100%" stop-color="#28bfb2" stop-opacity="0.95" />
+          </linearGradient>
+        </defs>
+      </svg>
+      <svg class="logo" viewBox="0 0 64 64" fill="none">
+        <rect x="4" y="4" width="56" height="56" rx="14" fill="#161616" stroke="rgba(255,255,255,0.08)" stroke-width="1.5" />
+        <g class="corners" stroke="#169c91" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 24 V16 H24" />
+          <path d="M40 16 H48 V24" />
+          <path d="M48 40 V48 H40" />
+          <path d="M24 48 H16 V40" />
+        </g>
+        <polygon class="tri" points="27,22 44,32 27,42" fill="#f3f3f3" />
+      </svg>
+    </div>
+    <h1 class="title">ANVIL</h1>
+    <div class="ver">{safe_ver}</div>
+    <div class="footer">
+      <div id="status" class="status">{safe_status}</div>
+      <div class="bar"></div>
+    </div>
+  </div>
+  <script>
+    window.__setStatus = function(text) {{
+      var el = document.getElementById('status');
+      if (el) el.textContent = text;
+    }};
+  </script>
+</body>
+</html>"""
+
+
+def _style_splash_window(splash) -> None:
+    """Скругляет углы окна заставки на Windows 11/10."""
+    if sys.platform != "win32":
+        return
+    form = getattr(splash, "native", None)
+    if form is None:
+        return
+    try:
+        hwnd = int(form.Handle.ToInt64())
+    except Exception:
+        return
+    if not hwnd:
+        return
+    # Windows 11: родные сглаженные скруглённые углы с тенью (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2).
+    pref = ctypes.c_int(2)
+    hr = -1
+    with contextlib.suppress(Exception):
+        hr = int(
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+            )
+        )
+    if hr != 0:
+        # Запасной путь для Windows 10 — скруглённый регион окна.
+        with contextlib.suppress(Exception):
+            w = int(form.Width)
+            h = int(form.Height)
+            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 24, 24)
+            if rgn:
+                ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(rgn), True)
+
+
+def _set_splash_status(splash, text: str) -> None:
+    with contextlib.suppress(Exception):
+        splash.evaluate_js(f"window.__setStatus && window.__setStatus({json.dumps(text, ensure_ascii=False)})")
+
+
+def _open_when_ready(window, splash, url: str, server_up, server_failed, outcome: dict, reveal) -> None:
+    """Открывает интерфейс в скрытом окне, когда сервер ответит, и обновляет статус заставки."""
+    splash.events.loaded.wait(10)
     if not server_up():
         outcome["value"] = "failed"
+        with contextlib.suppress(Exception):
+            splash.destroy()
         server_failed()
         with contextlib.suppress(Exception):
             window.destroy()
         return
-    # Сначала заставка: если открыть адрес раньше, чем движок окна готов,
-    # он, проснувшись, сам перейдёт на заставку — и интерфейс не появится.
+    _set_splash_status(splash, "Прогружается интерфейс…")
+    # Сначала пустая заготовка: если открыть адрес раньше, чем движок окна готов,
+    # он, проснувшись, сам перейдёт на неё — и интерфейс не появится.
     window.events.loaded.wait(20)
     window.load_url(url)
+    # Страховка: если страница по какой-то причине не позвала `appReady`,
+    # всё равно открываем окно через несколько секунд.
+    threading.Timer(5.0, reveal).start()
 
 
 def _on_app_page(window, url: str, action):
@@ -737,10 +921,33 @@ def launch_window(
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
     title = f"ANVIL {__version__}"
+    revealed = threading.Event()
+    splash_holder: list = [None]
+
+    def _reveal_main() -> None:
+        if revealed.is_set():
+            return
+        revealed.set()
+        with contextlib.suppress(Exception):
+            window.show()
+        if sys.platform == "win32":
+            with contextlib.suppress(Exception):
+                form = getattr(window, "native", None)
+                if form is not None:
+                    hwnd = int(form.Handle.ToInt64())
+                    if hwnd:
+                        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        sp = splash_holder[0]
+        if sp is not None:
+            with contextlib.suppress(Exception):
+                sp.destroy()
+
+    # Главное окно создаётся ПЕРВЫМ, чтобы именно оно владело циклом WinForms:
+    # тогда закрытие заставки не завершает приложение, а закрытие главного — завершает.
     window = webview.create_window(
         title,
-        html=_SPLASH,
-        js_api=_WindowJsApi(),
+        html=_BLANK,
+        js_api=_WindowJsApi(on_ready=_reveal_main),
         # Точки интерфейса, как и наименьший размер: на масштаб умножает окно.
         width=START_WIDTH + 16,
         height=START_HEIGHT + 16,
@@ -748,9 +955,38 @@ def launch_window(
         # масштабу монитора, где окно стоит. Форма считала его один раз и на
         # другом мониторе путалась; ей оставляем только страховку.
         min_size=(400, 300),
+        hidden=True,
         background_color="#1b1b1b",
         text_select=True,
     )
+
+    initial_status = (
+        "Подключаюсь к серверу…" if attach_to is not None else "Разворачивается сервер…"
+    )
+    splash = webview.create_window(
+        "ANVIL",
+        html=_splash_html(__version__, initial_status),
+        width=SPLASH_WIDTH,
+        height=SPLASH_HEIGHT,
+        frameless=True,
+        resizable=False,
+        on_top=True,
+        background_color="#1b1b1b",
+        text_select=False,
+    )
+    splash_holder[0] = splash
+
+    if sys.platform == "win32":
+        splash.events.shown += lambda: _style_splash_window(splash)
+
+    def _on_splash_closed() -> None:
+        # Если человек закрыл саму заставку до открытия программы — выходим,
+        # чтобы скрытое главное окно не осталось висеть в фоне.
+        if not revealed.is_set():
+            with contextlib.suppress(Exception):
+                window.destroy()
+
+    splash.events.closed += _on_splash_closed
 
     # Своя папка профиля вместо временной. По умолчанию pywebview открывает
     # окно «начисто»: каждый запуск заново спрашивает разрешение на доступ
@@ -779,6 +1015,9 @@ def launch_window(
 
     # Перетаскивание файлов из проводника. Ждём именно загрузки страницы:
     # обработчик вешается на её document, а до этого вешать не на что.
+    window.events.loaded += _on_app_page(
+        window, url, lambda: _set_splash_status(splash, "Загружается медиатека…")
+    )
     window.events.loaded += _on_app_page(window, url, lambda: _enable_file_drop(window))
     # Микрофон для записи голоса в монтаже — без окошка с вопросом.
     if sys.platform == "win32":
@@ -862,7 +1101,7 @@ def launch_window(
     try:
         webview.start(
             _open_when_ready,
-            (window, url, server_up, server_failed, outcome),
+            (window, splash, url, server_up, server_failed, outcome, _reveal_main),
             debug=False,
             private_mode=False,
             storage_path=str(storage),
