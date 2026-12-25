@@ -770,8 +770,8 @@ interface State extends Saved {
   cue: number | null
   /** Идёт просмотр — красной иглой управляет проигрыватель. */
   playbackActive: boolean
-  /** Проигрыватель начал или закончил просмотр. */
-  setPlayback: (on: boolean) => void
+  /** Проигрыватель начал или закончил просмотр (`returnToCue` — вернуть иглу в точку старта). */
+  setPlayback: (on: boolean, returnToCue?: boolean) => void
   /** Игла от проигрывателя — мимо белой иглы. */
   moveHead: (at: number) => void
   /** Выбранные клипы. Несколько — когда обвели рамкой. */
@@ -831,8 +831,15 @@ interface State extends Saved {
   mark: () => void
   /** Вернуть монтаж к тому, что было до последнего действия. */
   undo: () => void
+  /** Вернуть отменённое действие. */
+  redo: () => void
   /** Есть ли что отменять. */
   canUndo: () => boolean
+  /** Есть ли что возвращать. */
+  canRedo: () => boolean
+  /** Число доступных шагов отмены и возврата (для подсветки кнопок). */
+  undoDepth: number
+  redoDepth: number
   /** Выделить все клипы монтажа. */
   selectAll: () => void
   setHeadWidth: (width: number) => void
@@ -1368,6 +1375,7 @@ let clipboard: { clip: ComposeClip; trackId: string }[] = []
 
 const HISTORY_LIMIT = 60
 const history: Saved[] = []
+const future: Saved[] = []
 
 let counter = 0
 const nextId = () => `c${Date.now().toString(36)}${(counter++).toString(36)}`
@@ -1587,6 +1595,8 @@ export const useCompose = create<State>((set, get) => ({
   missing: [],
   missingAlert: 0,
   opened: 0,
+  undoDepth: 0,
+  redoDepth: 0,
 
   setQuality(quality) {
     const { shape, turned } = get()
@@ -1672,15 +1682,20 @@ export const useCompose = create<State>((set, get) => ({
     set({ playhead: Math.max(0, at) })
   },
 
-  setPlayback(on) {
+  setPlayback(on, returnToCue = false) {
     if (on) {
       set({ playbackActive: true, cue: get().playhead })
       return
     }
-    // Остановили — красная встаёт туда, где белая: откуда начинали или
-    // куда человек её переставил, пока смотрел.
     const { cue } = get()
-    set({ playbackActive: false, cue: null, ...(cue !== null ? { playhead: cue } : {}) })
+    if (returnToCue) {
+      set({ playbackActive: false, cue: null, ...(cue !== null ? { playhead: cue } : {}) })
+      return
+    }
+    // Пауза — останавливаемся ровно там, куда дошла игла (привязав к сетке кадров).
+    const fps = get().fps || 30
+    const snapped = Math.max(0, Math.round(get().playhead * fps) / fps)
+    set({ playbackActive: false, cue: null, playhead: snapped })
   },
 
   setScale(scale) {
@@ -1704,24 +1719,51 @@ export const useCompose = create<State>((set, get) => ({
   mark() {
     history.push(toSaved(get()))
     if (history.length > HISTORY_LIMIT) history.shift()
+    future.length = 0
+    set({ undoDepth: history.length, redoDepth: 0 })
   },
 
   undo() {
     // Пропускаем снимки, в которых ничего не менялось: отметка ставится по
     // нажатию мыши, а нажать можно и не сдвинув ничего. Иначе первое Ctrl+Z
     // выглядело бы так, будто оно не сработало.
-    const now = JSON.stringify(toSaved(get()))
+    const current = toSaved(get())
+    const now = JSON.stringify(current)
     let was = history.pop()
     while (was && JSON.stringify(was) === now) was = history.pop()
-    if (!was) return
+    if (!was) {
+      set({ undoDepth: history.length })
+      return
+    }
+    future.push(current)
+    if (future.length > HISTORY_LIMIT) future.shift()
     // Игла и выделение не восстанавливаются: клипа, который был выбран, после
     // отмены может и не быть, а игла к правке отношения не имеет.
-    set({ ...normalize(was), selected: [] })
+    set({ ...normalize(was), selected: [], undoDepth: history.length, redoDepth: future.length })
+    save(get())
+  },
+
+  redo() {
+    const current = toSaved(get())
+    const now = JSON.stringify(current)
+    let next = future.pop()
+    while (next && JSON.stringify(next) === now) next = future.pop()
+    if (!next) {
+      set({ redoDepth: future.length })
+      return
+    }
+    history.push(current)
+    if (history.length > HISTORY_LIMIT) history.shift()
+    set({ ...normalize(next), selected: [], undoDepth: history.length, redoDepth: future.length })
     save(get())
   },
 
   canUndo() {
     return history.length > 0
+  },
+
+  canRedo() {
+    return future.length > 0
   },
 
   setProjectName(name) {

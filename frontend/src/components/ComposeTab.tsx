@@ -328,7 +328,7 @@ export function ComposeTab() {
   const spareRef = useRef<HTMLVideoElement>(null)
   const videoPair = useRef<[typeof videoRef, typeof videoRef]>([videoRef, spareRef]).current
   const frameBox = useRef<HTMLDivElement>(null)
-  const player = useComposePlayer(videoPair)
+  const player = useComposePlayer(videoPair, compare)
   // Чтение файла занимает мгновение, но окно без этого выглядит зависшим.
   // Держим и место, откуда началась работа: значок должен появиться под
   // курсором сразу, а не после первого движения мыши.
@@ -548,6 +548,12 @@ export function ComposeTab() {
         setFrameError(null)
         return
       }
+      const stillWidth = (() => {
+        if (player.quality === 'auto') return Math.min(view.width, 960)
+        const targetShort = view.custom ? player.quality : Math.min(player.quality, view.quality)
+        const targetH = Math.round((targetShort * view.height) / Math.min(view.width, view.height))
+        return Math.min(3840, Math.max(160, Math.round((targetH * view.width) / view.height)))
+      })()
       const frameOf = (tracks: typeof shownTracks) =>
         api.composeFrame(
           {
@@ -558,7 +564,7 @@ export function ComposeTab() {
               tracks,
             },
             at: playhead,
-            preview_width: 960,
+            preview_width: stillWidth,
           },
           control.signal,
         )
@@ -634,7 +640,7 @@ export function ComposeTab() {
     }
     // Размер кадра тоже: без него после смены формы окно показывало кадр
     // прежней формы, пока не сдвинешь иглу.
-  }, [playhead, clips, tracks, player.playing, liveTextId, width, height, fps, refresh, cropping, masking, compare])
+  }, [playhead, clips, tracks, player.playing, player.quality, liveTextId, width, height, fps, refresh, cropping, masking, compare])
 
   // Открыли проект (или программа подняла прошлый монтаж) — сразу чёрный
   // кадр вместо кадра прежнего проекта: иначе ошибку о пропавшем файле
@@ -1163,7 +1169,7 @@ export function ComposeTab() {
                 </IconButton>
                 <IconButton
                   className="h-6 w-6"
-                  title="Сравнить: слева кадр без эффектов, справа — с ними. Удобно подбирать цвет и другие эффекты. Работает на остановленном кадре"
+                  title="Сравнить: слева кадр без эффектов, справа — с ними. Работает и на паузе, и во время воспроизведения"
                   active={compare}
                   onClick={() => {
                     setCompare((on) => {
@@ -1282,9 +1288,8 @@ export function ComposeTab() {
                   // оставалась чёрная полоса, которой в файле нет.
                   <img src={frameUrl} alt="" decoding="sync" className="h-full w-full object-fill" />
                 )}
-                {/* Сравнение: левая половина — тот же кадр без эффектов. */}
-                {/* Без эффектов второго кадра нет — и черты с подписями тоже:
-                    одинаковые половины выглядели бы так, будто эффекты есть. */}
+                {/* Сравнение: левая половина — без эффектов, правая — с ними
+                    (и на остановленном кадре, и во время воспроизведения). */}
                 {!player.playing && compare && frameUrl && rawUrl && (
                   <>
                     <img
@@ -1303,6 +1308,28 @@ export function ComposeTab() {
                     </span>
                   </>
                 )}
+                {player.playing &&
+                  compare &&
+                  tracks.some(
+                    (track) =>
+                      trackAudible(tracks, track) &&
+                      ((track.effects ?? []).some((ef) => ef.on && ef.type !== 'stabilize') ||
+                        track.clips.some(
+                          (clip) =>
+                            clip.kind === 'effect' ||
+                            (clip.effects ?? []).some((ef) => ef.on && ef.type !== 'stabilize'),
+                        )),
+                  ) && (
+                    <>
+                      <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/70" />
+                      <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/85">
+                        Без эффектов
+                      </span>
+                      <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/85">
+                        С эффектами
+                      </span>
+                    </>
+                  )}
                 {/* Ошибка — в одном месте, посреди кадра: и кадра, и просмотра.
                     Прежде ошибка просмотра повторялась ещё и полосой внизу. Текст
                     выделяется и копируется: его переписывают или ищут по нему. */}

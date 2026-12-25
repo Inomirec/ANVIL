@@ -241,7 +241,10 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
 
     # Номер версии сборки — в ключе: исправленная сборка не должна брать из
     # запаса куски, собранные прежней (с пропавшим кадром на стыке).
-    stamp = f"{_DRAFT_VERSION}|{_draft_contents(project, at, span)}|{at:.3f}|{span:.3f}|{request.height}"
+    stamp = (
+        f"{_DRAFT_VERSION}|{_draft_contents(project, at, span)}|"
+        f"{at:.3f}|{span:.3f}|{request.height}|{int(request.compare)}"
+    )
     key = hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:20]
     target = _draft_dir() / f"{key}.mp4"
 
@@ -267,6 +270,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
                 args = compose.build_segment(
                     project, target, at=at, span=span,
                     width=width, height=request.height, preview=True,
+                    compare=request.compare,
                 )
                 process = await asyncio.create_subprocess_exec(
                     *args,

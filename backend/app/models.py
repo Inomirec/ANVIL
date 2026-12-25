@@ -826,6 +826,8 @@ class ComposeDraftRequest(ComposeModel):
     total: float = Field(default=0.0, ge=0)
     #: Высота кадра черновика. Меньше — быстрее собирается.
     height: int = Field(default=360, ge=144, le=4320)
+    #: Режим сравнения «без эффектов / с эффектами» в одном потоке (левая / правая половина).
+    compare: bool = False
 
 
 class ComposeProjectFile(ComposeModel):

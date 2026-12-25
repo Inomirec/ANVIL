@@ -13,10 +13,12 @@ import {
   Pencil,
   Play as PlayIcon,
   Plus,
+  Redo2,
   Repeat,
   Scan,
   Scissors,
   SkipBack,
+  Square,
   Trash2,
   Type,
   Undo2,
@@ -177,6 +179,7 @@ export function ComposeTimeline({
     volume: number
     setVolume: (value: number) => void
     start: () => void
+    pause: () => void
     stop: () => void
   }
 }) {
@@ -187,6 +190,8 @@ export function ComposeTimeline({
   // а обработчики берут иглу из хранилища в момент события.
   const cue = useCompose((state) => state.cue)
   const selected = useCompose((state) => state.selected)
+  const undoDepth = useCompose((state) => state.undoDepth)
+  const redoDepth = useCompose((state) => state.redoDepth)
   const scale = useCompose((state) => state.scale)
   const fps = useCompose((state) => state.fps) || 30
   const toast = useStore((state) => state.toast)
@@ -993,9 +998,15 @@ export function ComposeTimeline({
       // Ctrl+Z и Ctrl+A — то же, что и везде. Без своей обработки Ctrl+A
       // выделял всю страницу, а отменять правку было нечем.
       if (event.ctrlKey || event.metaKey) {
-        if (key === 'z' || key === 'я') {
+        if ((key === 'z' || key === 'я') && event.shiftKey) {
+          event.preventDefault()
+          useCompose.getState().redo()
+        } else if (key === 'z' || key === 'я') {
           event.preventDefault()
           useCompose.getState().undo()
+        } else if (key === 'y' || key === 'н') {
+          event.preventDefault()
+          useCompose.getState().redo()
         } else if (key === 'a' || key === 'ф') {
           event.preventDefault()
           useCompose.getState().selectAll()
@@ -1089,10 +1100,13 @@ export function ComposeTimeline({
         setCompact(!useCompose.getState().compact)
       } else if (event.key === ' ') {
         event.preventDefault()
-        // Пока кусок готовится, пробел тоже останавливает: передумали
-        // смотреть — ждать сборки незачем.
-        if (player.playing || player.preparing) player.stop()
-        else player.start()
+        // Space — воспроизведение / пауза на месте; Shift+Space — стоп с откатом к началу.
+        if (player.playing || player.preparing) {
+          if (event.shiftKey) player.stop()
+          else player.pause()
+        } else {
+          player.start()
+        }
       } else if ((key === 'j' || key === 'о' || key === 'l' || key === 'д') && !event.shiftKey) {
         // J / L — перемотка на 5 секунд назад и вперёд, зажатая — дальше.
         // Просмотр в обратную сторону не играет (куски собираются со звуком
@@ -1100,7 +1114,7 @@ export function ComposeTimeline({
         // нового места. Вперёд — не дальше конца монтажа.
         event.preventDefault()
         const was = player.playing || player.preparing
-        if (was) player.stop()
+        if (was) player.pause()
         const state = useCompose.getState()
         const end = Math.max(0, ...state.tracks.flatMap((track) => track.clips.map((clip) => clip.start + clip.duration)))
         const step = key === 'j' || key === 'о' ? -5 : 5
@@ -1111,7 +1125,7 @@ export function ComposeTimeline({
       } else if (key === 'k' || key === 'л') {
         // K — ключ под иглой у настройки с включёнными часиками (Shift+K —
         // убрать ключ под иглой). Часиков нет — K, как в монтажных
-        // программах, запускает и останавливает просмотр.
+        // программах, запускает и ставит на паузу просмотр.
         event.preventDefault()
         const state = useCompose.getState()
         const focus = state.animFocus
@@ -1119,7 +1133,7 @@ export function ComposeTimeline({
           .flatMap((track) => track.clips)
           .find((item) => state.selected.includes(item.id) && focus && groupOf(item, focus))
         if (!clip || !focus) {
-          if (player.playing || player.preparing) player.stop()
+          if (player.playing || player.preparing) player.pause()
           else player.start()
           return
         }
@@ -1402,6 +1416,8 @@ export function ComposeTimeline({
     }
   })
 
+  const wheelFactor = useRef(1)
+  const wheelRaf = useRef<number | null>(null)
   const onWheel = (event: WheelEvent) => {
     event.preventDefault()
     // С Ctrl колесо листает дорожки — и только: масштаб при этом не трогаем.
@@ -1409,10 +1425,17 @@ export function ComposeTimeline({
       if (vscroll.current) vscroll.current.scrollTop += event.deltaY
       return
     }
-    const state = useCompose.getState()
-    keepPlayhead(
-      Math.min(MAX_SCALE, Math.max(minScale(), state.scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15))),
-    )
+    // Складываем быстрые щелчки колеса в один пересчёт за кадр, чтобы на
+    // большом проекте зум оставался плавным.
+    wheelFactor.current *= event.deltaY < 0 ? 1.15 : 1 / 1.15
+    if (wheelRaf.current !== null) return
+    wheelRaf.current = requestAnimationFrame(() => {
+      wheelRaf.current = null
+      const factor = wheelFactor.current
+      wheelFactor.current = 1
+      const state = useCompose.getState()
+      keepPlayhead(Math.min(MAX_SCALE, Math.max(minScale(), state.scale * factor)))
+    })
   }
   const wheelRef = useRef(onWheel)
   wheelRef.current = onWheel
@@ -1443,8 +1466,16 @@ export function ComposeTimeline({
           <IconButton className={TOOL}
             title="Отменить последнее действие (Ctrl+Z)"
             onClick={() => useCompose.getState().undo()}
+            disabled={!undoDepth}
           >
             <Undo2 size={14} />
+          </IconButton>
+          <IconButton className={TOOL}
+            title="Вернуть отменённое действие (Ctrl+Y / Ctrl+Shift+Z)"
+            onClick={() => useCompose.getState().redo()}
+            disabled={!redoDepth}
+          >
+            <Redo2 size={14} />
           </IconButton>
 
           <span className={DIVIDER} />
@@ -1601,10 +1632,10 @@ export function ComposeTimeline({
               player.preparing
                 ? 'Готовлю просмотр… Нажмите, чтобы отменить'
                 : player.playing
-                  ? 'Пауза (пробел или K)'
-                  : 'Смотреть с иглы (пробел или K). J и L — на 5 секунд назад и вперёд'
+                  ? 'Пауза — остановиться на текущем месте (Space или K)'
+                  : 'Смотреть с иглы (Space или K). J и L — на 5 секунд назад и вперёд'
             }
-            onClick={() => (player.playing || player.preparing ? player.stop() : player.start())}
+            onClick={() => (player.playing || player.preparing ? player.pause() : player.start())}
             active={player.playing}
           >
             {player.preparing ? (
@@ -1614,6 +1645,13 @@ export function ComposeTimeline({
             ) : (
               <PlayIcon size={14} />
             )}
+          </IconButton>
+          <IconButton className={TOOL}
+            title="Стоп — остановить и вернуть иглу туда, откуда начали смотреть (Shift+Space)"
+            onClick={() => player.stop()}
+            disabled={!player.playing && !player.preparing && cue === null}
+          >
+            <Square size={11} className="fill-current" />
           </IconButton>
           <IconButton className={TOOL}
             title="Повторять по кругу. Если отмечен отрезок (I и O), повторяется он: просмотр, дошедший до его конца, возвращается к началу отрезка"
@@ -1869,6 +1907,8 @@ export function ComposeTimeline({
               renderIn={renderIn}
               renderOut={renderOut}
               duration={duration}
+              visFrom={visFrom}
+              visTo={visTo}
               onSeek={(at) => {
                 // Нажатие по линейке заодно снимает выделение клипов: иначе
                 // ради этого приходилось искать пустое место на дорожке.
@@ -2038,18 +2078,24 @@ export function ComposeTimeline({
                     (clip.start + clip.duration >= visFrom && clip.start <= visTo),
                 )
                 .sort((a, b) => a.start - b.start)
-                .map((clip) => (
-                <ClipSlot
-                  key={clip.id}
-                  clip={clip}
-                  trackId={track.id}
-                  trackLevel={track.level}
-                  scale={scale}
-                  height={heightFor(track)}
-                  active={selected.includes(clip.id)}
-                  actions={clipActions}
-                />
-              ))}
+                .map((clip) => {
+                  const wideClip = clip.duration * scale > view.width * 1.2
+                  const clipLeft = clip.start * scale
+                  return (
+                    <ClipSlot
+                      key={clip.id}
+                      clip={clip}
+                      trackId={track.id}
+                      trackLevel={track.level}
+                      scale={scale}
+                      height={heightFor(track)}
+                      active={selected.includes(clip.id)}
+                      viewFromPx={wideClip ? visFrom * scale - clipLeft : undefined}
+                      viewToPx={wideClip ? visTo * scale - clipLeft : undefined}
+                      actions={clipActions}
+                    />
+                  )
+                })}
 
               {/* Перекрестье в зоне наложения — знак перехода, как в
                   монтажных программах: видно, что клипы не просто налезли
@@ -2178,7 +2224,9 @@ export function ComposeTimeline({
           )}
 
           {/* Вертикальные направляющие линий меток M и R поверх дорожек */}
-          {markers.map((marker) => {
+          {markers
+            .filter((marker) => (marker.end ?? marker.at) >= visFrom && marker.at <= visTo)
+            .map((marker) => {
             if (marker.kind === 'point') {
               return (
                 <div

@@ -311,7 +311,9 @@ function previewHeight(asked: number): number {
   return Math.round((Math.min(asked, quality) * height) / Math.min(width, height))
 }
 
-export function useComposePlayer(videos: [VideoRef, VideoRef]) {
+export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) {
+  const compareRef = useRef(compare)
+  compareRef.current = compare
   const [playing, setPlaying] = useState(false)
   const [preparing, setPreparing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -466,6 +468,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
           span: Math.min(length, (loopRange(from)?.end ?? Infinity) - at),
           total: useCompose.getState().duration(),
           height: previewHeight(asked === 'auto' ? height.current : asked),
+          compare: compareRef.current,
           },
           signal ?? aborter.current.signal,
         )
@@ -713,21 +716,29 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
   const fillRef = useRef(fill)
   fillRef.current = fill
 
-  const stop = useCallback(() => {
-    run.current += 1
-    dropRequests()
-    setPlaying(false)
-    setPreparing(false)
-    setError(null)
-    for (const index of [0, 1]) element(index)?.pause()
-    silence(current.current)
-    silence(upcoming.current)
-    current.current = null
-    upcoming.current = null
-    queue.current = []
-    useMeterLevels.setState({ left: -60, right: -60 })
-    useCompose.getState().setPlayback(false)
-  }, [element])
+  const halt = useCallback(
+    (returnToCue: boolean) => {
+      run.current += 1
+      dropRequests()
+      setPlaying(false)
+      setPreparing(false)
+      setError(null)
+      for (const index of [0, 1]) element(index)?.pause()
+      silence(current.current)
+      silence(upcoming.current)
+      current.current = null
+      upcoming.current = null
+      queue.current = []
+      useMeterLevels.setState({ left: -60, right: -60 })
+      useCompose.getState().setPlayback(false, returnToCue)
+    },
+    [element, dropRequests],
+  )
+
+  /** Пауза — игла остаётся на месте, где остановили просмотр. */
+  const pause = useCallback(() => halt(false), [halt])
+  /** Стоп — игла откатывается к точке, откуда начался просмотр. */
+  const stop = useCallback(() => halt(true), [halt])
 
   /** Видимым становится видео ``index``, второе прячется. */
   const reveal = useCallback(
@@ -925,7 +936,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
         // Следующего куска нет: либо конец монтажа, либо он ещё собирается.
         if (nextStart() === null && !filling.current && !queue.current.length) {
           useCompose.getState().moveHead(slot.chunk.at + slot.chunk.span)
-          stop()
+          pause()
           return
         }
         setPreparing(true)
@@ -1132,6 +1143,21 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
     queue.current = []
   }, [quality])
 
+  // Переключение «с эффектами / без эффектов» перестраивает предпросмотр
+  // на ходу, чтобы можно было оценивать эффекты прямо в движении.
+  const firstCompare = useRef(true)
+  useEffect(() => {
+    if (firstCompare.current) {
+      firstCompare.current = false
+      return
+    }
+    usePreviewReady.getState().clear()
+    queue.current = []
+    silence(upcoming.current)
+    upcoming.current = null
+    if (playingRef.current) void startRef.current()
+  }, [compare])
+
   // Громкость прослушивания меняется на ходу и запоминается.
   useEffect(() => {
     if (audio.current) audio.current.gain.gain.value = volume
@@ -1160,6 +1186,6 @@ export function useComposePlayer(videos: [VideoRef, VideoRef]) {
 
   return {
     playing, preparing, error, volume, setVolume, loop, setLoop,
-    quality, setQuality, start, stop, shown,
+    quality, setQuality, start, pause, stop, shown,
   }
 }

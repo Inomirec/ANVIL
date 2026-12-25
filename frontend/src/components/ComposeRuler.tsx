@@ -412,6 +412,8 @@ export function Ruler({
   renderOut,
   duration,
   onSeek,
+  visFrom,
+  visTo,
 }: {
   span: number
   scale: number
@@ -420,14 +422,21 @@ export function Ruler({
   renderOut: number | null
   duration: number
   onSeek: (at: number) => void
+  visFrom?: number
+  visTo?: number
 }) {
   // На сильном приближении деления идут кадрами: 1, 2, 5, 10 кадров.
   const frame = 1 / fps
   const steps = [frame, 2 * frame, 5 * frame, 10 * frame, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
   const step = steps.find((value) => value * scale >= 70) ?? 900
   const inFrames = step < 1
+  const startIdx = visFrom !== undefined ? Math.max(0, Math.floor(visFrom / step) - 1) : 0
+  const endIdx =
+    visTo !== undefined
+      ? Math.min(Math.floor(span / step), Math.ceil(visTo / step) + 1)
+      : Math.floor(span / step)
   const marks: number[] = []
-  for (let index = 0; index * step <= span; index++) marks.push(index * step)
+  for (let index = startIdx; index <= endIdx; index++) marks.push(index * step)
   // Черта на каждом кадре — когда кадр шире нескольких пикселей. Рисуется
   // фоном, а не тысячей делений.
   const frameWidth = scale / fps

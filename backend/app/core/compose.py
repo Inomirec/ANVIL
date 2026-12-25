@@ -2646,6 +2646,7 @@ def build_segment(
     progress: bool = False,
     preview: bool = False,
     audio_only: bool = False,
+    compare: bool = False,
 ) -> list[str]:
     """Команда ffmpeg для отрезка монтажа.
 
@@ -2678,6 +2679,18 @@ def build_segment(
     video_labels: list[tuple[str, ComposeClip]] = []
     audio_labels: list[str] = []
 
+    active_clips = clips_at(project, at, span)
+    splitting = (
+        compare
+        and not still
+        and not audio_only
+        and any(
+            (clip.kind == "effect" and effects.has_effect_layer_fx(clip))
+            or any(ef.on and ef.type != "stabilize" for ef in clip.effects)
+            for _, clip in active_clips
+        )
+    )
+
     # Чёрный фон на всю длину отрезка. Он же отвечает за пустые места, где ни
     # один клип не стоит: без него дырка на таймлайне обрывала бы сборку.
     if not audio_only:
@@ -2688,16 +2701,22 @@ def build_segment(
         # (bt601), а кусок наследовал пометку от первого ролика или не
         # получал никакой. Соседние куски просмотра браузер читал по-разному,
         # и заливка на стыке меняла оттенок. В конце — bt709 с явной пометкой.
-        chain.append(
-            f"color=c=black:s={width}x{height}:r={rate(fps)}:d={span:.3f},format=gbrp[bg]"
-        )
+        if splitting:
+            chain.append(
+                f"color=c=black:s={width}x{height}:r={rate(fps)}:d={span:.3f},format=gbrp,split=2[bg][bgr]"
+            )
+        else:
+            chain.append(
+                f"color=c=black:s={width}x{height}:r={rate(fps)}:d={span:.3f},format=gbrp[bg]"
+            )
 
     index = 0
     #: Картинки масок: их входы идут после всех клипов.
     masks: list[tuple[str, float]] = []
     #: Данные корректирующих клипов: ``(take, offset, shape_placeholder)``.
     effect_meta: dict[int, tuple[float, float, str]] = {}
-    for _, clip in clips_at(project, at, span):
+    raw_labels: list[tuple[str, ComposeClip]] = []
+    for _, clip in active_clips:
         # Кадр под иглой — строго то, что попадает в этот же номер кадра при
         # обычной сборке (с тем же округлением границ клипа к сетке кадров, что
         # и `_place_in_time`). Так стык двух субтитров никогда не показывает оба
@@ -2801,115 +2820,108 @@ def build_segment(
                 inputs += ["-ss", f"{seek:.4f}", "-t", f"{take * clip.speed:.3f}", "-i", source]
 
         if clip.kind != "audio" and not audio_only:
-            fades = video_fades(
-                clip, at, take, moment=at if still else None, fps=fps, tag=f"op{index}"
-            )
-            # Откуда берётся картинка клипа. Обычно — прямо со входа, через
-            # линейную цепочку фильтров. С маской — через отдельный граф: у
-            # маски свой вход, а её номер станет известен, когда соберутся все
-            # клипы, поэтому пока стоит метка, её заменят в конце.
-            pre_label = f"[{index}:v]"
-            # Окну программы большой кадр ни к чему: уменьшаем ролик до
-            # размера просмотра сразу, до масок и эффектов, — иначе они
-            # считались бы на полном 1080p и просмотр не успевал.
-            shrink = ""
-            if preview and clip.kind in {"video", "image"}:
-                factor = effects.preview_factor(clip, width, height)
-                if factor < 0.9:
-                    clip = effects.scaled_for_preview(clip, factor)
-                    # Размер — числами, теми же, что у копии клипа: по ним
-                    # считается маска, и разойтись им нельзя ни на пиксель.
-                    shrink = f"scale={clip.source_width}:{clip.source_height}:flags=bilinear,"
-            if clip.kind == "video" and abs(clip.sar - 1.0) > 1e-3 and not shrink:
-                # Вытянутые точки (DVD, HDV): растягиваем до показываемой
-                # формы. Уменьшение для просмотра делает то же само — у него
-                # размер уже показываемый.
-                shrink = f"scale={clip.source_width}:{clip.source_height},setsar=1,"
-            if clip.kind == "video" and clip.untagged_hd and not clip.hdr:
-                # Без пометки слой ушёл бы в RGB по BT.601, и цвета в монтаже
-                # разошлись бы с плеером: красный темнел и уходил в малиновый.
-                # Пометку ставим так же, как плееры, — по размеру кадра.
-                shrink = "setparams=colorspace=bt709," + shrink
-            if clip.kind == "video" and clip.hdr:
-                # HDR без перевода лёг бы в кадр серым и бледным — переводим
-                # сразу, до масок и эффектов: они рассчитаны на обычный цвет.
-                shrink += encode.TONEMAP + ","
-            if seek_pad > 0:
-                shrink = f"setpts=PTS-round({seek_pad:.6f}/TB)," + shrink
-            timing = effects.Timing(
-                skip=max(0.0, at - clip.start), take=take, fps=fps, tag=f"k{index}"
-            )
-            if clip.kind in {"video", "image", "color"} and effects.needs_graph(clip):
-                shape = ""
-                if effects.has_mask(clip) and clip.mask_image:
-                    masks.append((clip.mask_image, max(0.0, at - clip.start)))
-                    shape = f"@MASK{len(masks) - 1}@"
-                delogo_masks: dict[str, tuple[tuple[int, int, int, int] | None, str]] = {}
-                if effects.has_polygon_delogo(clip):
-                    dw, dh = effects.mask_size(clip)
-                    for ef in clip.effects:
-                        if ef.on and ef.type == "delogo":
-                            if effects.delogo_points_animated(clip, ef) and ef.id in clip.delogo_mask_images:
-                                masks.append((clip.delogo_mask_images[ef.id], max(0.0, at - clip.start)))
-                                delogo_masks[ef.id] = (None, f"@MASK{len(masks) - 1}@")
-                                continue
-                            spec = effects.delogo_polygon_spec(ef, dw, dh)
-                            if spec:
-                                d_box, d_path = spec
-                                masks.append((str(d_path), 0.0))
-                                delogo_masks[ef.id] = (d_box, f"@MASK{len(masks) - 1}@")
-                chain.append(effects.clip_graph(
-                    clip, pre_label + shrink, f"[pre{index}]", f"k{index}",
-                    shape=shape, preview=preview, timing=timing, delogo_masks=delogo_masks,
-                    seek_pad=seek_pad,
-                ))
-                pre_label = f"[pre{index}]"
-                pre_chain = ""
-            else:
-                pre_chain = shrink + effects.video_chain(clip, preview=preview, timing=timing, seek_pad=seek_pad)
-            fill = effects.blurred_fill(clip) if clip.kind in {"video", "image"} else None
-            if fill:
-                # Размытый фон: под клипом он сам же, растянутый на весь кадр
-                # и размытый, — вместо чёрных полей вокруг. Фон всегда во весь
-                # кадр, а клип ложится поверх на своё место: уменьшенный клип
-                # стоит на размытой копии себя, а не на чёрном. Прежде фон
-                # занимал только место клипа, и у отдалённого клипа вокруг
-                # оставалось чёрное.
-                sigma, dim = fill
-                if is_placed(clip):
-                    box_w, box_h = clip_box(clip, width, height)
-                    left = f"round({width}*{clip.x:.5f}-{box_w / 2:.3f})"
-                    top = f"round({height}*{clip.y:.5f}-{box_h / 2:.3f})"
-                    spot = f"{left}+round(({box_w}-w)/2):{top}+round(({box_h}-h)/2)"
+            def _build_visual(src_in: str, target_clip: ComposeClip, out_lbl: str, pfx: str) -> ComposeClip:
+                fades_str = video_fades(
+                    target_clip, at, take, moment=at if still else None, fps=fps, tag=f"op{pfx}"
+                )
+                pre_label = src_in
+                shrink = ""
+                if preview and target_clip.kind in {"video", "image"}:
+                    factor = effects.preview_factor(target_clip, width, height)
+                    if factor < 0.9:
+                        target_clip = effects.scaled_for_preview(target_clip, factor)
+                        shrink = f"scale={target_clip.source_width}:{target_clip.source_height}:flags=bilinear,"
+                if target_clip.kind == "video" and abs(target_clip.sar - 1.0) > 1e-3 and not shrink:
+                    shrink = f"scale={target_clip.source_width}:{target_clip.source_height},setsar=1,"
+                if target_clip.kind == "video" and target_clip.untagged_hd and not target_clip.hdr:
+                    shrink = "setparams=colorspace=bt709," + shrink
+                if target_clip.kind == "video" and target_clip.hdr:
+                    shrink += encode.TONEMAP + ","
+                if seek_pad > 0:
+                    shrink = f"setpts=PTS-round({seek_pad:.6f}/TB)," + shrink
+                timing = effects.Timing(
+                    skip=max(0.0, at - target_clip.start), take=take, fps=fps, tag=f"k{pfx}"
+                )
+                if target_clip.kind in {"video", "image", "color"} and effects.needs_graph(target_clip):
+                    shape = ""
+                    if effects.has_mask(target_clip) and target_clip.mask_image:
+                        masks.append((target_clip.mask_image, max(0.0, at - target_clip.start)))
+                        shape = f"@MASK{len(masks) - 1}@"
+                    delogo_masks: dict[str, tuple[tuple[int, int, int, int] | None, str]] = {}
+                    if effects.has_polygon_delogo(target_clip):
+                        dw, dh = effects.mask_size(target_clip)
+                        for ef in target_clip.effects:
+                            if ef.on and ef.type == "delogo":
+                                if effects.delogo_points_animated(target_clip, ef) and ef.id in target_clip.delogo_mask_images:
+                                    masks.append((target_clip.delogo_mask_images[ef.id], max(0.0, at - target_clip.start)))
+                                    delogo_masks[ef.id] = (None, f"@MASK{len(masks) - 1}@")
+                                    continue
+                                spec = effects.delogo_polygon_spec(ef, dw, dh)
+                                if spec:
+                                    d_box, d_path = spec
+                                    masks.append((str(d_path), 0.0))
+                                    delogo_masks[ef.id] = (d_box, f"@MASK{len(masks) - 1}@")
+                    chain.append(effects.clip_graph(
+                        target_clip, pre_label + shrink, f"[pre{pfx}]", f"k{pfx}",
+                        shape=shape, preview=preview, timing=timing, delogo_masks=delogo_masks,
+                        seek_pad=seek_pad,
+                    ))
+                    pre_label = f"[pre{pfx}]"
+                    pre_chain = ""
                 else:
-                    spot = "(W-w)/2:(H-h)/2"
-                chain.append(
-                    f"{pre_label}{pre_chain}split=2[fa{index}][fb{index}];"
-                    f"[fa{index}]scale={width}:{height}:force_original_aspect_ratio=increase,"
-                    # Сила размытия — в точках кадра проекта: кадр просмотра
-                    # мельче, и та же сила в его точках размывала его в
-                    # разы сильнее, чем готовый файл.
-                    f"crop={width}:{height},gblur=sigma={max(0.3, sigma * height / project.height):.2f},"
-                    f"eq=brightness={-dim * 0.5:.3f},format=yuva420p[fbg{index}];"
-                    f"[fb{index}]{place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)}"
-                    f"[ffg{index}];"
-                    f"[fbg{index}][ffg{index}]overlay={spot}:format=auto,"
-                    f"format=yuva420p,setsar=1,{_fps_filter(fps, seek_pad > 0)}{fades},"
-                    f"{_frames_trim(offset, take, fps)}setpts={_place_in_time(offset)}[v{index}]"
+                    pre_chain = shrink + effects.video_chain(target_clip, preview=preview, timing=timing, seek_pad=seek_pad)
+                fill = effects.blurred_fill(target_clip) if target_clip.kind in {"video", "image"} else None
+                if fill:
+                    sigma, dim = fill
+                    if is_placed(target_clip):
+                        box_w, box_h = clip_box(target_clip, width, height)
+                        left = f"round({width}*{target_clip.x:.5f}-{box_w / 2:.3f})"
+                        top = f"round({height}*{target_clip.y:.5f}-{box_h / 2:.3f})"
+                        spot = f"{left}+round(({box_w}-w)/2):{top}+round(({box_h}-h)/2)"
+                    else:
+                        spot = "(W-w)/2:(H-h)/2"
+                    chain.append(
+                        f"{pre_label}{pre_chain}split=2[fa{pfx}][fb{pfx}];"
+                        f"[fa{pfx}]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                        f"crop={width}:{height},gblur=sigma={max(0.3, sigma * height / project.height):.2f},"
+                        f"eq=brightness={-dim * 0.5:.3f},format=yuva420p[fbg{pfx}];"
+                        f"[fb{pfx}]{place_filter(target_clip, width, height, fps, max(0.0, at - target_clip.start), start_zero=seek_pad > 0)}"
+                        f"[ffg{pfx}];"
+                        f"[fbg{pfx}][ffg{pfx}]overlay={spot}:format=auto,"
+                        f"format=yuva420p,setsar=1,{_fps_filter(fps, seek_pad > 0)}{fades_str},"
+                        f"{_frames_trim(offset, take, fps)}setpts={_place_in_time(offset)}{out_lbl}"
+                    )
+                else:
+                    placement = (
+                        animated_place_filter(target_clip, width, height, fps, max(0.0, at - target_clip.start), start_zero=seek_pad > 0)
+                        if animated(target_clip)
+                        else place_filter(target_clip, width, height, fps, max(0.0, at - target_clip.start), start_zero=seek_pad > 0)
+                    )
+                    chain.append(
+                        f"{pre_label}{pre_chain}{placement}"
+                        f"{fades_str},"
+                        f"{_frames_trim(offset, take, fps)}setpts={_place_in_time(offset)}{out_lbl}"
+                    )
+                return target_clip
+
+            clip_has_fx = any(ef.on and ef.type != "stabilize" for ef in clip.effects)
+            if splitting and clip_has_fx:
+                chain.append(f"[{index}:v]split=2[infx{index}][inrw{index}]")
+                fx_clip = _build_visual(f"[infx{index}]", clip, f"[v{index}]", str(index))
+                raw_src_clip = clip.model_copy(
+                    update={"effects": [ef for ef in clip.effects if ef.type == "stabilize"]}
                 )
+                raw_clip = _build_visual(f"[inrw{index}]", raw_src_clip, f"[vr{index}]", f"r{index}")
+                video_labels.append((f"[v{index}]", fx_clip))
+                raw_labels.append((f"[vr{index}]", raw_clip))
+            elif splitting:
+                built_clip = _build_visual(f"[{index}:v]", clip, f"[vb{index}]", str(index))
+                chain.append(f"[vb{index}]split=2[v{index}][vr{index}]")
+                video_labels.append((f"[v{index}]", built_clip))
+                raw_labels.append((f"[vr{index}]", built_clip))
             else:
-                # Эффекты — до вписывания в кадр: они работают с самим файлом.
-                placement = (
-                    animated_place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)
-                    if animated(clip)
-                    else place_filter(clip, width, height, fps, max(0.0, at - clip.start), start_zero=seek_pad > 0)
-                )
-                chain.append(
-                    f"{pre_label}{pre_chain}{placement}"
-                    f"{fades},"
-                    f"{_frames_trim(offset, take, fps)}setpts={_place_in_time(offset)}[v{index}]"
-                )
-            video_labels.append((f"[v{index}]", clip))
+                built_clip = _build_visual(f"[{index}:v]", clip, f"[v{index}]", str(index))
+                video_labels.append((f"[v{index}]", built_clip))
 
         # Звук берём и у роликов: иначе два видео подряд оказались бы немыми.
         # Только если он там действительно есть — ffmpeg на пустую дорожку
@@ -3127,6 +3139,34 @@ def build_segment(
 
     _flush_fx_batch()
 
+    if splitting:
+        # Левая половина кадра — без эффектов, правая — с эффектами, в одном
+        # видеопотоке без двойного декодирования.
+        raw_layer = "[bgr]"
+        for r_num, (r_label, r_clip) in enumerate(raw_labels):
+            r_nxt = f"[sr{r_num}]"
+            r_place = ""
+            if animated(r_clip) and not effects.blurred_fill(r_clip):
+                moment = f"(t+{at - r_clip.start:.4f})"
+                r_place = (
+                    f":x='round(W*({anim.expression(r_clip, 'x', moment)})-w/2)'"
+                    f":y='round(H*({anim.expression(r_clip, 'y', moment)})-h/2)':eval=frame"
+                )
+            elif is_placed(r_clip) and not effects.blurred_fill(r_clip):
+                box_w, box_h = clip_box(r_clip, width, height)
+                left = f"round(W*{r_clip.x:.5f}-{box_w / 2:.3f})"
+                top = f"round(H*{r_clip.y:.5f}-{box_h / 2:.3f})"
+                r_place = f":x={left}+round(({box_w}-w)/2):y={top}+round(({box_h}-h)/2)"
+            chain.append(
+                f"{raw_layer}{r_label}overlay=eof_action=pass:shortest=0:format=gbrp{r_place}{r_nxt}"
+            )
+            raw_layer = r_nxt
+        half = width // 2
+        chain.append(f"{raw_layer}crop={half}:{height}:0:0[cmp_l]")
+        chain.append(f"{layer}crop={width - half}:{height}:{half}:0[cmp_r]")
+        chain.append("[cmp_l][cmp_r]hstack=inputs=2[cmp_out]")
+        layer = "[cmp_out]"
+
     # Входы масок — после входов клипов и после сбора корректирующих слоёв.
     # Картинка маски повторяется весь отрезок: клип сам решает, сколько её взять.
     for number, (image, skip) in enumerate(masks):
@@ -3183,9 +3223,9 @@ def build_segment(
 
     if still:
         args += ["-frames:v", "1"]
-        # Кадру окна просмотра хватает JPEG; снимок, который человек забирает
-        # себе, сохраняем PNG — для этого сюда и передают кодек.
-        args += codec or ["-q:v", "3"]
+        # Кадру окна просмотра хватает JPEG; в Full HD — чуть выше качество,
+        # чтобы мелкий текст и детали не мылились.
+        args += codec or ["-q:v", "2" if width >= 1600 else "3"]
         # Один кадр пишется картинкой, а image2 читает «%d» в имени как номер
         # кадра: снимок «готово на 100%d» ложился под чужим именем.
         args += ["-update", "1"]

@@ -1,7 +1,7 @@
 /**
  * Клип на дорожке монтажа: кадры, волна, затухания, линия уровня.
  */
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link2, Music2, Type, VolumeX } from 'lucide-react'
 import { api } from '../lib/api'
@@ -99,21 +99,99 @@ function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
  * самого дна (−∞), а посередине всегда остаётся тонкая базовая линия 1 px.
  * При включённой стерео-волне у стереодорожек рисуются два канала (левый/правый).
  */
+/**
+ * Рисует звуковую волну на `<canvas>` только для видимого участка клипа:
+ * на длинных 20-минутных проектах это заменяет 24 000-вершинный SVG на
+ * быструю отрисовку за доли миллисекунды.
+ */
+function WaveCanvas({
+  heights,
+  boxWidth,
+  viewFromPx,
+  viewToPx,
+  muted,
+  className = '',
+}: {
+  heights: number[]
+  boxWidth: number
+  viewFromPx?: number
+  viewToPx?: number
+  muted: boolean
+  className?: string
+}) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  const fromPx = viewFromPx !== undefined ? Math.max(0, Math.floor(viewFromPx)) : 0
+  const toPx = viewToPx !== undefined ? Math.min(Math.ceil(boxWidth), Math.ceil(viewToPx)) : Math.ceil(boxWidth)
+  const drawW = Math.max(1, toPx - fromPx)
+
+  useEffect(() => {
+    const canvas = ref.current
+    if (!canvas || !heights.length || boxWidth <= 0) return
+    const cssH = canvas.clientHeight || 40
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const cw = Math.max(1, Math.round(drawW * dpr))
+    const ch = Math.max(1, Math.round(cssH * dpr))
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw
+      canvas.height = ch
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, cw, ch)
+    const style = getComputedStyle(canvas)
+    const baseColor = style.color || '#22c55e'
+    ctx.fillStyle = baseColor
+    ctx.globalAlpha = muted ? 0.3 : 0.7
+    const mid = ch / 2
+    const maxAmp = ch * 0.46
+    const n = heights.length
+    const cols = Math.min(cw, 2400)
+    const colW = cw / cols
+    for (let col = 0; col < cols; col++) {
+      const px0 = fromPx + (col / cols) * drawW
+      const px1 = fromPx + ((col + 1) / cols) * drawW
+      const i0 = Math.max(0, Math.min(n - 1, Math.floor((px0 / boxWidth) * n)))
+      const i1 = Math.max(i0, Math.min(n - 1, Math.floor((px1 / boxWidth) * n)))
+      let peak = 0
+      for (let i = i0; i <= i1; i++) {
+        if (heights[i] > peak) peak = heights[i]
+      }
+      const amp = peak * maxAmp
+      if (amp >= 0.4) {
+        ctx.fillRect(col * colW, mid - amp, Math.max(colW, 1), amp * 2)
+      }
+    }
+  }, [heights, boxWidth, fromPx, drawW, muted])
+
+  return (
+    <canvas
+      ref={ref}
+      className={`pointer-events-none absolute top-0 h-full text-ok ${className}`}
+      style={{ left: fromPx, width: drawW }}
+    />
+  )
+}
+
 export function WaveFill({
   clip,
   wave,
   gain = 1,
   stereo = false,
+  boxWidth,
+  viewFromPx,
+  viewToPx,
 }: {
   clip: ComposeClip
   wave: WaveData
   gain?: number
   stereo?: boolean
+  boxWidth: number
+  viewFromPx?: number
+  viewToPx?: number
 }) {
   const floor = useCompose((state) => state.waveFloor)
   const silent = gain <= 0 || clip.muted
   const axisClass = silent ? 'bg-ok/30' : 'bg-ok/45'
-  const fillClass = clip.muted ? 'fill-ok/30' : 'fill-ok/70'
 
   if (stereo && wave.left?.length && wave.right?.length) {
     const leftSlice = slicePeaks(clip, wave.left)
@@ -125,12 +203,12 @@ export function WaveFill({
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
           <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-          <WaveShape heights={leftH} className={fillClass} />
+          <WaveCanvas heights={leftH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
         </div>
         <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
         <div className="absolute inset-x-0 bottom-0 h-1/2">
           <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-          <WaveShape heights={rightH} className={fillClass} />
+          <WaveCanvas heights={rightH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
         </div>
       </div>
     )
@@ -142,10 +220,78 @@ export function WaveFill({
   return (
     <div className="pointer-events-none absolute inset-0">
       <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-      <WaveShape heights={heights} className={fillClass} />
+      <WaveCanvas heights={heights} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
     </div>
   )
 }
+
+/** Фон видеоклипа: подписка на кадры монтируется только у видимых видеоклипов. */
+const VideoClipBg = memo(function VideoClipBg({
+  clip,
+  box,
+  height,
+  viewFromPx,
+  viewToPx,
+}: {
+  clip: ComposeClip
+  box: number
+  height: number
+  viewFromPx?: number
+  viewToPx?: number
+}) {
+  const { frames: scenes } = useFrames(clip.source, true, height > 110)
+  const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
+  if (scenes) {
+    return (
+      <SceneStrip
+        info={scenes}
+        from={clip.sourceIn}
+        to={clip.sourceIn + clip.duration * speedOf(clip)}
+        reverse={Boolean(clip.reverse)}
+        width={box}
+        height={height - 3}
+        viewFromPx={viewFromPx}
+        viewToPx={viewToPx}
+      />
+    )
+  }
+  return (
+    <div
+      className="absolute inset-0 bg-cover bg-center opacity-45"
+      style={{ backgroundImage: `url(${thumb})` }}
+    />
+  )
+})
+
+/** Фон аудиоклипа: подписка на волну монтируется только у видимых аудиоклипов. */
+const AudioClipBg = memo(function AudioClipBg({
+  clip,
+  trackLevel,
+  box,
+  viewFromPx,
+  viewToPx,
+}: {
+  clip: ComposeClip
+  trackLevel: number
+  box: number
+  viewFromPx?: number
+  viewToPx?: number
+}) {
+  const stereoWave = useStereoWavePref()
+  const wave = useWave(clip.source, true, clip.sourceDuration || clip.duration, stereoWave)
+  if (!wave) return null
+  return (
+    <WaveFill
+      clip={clip}
+      wave={wave}
+      gain={clip.volume * trackLevel}
+      stereo={stereoWave}
+      boxWidth={box}
+      viewFromPx={viewFromPx}
+      viewToPx={viewToPx}
+    />
+  )
+})
 
 /** Волна по готовым высотам 0..1 — у клипа и у идущей записи. */
 export function WaveShape({ heights, className = 'fill-ok/70' }: { heights: number[]; className?: string }) {
@@ -180,6 +326,8 @@ export function ClipBox({
   scale,
   height,
   active,
+  viewFromPx,
+  viewToPx,
   onGrab,
   onMute,
   onLevel,
@@ -192,6 +340,8 @@ export function ClipBox({
   scale: number
   height: number
   active: boolean
+  viewFromPx?: number
+  viewToPx?: number
   onGrab: (event: React.MouseEvent, where: 'move' | 'left' | 'right' | 'fadeIn' | 'fadeOut') => void
   onMute: () => void
   onLevel: (top: number, height: number) => void
@@ -203,7 +353,7 @@ export function ClipBox({
   const solid = clip.kind === 'color'
   // Файла на месте нет: клип остаётся, но помечен — чтобы было видно, что
   // именно не соберётся, и можно было удалить его или указать новое место.
-  const lost = useCompose((state) => state.missing.includes(clip.source))
+  const lost = useCompose((state) => Boolean(clip.source) && state.missing.includes(clip.source))
   // Сжатая дорожка: подписи и уголки в неё не помещаются.
   const short = height < TRACK_HEIGHT
   // У звука линия показывает громкость, у картинки — насколько она видна.
@@ -213,27 +363,17 @@ export function ClipBox({
   const playhead = useCompose((state) => (fading ? state.playhead : 0))
   const local = Math.min(Math.max(playhead - clip.start, 0), clip.duration)
   const level = sound ? volumeShare(clip.volume) : fading ? valueAt(clip, 'opacity', local) : clip.opacity
-  // На сжатой дорожке клип высотой с полтора десятка пикселей, и всё, за
-  // что его можно потянуть, лежит друг на друге: целясь в середину, попадаешь
-  // то в затухание, то в громкость. Поэтому у сжатого клипа остаётся только
-  // самое нужное — подвинуть и растянуть. Само затухание никуда не девается,
-  // его по-прежнему видно треугольником: разверните дорожки, чтобы поправить.
   const box = Math.max(clip.duration * scale, 6)
   // Мелкому клипу лента кадров и волна не нужны — там нечего разглядывать,
-  // а запрос стоит времени.
+  // а запрос стоит времени. При сильном отдалении (тысячи субтитров на
+  // экране) не монтируем невидимые ручки и подписи в узких полосках.
   const detailed = box > 40
-  // Кадры по сценам: первая плитка каждой сцены — её первый кадр, ровно
-  // там, где на клипе склейка.
-  // Растянутой дорожке — кадры покрупнее: мелкие на ней мылятся.
-  // Как и сколько — по настройке «Кадры на таймлайне», общей с медиатекой.
-  const { frames: scenes } = useFrames(clip.source, detailed && clip.kind === 'video', height > 110)
-  const stereoWave = useStereoWavePref()
-  const wave = useWave(clip.source, detailed && sound, clip.sourceDuration || clip.duration, stereoWave)
-  const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
+  const tiny = box < 20 && !active
+  const thumb = !detailed && clip.kind === 'image' ? `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}` : ''
   // Чьи ключи показывать — группа, выбранная в колонке справа.
-  const focus = useCompose((state) => state.animFocus)
-  const focusGroup = groupOf(clip, focus)
-  const chosenKeys = useCompose((state) => state.selectedKeys)
+  const focus = useCompose((state) => (active ? state.animFocus : null))
+  const focusGroup = active ? groupOf(clip, focus) : null
+  const chosenKeys = useCompose((state) => (active ? state.selectedKeys : null))
   const [keyMenu, setKeyMenu] = useState<{ x: number; y: number } | null>(null)
 
   /**
@@ -357,23 +497,32 @@ export function ClipBox({
       ) : sound ? (
         <>
           <div className="absolute inset-0 bg-ok/12" />
-          {wave && <WaveFill clip={clip} wave={wave} gain={clip.volume * trackLevel} stereo={stereoWave} />}
+          {detailed && (
+            <AudioClipBg
+              clip={clip}
+              trackLevel={trackLevel}
+              box={box}
+              viewFromPx={viewFromPx}
+              viewToPx={viewToPx}
+            />
+          )}
         </>
-      ) : scenes ? (
-        <SceneStrip
-          info={scenes}
-          from={clip.sourceIn}
-          to={clip.sourceIn + clip.duration * speedOf(clip)}
-          reverse={Boolean(clip.reverse)}
-          width={box}
-          height={height - 3}
+      ) : clip.kind === 'video' && detailed ? (
+        <VideoClipBg
+          clip={clip}
+          box={box}
+          height={height}
+          viewFromPx={viewFromPx}
+          viewToPx={viewToPx}
         />
-      ) : (
+      ) : clip.source ? (
         <div
           className="absolute inset-0 bg-cover bg-center opacity-45"
-          style={{ backgroundImage: `url(${thumb})` }}
+          style={{
+            backgroundImage: `url(${thumb || `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`})`,
+          }}
         />
-      )}
+      ) : null}
       {/* Затемнение только под подписью сверху: сплошное поверх всего клипа
           глушило кадры, и склейки было не разглядеть. */}
       {!solid && clip.kind !== 'text' && (
@@ -489,53 +638,54 @@ export function ClipBox({
           />
         </svg>
       )}
-      <div
-        className="group/level absolute z-10 cursor-ns-resize"
-        style={{
-          left: grip,
-          right: grip,
-          top: `${(1 - level) * 100}%`,
-          height: short ? 6 : 9,
-          marginTop: short ? (level >= 1 ? 0 : -3) : -4,
-        }}
-        title={
-          sound
-            ? `Громкость ${volumeLabel(clip.volume)} — тяните вверх или вниз`
-            : fading
-              ? `Непрозрачность под иглой ${Math.round(level * 100)}% — меняется по ключам. Тяните вверх или вниз: правка ляжет в ключ под иглой`
-              : `Непрозрачность ${Math.round(level * 100)}% — тяните вверх или вниз`
-        }
-        onMouseDown={(event) => {
-          if (event.button !== 0) return
-          event.stopPropagation()
-          const area = event.currentTarget.parentElement!.getBoundingClientRect()
-          onLevel(area.top, area.height)
-        }}
-      >
+      {!tiny && (
         <div
-          className={`${short ? 'mt-[2px] h-[2px]' : 'mt-[3px] h-[3px]'} w-full transition-opacity ${
-            sound ? 'bg-ok/90' : 'bg-accent-soft/90'
-          } ${
-            fading
-              ? 'opacity-0 group-hover/level:opacity-60'
-              : level >= 1
-              ? 'opacity-20 group-hover/level:opacity-90 group-hover:opacity-60'
-              : 'opacity-100'
-          }`}
-        />
-        {/* Насколько убавлено — прямо на линии: иначе «на сколько тише» можно
-            только гадать по её высоте. У нетронутой шторки писать нечего. */}
-        {box > 54 && level < 1 && (
-          <span
-            className={`pointer-events-none absolute right-1 -top-[1px] rounded bg-black/55 px-1 font-mono tabular-nums text-white/80 ${
-              short ? 'text-[8.5px] leading-[10px]' : 'text-[9px] leading-[11px]'
+          className="group/level absolute z-10 cursor-ns-resize"
+          style={{
+            left: grip,
+            right: grip,
+            top: `${(1 - level) * 100}%`,
+            height: short ? 6 : 9,
+            marginTop: short ? (level >= 1 ? 0 : -3) : -4,
+          }}
+          title={
+            sound
+              ? `Громкость ${volumeLabel(clip.volume)} — тяните вверх или вниз`
+              : fading
+                ? `Непрозрачность под иглой ${Math.round(level * 100)}% — меняется по ключам. Тяните вверх или вниз: правка ляжет в ключ под иглой`
+                : `Непрозрачность ${Math.round(level * 100)}% — тяните вверх или вниз`
+          }
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            event.stopPropagation()
+            const area = event.currentTarget.parentElement!.getBoundingClientRect()
+            onLevel(area.top, area.height)
+          }}
+        >
+          <div
+            className={`${short ? 'mt-[2px] h-[2px]' : 'mt-[3px] h-[3px]'} w-full transition-opacity ${
+              sound ? 'bg-ok/90' : 'bg-accent-soft/90'
+            } ${
+              fading
+                ? 'opacity-0 group-hover/level:opacity-60'
+                : level >= 1
+                ? 'opacity-20 group-hover/level:opacity-90 group-hover:opacity-60'
+                : 'opacity-100'
             }`}
-          >
-            {sound ? volumeLabel(clip.volume) : `${Math.round(level * 100)}%`}
-          </span>
-        )}
-      </div>
+          />
+          {box > 54 && level < 1 && (
+            <span
+              className={`pointer-events-none absolute right-1 -top-[1px] rounded bg-black/55 px-1 font-mono tabular-nums text-white/80 ${
+                short ? 'text-[8.5px] leading-[10px]' : 'text-[9px] leading-[11px]'
+              }`}
+            >
+              {sound ? volumeLabel(clip.volume) : `${Math.round(level * 100)}%`}
+            </span>
+          )}
+        </div>
+      )}
 
+      {!tiny && (
       <div
         className={`relative flex h-full flex-col justify-between ${
           short ? 'px-1.5 py-0.5' : 'p-1.5'
@@ -596,9 +746,10 @@ export function ClipBox({
           </span>
         )}
       </div>
+      )}
 
       {/* Невидимые зоны затухания и краёв: работают и в обычном, и в сжатом режиме. */}
-      {fadeInHit > 0 && (
+      {!tiny && fadeInHit > 0 && (
         <div
           className="absolute top-0 z-[12] cursor-nwse-resize"
           style={{ left: inAt, width: fadeInHit, height: fadeInHit }}
@@ -611,7 +762,7 @@ export function ClipBox({
           onContextMenu={(event) => onFadeMenu(event, 'in')}
         />
       )}
-      {fadeOutHit > 0 && (
+      {!tiny && fadeOutHit > 0 && (
         <div
           className="absolute top-0 z-[12] cursor-nesw-resize"
           style={{ right: outAt, width: fadeOutHit, height: fadeOutHit }}
@@ -624,7 +775,7 @@ export function ClipBox({
           onContextMenu={(event) => onFadeMenu(event, 'out')}
         />
       )}
-      {grip > 0 && (
+      {!tiny && grip > 0 && (
         <>
           <div
             className="absolute bottom-0 left-0 z-[12] cursor-ew-resize"
@@ -673,6 +824,8 @@ export const ClipSlot = memo(function ClipSlot({
   scale,
   height,
   active,
+  viewFromPx,
+  viewToPx,
   actions,
 }: {
   clip: ComposeClip
@@ -681,6 +834,8 @@ export const ClipSlot = memo(function ClipSlot({
   scale: number
   height: number
   active: boolean
+  viewFromPx?: number
+  viewToPx?: number
   actions: { readonly current: ClipActions }
 }) {
   return (
@@ -690,6 +845,8 @@ export const ClipSlot = memo(function ClipSlot({
       scale={scale}
       height={height}
       active={active}
+      viewFromPx={viewFromPx}
+      viewToPx={viewToPx}
       onGrab={(event, where) => actions.current.grab(event, where, clip)}
       onMute={() => actions.current.mute(clip)}
       onLevel={(top, size) => actions.current.level(clip, top, size)}
