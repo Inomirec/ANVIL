@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { ArrowUpCircle, ExternalLink } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowUpCircle, ExternalLink, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { useStore } from '../store'
 import { Button, Modal } from './ui'
@@ -29,7 +30,7 @@ function notesBlocks(markdown: string): { kind: 'head' | 'item' | 'text'; text: 
   return blocks.filter((block) => block.text)
 }
 
-interface UpdateInfo {
+export interface AppUpdateInfo {
   current: string
   latest: string | null
   newer: boolean
@@ -39,28 +40,44 @@ interface UpdateInfo {
 }
 
 /**
- * Новая версия программы — отметкой рядом с номером версии в шапке.
- *
- * Программа сама спрашивает GitHub (сервер — не чаще раза в шесть часов).
- * Нажатие открывает окошко с тем, что нового, и кнопкой «Обновить»:
- * программа скачает новый ANVIL.exe, откроет его и закроется, а он обновит
- * файлы программы. Из папки с исходниками обновиться кнопкой нельзя — там
- * только ссылка на страницу выпуска.
+ * Новая версия программы:
+ * 1) При запуске один раз тихо проверяется GitHub; если вышла новая версия,
+ *    сверху программы на ~5 секунд всплывает ненавязчивое уведомление с кнопкой «Обновить».
+ * 2) В шапке остаётся спокойная отметка «Доступна X», а также полный статус
+ *    доступен в Настройках → «Основные».
  */
 export function AppUpdate() {
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
-  const [info, setInfo] = useState<UpdateInfo | null>(null)
+  const [info, setInfo] = useState<AppUpdateInfo | null>(null)
   const [open, setOpen] = useState(false)
+  const [banner, setBanner] = useState(false)
+  const [hovered, setHovered] = useState(false)
   const [busy, setBusy] = useState(false)
+  const shownOnce = useRef(false)
 
   useEffect(() => {
     // Не мешаем открытию окна: спрашиваем чуть позже.
     const timer = setTimeout(() => {
-      void api.appUpdate().then(setInfo).catch(() => undefined)
-    }, 4000)
+      void api
+        .appUpdate()
+        .then((data) => {
+          setInfo(data)
+          if (data.newer && !shownOnce.current) {
+            shownOnce.current = true
+            setBanner(true)
+          }
+        })
+        .catch(() => undefined)
+    }, 2500)
     return () => clearTimeout(timer)
   }, [])
+
+  useEffect(() => {
+    if (!banner || hovered) return
+    const timer = setTimeout(() => setBanner(false), 5000)
+    return () => clearTimeout(timer)
+  }, [banner, hovered])
 
   if (!info?.newer) return null
 
@@ -70,6 +87,7 @@ export function AppUpdate() {
       await api.appUpdateInstall()
       revealQueue()
       setOpen(false)
+      setBanner(false)
     } catch (error) {
       toast((error as Error).message, 'error')
     } finally {
@@ -82,13 +100,62 @@ export function AppUpdate() {
       <button
         type="button"
         data-no-drag
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setBanner(false)
+          setOpen(true)
+        }}
         title="Вышла новая версия программы — посмотреть, что нового"
         className="flex items-center gap-1 rounded-md bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent-soft hover:bg-accent/25"
       >
         <ArrowUpCircle size={12} />
         Доступна {info.latest}
       </button>
+
+      {banner &&
+        createPortal(
+          <div
+            onMouseEnter={() => setHovered(true)}
+            onMouseLeave={() => setHovered(false)}
+            className="animate-in-down fixed left-1/2 top-[56px] z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-accent/35 bg-surface-2/95 px-3 py-2 shadow-xl backdrop-blur"
+          >
+            <ArrowUpCircle size={15} className="shrink-0 text-accent-soft" />
+            <button
+              type="button"
+              onClick={() => {
+                setBanner(false)
+                setOpen(true)
+              }}
+              className="text-left text-[12px] text-ink hover:text-accent-soft"
+              title="Посмотреть список изменений"
+            >
+              Доступна новая версия <span className="font-mono font-medium">ANVIL {info.latest}</span>
+            </button>
+            <Button
+              tone="primary"
+              disabled={busy}
+              onClick={() => {
+                if (info.canInstall) void install()
+                else {
+                  setBanner(false)
+                  setOpen(true)
+                }
+              }}
+              className="!h-7 !px-2.5 text-[11.5px]"
+            >
+              {busy ? 'Скачиваю…' : 'Обновить'}
+            </Button>
+            <button
+              type="button"
+              onClick={() => setBanner(false)}
+              title="Скрыть (обновить можно позже в Настройках → Основные)"
+              className="rounded p-1 text-ink-faint hover:bg-surface-3 hover:text-ink"
+            >
+              <X size={13} />
+            </button>
+          </div>,
+          document.body,
+        )}
+
       <Modal open={open} onClose={() => setOpen(false)} title={`Вышла версия ${info.latest}`}>
         <div className="space-y-3">
           <p className="text-[12.5px] text-ink-dim">

@@ -422,6 +422,10 @@ export function SettingsDialog({
               <StorageRow open={open} />
             </Section>
 
+            <Section title="Обновление программы">
+              <AppVersionRow open={open} currentFallback={status?.version} />
+            </Section>
+
             </div>
           </div>
           <div className={`grid content-start gap-7 ${panel('download')}`} style={{ gridArea: '1 / 1' }} aria-hidden={tab !== 'download'}>
@@ -1375,6 +1379,117 @@ function OcrPicker() {
   )
 }
 
+/**
+ * Живое превью дорожки видео в Настройках → «Кадры на таймлайне»:
+ * наглядно показывает разницу между «По склейкам», «Редко», «Без кадров»
+ * и качеством плиток («Низкое» vs «Хорошее») в реальном времени.
+ */
+function TimelineFramesPreview({ mode, quality }: { mode: 'scenes' | 'sparse' | 'off'; quality: 'low' | 'high' }) {
+  const blurred = quality === 'low'
+  // 3 выразительные мини-сцены (ночь, закат, неон), чтобы глаз сразу видел
+  // разницу между склейками, редкими повторяющимися плитками и мылом низкого качества.
+  const renderScene = (scene: number, variant: number, key: string) => {
+    const bg =
+      scene === 0
+        ? 'linear-gradient(180deg, #1b2a44 0%, #2b4865 62%, #132030 62%, #0c1420 100%)'
+        : scene === 1
+          ? 'linear-gradient(180deg, #4b233c 0%, #b5523b 58%, #2a1824 58%, #180e16 100%)'
+          : 'linear-gradient(180deg, #132e2e 0%, #196b64 56%, #122026 56%, #0b1418 100%)'
+    const orbX = scene === 0 ? 22 + variant * 6 : scene === 1 ? 66 - variant * 5 : 46 + variant * 4
+    const orbY = scene === 0 ? 26 : scene === 1 ? 42 : 30
+    const orbColor = scene === 0 ? '#d9ecff' : scene === 1 ? '#ffd08a' : '#7ef3e8'
+    const hillShift = variant * 4
+    return (
+      <div
+        key={key}
+        className="relative h-full flex-1 overflow-hidden"
+        style={{ background: bg }}
+      >
+        <div
+          className={`absolute inset-0 transition-all duration-150 ${blurred ? 'scale-[1.06] blur-[1.4px]' : ''}`}
+          style={{ background: bg }}
+        >
+          <div
+            className="absolute rounded-full"
+            style={{
+              left: `${orbX}%`,
+              top: `${orbY}%`,
+              width: scene === 1 ? 12 : 7,
+              height: scene === 1 ? 12 : 7,
+              background: orbColor,
+              boxShadow: `0 0 8px ${orbColor}`,
+            }}
+          />
+          <svg className="absolute inset-0 h-full w-full" viewBox="0 0 100 50" preserveAspectRatio="none">
+            {scene === 0 ? (
+              <path d={`M0,50 L0,34 L${28 + hillShift},21 L${60 + hillShift},33 L100,24 L100,50 Z`} fill="rgba(10,16,28,0.85)" />
+            ) : scene === 1 ? (
+              <path d={`M0,50 L0,32 Q${38 + hillShift},24 ${66 + hillShift},34 T100,30 L100,50 Z`} fill="rgba(28,12,22,0.88)" />
+            ) : (
+              <>
+                <rect x={16 + hillShift} y="16" width="14" height="34" fill="rgba(8,18,22,0.85)" />
+                <rect x={36 + hillShift} y="10" width="18" height="40" fill="rgba(10,24,28,0.9)" />
+                <rect x={60 + hillShift} y="20" width="16" height="30" fill="rgba(8,18,22,0.85)" />
+              </>
+            )}
+          </svg>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-1">
+      <div className="relative h-[44px] w-full overflow-hidden rounded-lg border border-line-soft bg-surface-2">
+        {mode === 'off' ? (
+          <div className="flex h-full items-center justify-between bg-surface-3/35 px-2.5">
+            <span className="text-[10.5px] text-ink-faint">Видео · без кадров</span>
+            <span className="font-mono text-[9.5px] text-ink-faint/70">0:12</span>
+          </div>
+        ) : mode === 'scenes' ? (
+          <div className="relative flex h-full w-full">
+            {[
+              { scene: 0, v: 0 },
+              { scene: 0, v: 1 },
+              { scene: 0, v: 2 },
+              { scene: 1, v: 0 },
+              { scene: 1, v: 1 },
+              { scene: 1, v: 2 },
+              { scene: 2, v: 0 },
+              { scene: 2, v: 1 },
+            ].map((item, idx) => renderScene(item.scene, item.v, `s-${idx}`))}
+            {/* Черты склеек ровно на границах сцен */}
+            <div className="pointer-events-none absolute inset-y-0 left-[37.5%] w-px bg-white/55" />
+            <div className="pointer-events-none absolute inset-y-0 left-[75%] w-px bg-white/55" />
+          </div>
+        ) : (
+          <div className="relative flex h-full w-full">
+            {/* Редкие кадры: соседние плитки повторяют ближайший опорный кадр, склеек нет */}
+            {[
+              { scene: 0, v: 0 },
+              { scene: 0, v: 0 },
+              { scene: 0, v: 0 },
+              { scene: 0, v: 0 },
+              { scene: 1, v: 0 },
+              { scene: 1, v: 0 },
+              { scene: 2, v: 0 },
+              { scene: 2, v: 0 },
+            ].map((item, idx) => renderScene(item.scene, item.v, `r-${idx}`))}
+          </div>
+        )}
+        {mode !== 'off' && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/65 to-transparent px-2 py-0.5">
+            <span className="text-[9.5px] font-medium text-white/90">sample.mp4</span>
+            <span className="font-mono text-[9px] text-white/65">
+              {mode === 'scenes' ? 'склейки' : 'редко'} · {quality === 'low' ? '36 px' : '72 px'}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function TimelineFrames() {
   const [mode, setMode] = useState(() => loadPrefs().timelineFrames ?? 'scenes')
   // Прежнее «normal» значило обычные кадры — то же, что теперь «хорошее».
@@ -1416,6 +1531,130 @@ function TimelineFrames() {
           ]}
         />
       )}
+      <TimelineFramesPreview mode={mode} quality={quality} />
+    </div>
+  )
+}
+
+let knownAppUpdate: {
+  current: string
+  latest: string | null
+  newer: boolean
+  page: string | null
+  notes: string
+  canInstall: boolean
+} | null = null
+
+function AppVersionRow({ open, currentFallback }: { open: boolean; currentFallback?: string }) {
+  const toast = useStore((state) => state.toast)
+  const revealQueue = useStore((state) => state.revealQueue)
+  const [info, setInfo] = useState(() => knownAppUpdate)
+  const [checking, setChecking] = useState(false)
+  const [updating, setUpdating] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    if (knownAppUpdate) {
+      setInfo(knownAppUpdate)
+      return
+    }
+    let alive = true
+    setChecking(true)
+    void api
+      .appUpdate()
+      .then((fresh) => {
+        knownAppUpdate = fresh
+        if (alive) setInfo(fresh)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setChecking(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open])
+
+  async function recheck() {
+    setChecking(true)
+    try {
+      const fresh = await api.appUpdate(true)
+      knownAppUpdate = fresh
+      setInfo(fresh)
+      if (fresh.newer && fresh.latest) {
+        toast(`Доступна новая версия ANVIL ${fresh.latest}`, 'info')
+      } else if (fresh.latest) {
+        toast(`Установлена актуальная версия ANVIL ${fresh.current}`, 'ok')
+      } else {
+        toast('Не удалось проверить обновления на GitHub', 'info')
+      }
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function install() {
+    setUpdating(true)
+    try {
+      await api.appUpdateInstall()
+      revealQueue()
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setUpdating(false)
+    }
+  }
+
+  const current = info?.current ?? currentFallback ?? '—'
+  let note = ''
+  let tone = 'text-ink-faint'
+  if (checking) {
+    note = 'проверяю…'
+  } else if (info?.newer && info.latest) {
+    note = `доступна ${info.latest}`
+    tone = 'text-accent-soft'
+  } else if (info?.latest) {
+    note = 'актуальная версия'
+    tone = 'text-ok/85'
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0 text-[12.5px] text-ink-dim">
+        ANVIL <span className="font-mono text-ink">{current}</span>
+        {note && <span className={`ml-1.5 text-[11.5px] ${tone}`}>· {note}</span>}
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {info?.newer && (
+          info.canInstall ? (
+            <Button
+              tone="primary"
+              disabled={updating}
+              onClick={() => void install()}
+              className="!h-7 !px-2.5 text-[11.5px]"
+            >
+              {updating ? 'Скачиваю…' : 'Обновить'}
+            </Button>
+          ) : info.page ? (
+            <Button
+              onClick={() => void api.openLink('release-page').catch(() => undefined)}
+              className="!h-7 !px-2.5 text-[11.5px]"
+            >
+              Выпуск
+            </Button>
+          ) : null
+        )}
+        <Button
+          disabled={checking || updating}
+          onClick={() => void recheck()}
+          title="Проверить наличие новой версии ANVIL на GitHub"
+          className="!h-7 !px-2 text-[11.5px]"
+        >
+          <RefreshCw size={12} className={checking ? 'animate-spin' : ''} />
+        </Button>
+      </div>
     </div>
   )
 }
