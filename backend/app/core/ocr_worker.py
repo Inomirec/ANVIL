@@ -60,7 +60,7 @@ def _build_engine_params(lang: str, models_dir: str, *, use_gpu: bool = True) ->
         "Det.use_dilation": False,
         "Det.unclip_ratio": 1.5,
     }
-    if lang == "ru":
+    if lang in ("ru", "ru_only"):
         params.update({
             "Rec.ocr_version": OCRVersion.PPOCRV5,
             "Rec.model_type": ModelType.MOBILE,
@@ -164,6 +164,7 @@ def _install_soft_space_decoder(eng, lang: str) -> None:
                 for i in range(len(dec) - 1)
             ]
             med_dx = sorted(dxs)[len(dxs) // 2]
+            has_native_space = any(d[0] == " " for d in dec)
             for i in range(len(dec) - 1):
                 c1, s1, e1 = dec[i]
                 c2, s2, e2 = dec[i + 1]
@@ -177,7 +178,16 @@ def _install_soft_space_decoder(eng, lang: str) -> None:
                 if seg.size == 0:
                     continue
                 sp_sum = float(seg.sum())
-                if sp_sum >= 0.012 or (med_dx > 0 and dxs[i] >= med_dx * 1.45 and sp_sum >= 0.002):
+                # Если модель уже сама уверенно ставит пробелы на этом шрифте,
+                # добавляем только явно пропущенные (высокая вероятность >= 12%).
+                # На широких/жирных шрифтах без родных пробелов порог мягче.
+                if has_native_space:
+                    want_space = sp_sum >= 0.12
+                else:
+                    want_space = sp_sum >= 0.015 or (
+                        med_dx >= 3.5 and dxs[i] >= med_dx * 1.45 and sp_sum >= 0.002
+                    )
+                if want_space:
                     t_sp = e1 + 1 + int(np.argmax(seg))
                     preds_idx[b, t_sp] = space_idx
                     preds_prob[b, t_sp] = max(0.85, float(preds_prob[b, t_sp]))
@@ -376,6 +386,12 @@ def _valid_box(text: str, box: list[int], score: float, orig_w: int, orig_h: int
     return True
 
 
+_HAS_CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+# Латинские буквы без кириллических двойников (A, B, C, E, H, K, M, O, P, T, X, a, c, e, o, p, x, y, k
+# часто путаются с кириллицей, поэтому «MHE 17!» в режиме «только русский» не отбрасываем).
+_LATIN_UNIQUE = re.compile(r"[DFGIJLNQRSUVWZdfghijlmnqrsuvwz]")
+
+
 def _detect_frame(
     engine,
     frame_bgr,
@@ -386,6 +402,7 @@ def _detect_frame(
     oy: int,
     orig_w: int,
     orig_h: int,
+    lang: str = "ru",
 ) -> list[dict]:
     res = engine(frame_bgr, use_det=True, use_cls=False, use_rec=True)
     boxes = getattr(res, "boxes", None)
@@ -398,6 +415,8 @@ def _detect_frame(
         text = str(txt or "").strip()
         score = float(sc or 0.0)
         if not text or score < min_score:
+            continue
+        if lang == "ru_only" and not _HAS_CYRILLIC.search(text) and _LATIN_UNIQUE.search(text):
             continue
         alnum = _HAS_ALNUM.findall(text)
         if not alnum:
@@ -420,10 +439,23 @@ def _detect_frame(
 
 
 def _digits_differ(a: str, b: str) -> bool:
-    """Различаются ли числа в двух надписях (например «Day 1:» и «Day 13:»)."""
+    """Различаются ли числа в двух надписях (например «Day 1:» и «Day 13:»).
+
+    На многострочных блоках с несколькими числами не рвём трек из-за одного
+    дрогнувшего одиночного символа (вроде «9.» вместо «0.»), если основные
+    многозначные числа и большая часть цифр совпадают.
+    """
     da = re.findall(r"\d+", a)
     db = re.findall(r"\d+", b)
-    return bool(da) and bool(db) and da != db
+    if not da or not db or da == db:
+        return False
+    if len(da) <= 2 and len(db) <= 2:
+        return True
+    ma = {d for d in da if len(d) >= 2}
+    mb = {d for d in db if len(d) >= 2}
+    if ma and mb and ma != mb:
+        return True
+    return difflib.SequenceMatcher(None, da, db).ratio() < 0.70
 
 
 def _crop_matches(
@@ -842,7 +874,7 @@ def _scan_video(args) -> None:
                 if reused:
                     cur_blocks = [dict(b) for b in prev_blocks]
                 else:
-                    cur_blocks = _detect_frame(engine, frame, args.min_score, sx, sy, ox, oy, W, H)
+                    cur_blocks = _detect_frame(engine, frame, args.min_score, sx, sy, ox, oy, W, H, args.lang)
 
                 prev_small = small
                 prev_gray = gray

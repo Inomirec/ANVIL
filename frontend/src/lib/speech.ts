@@ -8,7 +8,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import { speedOf, TEXT_DEFAULTS, useCompose, type ComposeClip } from '../composeStore'
+import { speedOf, TEXT_DEFAULTS, trackNumber, useCompose, type ComposeClip } from '../composeStore'
 import { useStore } from '../store'
 import { api } from './api'
 import { savedStyle, styleOf, type HighlightStyle, type TextHighlight } from './highlights'
@@ -107,7 +107,7 @@ function audible(clip: ComposeClip): boolean {
 export function soundTracks() {
   const { tracks } = useCompose.getState()
   return tracks
-    .map((track, index) => ({ track, number: index + 1 }))
+    .map((track) => ({ track, number: trackNumber(tracks, track.id) }))
     .filter(({ track }) => !track.muted && track.clips.some(audible))
 }
 

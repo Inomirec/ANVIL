@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 
 LANGUAGES: tuple[tuple[str, str], ...] = (
     ("ru", "Русский + EN"),
+    ("ru_only", "Русский (без EN)"),
     ("en", "Английский"),
     ("zh", "Китайский + EN"),
     ("ja", "Японский"),
@@ -364,7 +365,15 @@ def _digits_differ(a: str, b: str) -> bool:
     """Различаются ли числа в двух надписях (например «Day 1:» и «Day 13:»)."""
     da = re.findall(r"\d+", a)
     db = re.findall(r"\d+", b)
-    return bool(da) and bool(db) and da != db
+    if not da or not db or da == db:
+        return False
+    if len(da) <= 2 and len(db) <= 2:
+        return True
+    ma = {d for d in da if len(d) >= 2}
+    mb = {d for d in db if len(d) >= 2}
+    if ma and mb and ma != mb:
+        return True
+    return difflib.SequenceMatcher(None, da, db).ratio() < 0.70
 
 
 def _texts_match(a: str, b: str, threshold: float = 0.72) -> bool:
@@ -995,6 +1004,57 @@ def _median(values: list[float]) -> float:
     return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2
 
 
+def _stabilize_draft_boxes(events: list[dict[str, Any]], W: int, H: int) -> list[dict[str, Any]]:
+    """Выравнивает вертикальные границы и центр субтитров внутри одной экранной полосы.
+
+    Убирает дрожание высоты плашек и скачки базовой линии текста между соседними
+    словами в одном и том же месте кадра, сохраняя отдельные верхние/боковые подписи.
+    """
+    if len(events) < 2 or H <= 0:
+        return events
+    out = [dict(ev, box=list(ev["box"])) for ev in events]
+    clusters: list[list[int]] = []
+    for idx, ev in enumerate(out):
+        x0, y0, x1, y1 = ev["box"]
+        cy = (y0 + y1) / 2.0
+        bh = max(1.0, float(y1 - y0))
+        lines = max(1, int(ev.get("lines") or 1))
+        placed = False
+        for cl in clusters:
+            ref = out[cl[0]]
+            if max(1, int(ref.get("lines") or 1)) != lines:
+                continue
+            cys = [(out[i]["box"][1] + out[i]["box"][3]) / 2.0 for i in cl]
+            bhs = [max(1.0, float(out[i]["box"][3] - out[i]["box"][1])) for i in cl]
+            med_cy = _median(cys)
+            med_bh = _median(bhs)
+            if abs(cy - med_cy) <= max(0.035 * H, 0.55 * med_bh) and 0.55 <= bh / med_bh <= 1.75:
+                cl.append(idx)
+                placed = True
+                break
+        if not placed:
+            clusters.append([idx])
+
+    for cl in clusters:
+        if len(cl) < 2:
+            continue
+        bhs = [max(1.0, float(out[i]["box"][3] - out[i]["box"][1])) for i in cl]
+        med_bh = _median(bhs)
+        normal = [i for i in cl if (out[i]["box"][3] - out[i]["box"][1]) <= med_bh * 1.38] or cl
+        band_y0 = min(out[i]["box"][1] for i in normal)
+        band_y1 = max(out[i]["box"][3] for i in normal)
+        if band_y1 - band_y0 > med_bh * 1.35:
+            med_cy = _median([(out[i]["box"][1] + out[i]["box"][3]) / 2.0 for i in normal])
+            half = med_bh * 0.675
+            band_y0 = max(0, round(med_cy - half))
+            band_y1 = min(H, round(med_cy + half))
+        for i in cl:
+            x0, y0, x1, y1 = out[i]["box"]
+            if (y1 - y0) <= med_bh * 1.38:
+                out[i]["box"] = [x0, int(band_y0), x1, int(band_y1)]
+    return out
+
+
 def build_draft_project(
     source: Path,
     info: MediaInfo | dict[str, Any],
@@ -1078,6 +1138,7 @@ def build_draft_project(
             cover = max(5 * k, base_cover * k * ratio)
 
     # Сборка клипов и раскладка по дорожкам
+    active = _stabilize_draft_boxes(active, W, H)
     lanes: list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]] = []
     for ev in sorted(active, key=lambda e: (e.get("f0", round(e["start"] * fps)), e.get("i", 0))):
         f0 = int(ev.get("f0", round(ev["start"] * fps)))
@@ -1380,7 +1441,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr10", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr11", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),

@@ -393,19 +393,32 @@ export function trackAudible(tracks: ComposeTrack[], track: ComposeTrack): boole
 export const VIDEO_COLORS = ['#8b7bd8', '#c97fa8', '#d69a6a', '#7fa86b']
 export const AUDIO_COLORS = ['#5f9ea0', '#5f86bd', '#6fa8a0', '#7b8fc4']
 
-/** Цвет дорожки по её месту среди дорожек своего вида. */
+/**
+ * Цвет дорожки по её месту среди дорожек своего вида.
+ *
+ * Видеодорожки считаются снизу вверх (нижняя — 1, новые добавляются сверху),
+ * звуковые — сверху вниз (верхняя — 1, новые добавляются снизу), поэтому при
+ * добавлении новых дорожек цвета и номера существующих не съезжают.
+ */
 export function trackColor(tracks: ComposeTrack[], id: string): string {
   const track = tracks.find((item) => item.id === id)
   if (!track) return VIDEO_COLORS[0]
   const among = tracks.filter((item) => item.kind === track.kind)
   const place = among.findIndex((item) => item.id === id)
+  if (place < 0) return VIDEO_COLORS[0]
+  const index = track.kind === 'video' ? among.length - 1 - place : place
   const palette = track.kind === 'audio' ? AUDIO_COLORS : VIDEO_COLORS
-  return palette[Math.max(0, place) % palette.length]
+  return palette[index % palette.length]
 }
 
-/** Номер дорожки среди своих: он и подписан слева, как в монтажных программах. */
+/** Номер дорожки среди своего вида: у видео растёт снизу вверх (1 внизу), у звука сверху вниз (1 вверху). */
 export function trackNumber(tracks: ComposeTrack[], id: string): number {
-  return tracks.findIndex((item) => item.id === id) + 1
+  const track = tracks.find((item) => item.id === id)
+  if (!track) return 1
+  const among = tracks.filter((item) => item.kind === track.kind)
+  const place = among.findIndex((item) => item.id === id)
+  if (place < 0) return 1
+  return track.kind === 'video' ? among.length - place : place + 1
 }
 
 /** Предел дорожек на таймлайне: хватает и для многослойного текста с ретушью. */
@@ -939,7 +952,10 @@ interface State extends Saved {
   /** Надписи субтитров по речи — новой дорожкой сверху (`lib/speech.ts`). */
   addCaptions: (items: Partial<ComposeClip>[]) => string[]
   /** Дорожки текста и плашек/слоёв эффектов из OCR одним действием истории. */
-  addOcrBatch: (lanes: { name: string; clips: Partial<ComposeClip>[] }[], aboveTrackId?: string | null) => string[]
+  addOcrBatch: (
+    lanes: { name: string; role?: 'text' | 'overlay'; clips: Partial<ComposeClip>[] }[],
+    aboveTrackId?: string | null,
+  ) => string[]
   addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
@@ -2125,7 +2141,6 @@ export const useCompose = create<State>((set, get) => ({
     if (!lanes.length) return []
     get().mark()
     const state = get()
-    const createdTracks: ComposeTrack[] = []
     const addedIds: string[] = []
 
     const makeClip = (item: Partial<ComposeClip>): ComposeClip => {
@@ -2161,22 +2176,132 @@ export const useCompose = create<State>((set, get) => ({
       }
     }
 
-    // Все дорожки OCR (сначала текстовые, под ними — перекрытия) создаются отдельно
-    // без сваливания перекрытий поверх текста.
-    lanes.forEach((lane) => {
-      const clips = lane.clips.map(makeClip)
-      if (!clips.length) return
-      createdTracks.push({ id: nextId(), kind: 'video', clips, level: 1, name: lane.name })
-    })
+    const baseOf = (name: string) => name.replace(/\s+\d+$/, '').trim()
+    const matchesBase = (trackName: string | undefined, base: string) => {
+      const n = (trackName ?? '').trim()
+      return n === base || n.startsWith(`${base} `)
+    }
+    const laneFits = (existing: ComposeClip[], incoming: ComposeClip[]) =>
+      !incoming.some((a) =>
+        existing.some((b) => a.start < b.start + b.duration - 0.005 && b.start < a.start + a.duration - 0.005),
+      )
 
+    const prepared = lanes
+      .map((lane) => {
+        const clips = lane.clips.map(makeClip)
+        const role: 'text' | 'overlay' =
+          lane.role ?? (clips[0]?.kind === 'text' ? 'text' : 'overlay')
+        return { name: lane.name, base: baseOf(lane.name), role, clips }
+      })
+      .filter((lane) => lane.clips.length > 0)
+    if (!prepared.length) return []
+
+    // Сначала раскладываем перекрытия (Заливка/Ретушь/Размытие), потом текст:
+    // так можно переиспользовать свободные существующие OCR-дорожки сверху, не
+    // плодя дубликаты и не вклинивая новые дорожки между чужими видео.
     set((now) => {
-      const anchorIdx = aboveTrackId ? now.tracks.findIndex((one) => one.id === aboveTrackId) : -1
-      const insertAt = anchorIdx >= 0 ? anchorIdx : 0
-      const nextTracks = [
-        ...now.tracks.slice(0, insertAt),
-        ...createdTracks,
-        ...now.tracks.slice(insertAt),
-      ]
+      let nextTracks = now.tracks.map((track) => ({ ...track, clips: [...track.clips] }))
+      const anchorIdx = () =>
+        aboveTrackId ? nextTracks.findIndex((one) => one.id === aboveTrackId) : -1
+      const uniqueName = (base: string) => {
+        const used = new Set(nextTracks.map((t) => (t.name ?? '').trim()))
+        if (!used.has(base)) return base
+        let n = 2
+        while (used.has(`${base} ${n}`)) n += 1
+        return `${base} ${n}`
+      }
+      const isTextTrack = (track: ComposeTrack) =>
+        track.kind === 'video' && matchesBase(track.name, 'Текст')
+
+      const usedOverlayIds = new Set<string>()
+      const usedTextIds = new Set<string>()
+      const overlayLanes = prepared.filter((lane) => lane.role === 'overlay')
+      const textLanes = prepared.filter((lane) => lane.role === 'text')
+
+      // 1. Перекрытия: ищем свободную одноимённую дорожку выше видео и ниже всех «Текст».
+      const newOverlays: ComposeTrack[] = []
+      for (const lane of overlayLanes) {
+        const aIdx = anchorIdx()
+        const maxIdx = aIdx >= 0 ? aIdx : nextTracks.filter((t) => t.kind === 'video').length
+        const lowestTextIdx = nextTracks.reduce(
+          (best, track, idx) => (isTextTrack(track) ? idx : best),
+          -1,
+        )
+        const reusable = nextTracks.find(
+          (track, idx) =>
+            track.kind === 'video' &&
+            idx < maxIdx &&
+            idx > lowestTextIdx &&
+            !usedOverlayIds.has(track.id) &&
+            matchesBase(track.name, lane.base) &&
+            laneFits(track.clips, lane.clips),
+        )
+        if (reusable) {
+          reusable.clips.push(...lane.clips)
+          usedOverlayIds.add(reusable.id)
+        } else {
+          const created: ComposeTrack = {
+            id: nextId(),
+            kind: 'video',
+            clips: lane.clips,
+            level: 1,
+            name: uniqueName(lane.base),
+          }
+          newOverlays.push(created)
+          usedOverlayIds.add(created.id)
+        }
+      }
+      if (newOverlays.length) {
+        // Вставляем новые перекрытия сразу под существующими дорожками «Текст» (или в самый верх).
+        const lowestTextIdx = nextTracks.reduce(
+          (best, track, idx) => (isTextTrack(track) ? idx : best),
+          -1,
+        )
+        const insertOverlayAt = lowestTextIdx >= 0 ? lowestTextIdx + 1 : 0
+        nextTracks = [
+          ...nextTracks.slice(0, insertOverlayAt),
+          ...newOverlays,
+          ...nextTracks.slice(insertOverlayAt),
+        ]
+      }
+
+      // 2. Текст: ищем свободную дорожку «Текст» выше видео и выше всех выбранных перекрытий.
+      const newTexts: ComposeTrack[] = []
+      for (const lane of textLanes) {
+        const aIdx = anchorIdx()
+        const videoCount = nextTracks.filter((t) => t.kind === 'video').length
+        let limitIdx = aIdx >= 0 ? aIdx : videoCount
+        nextTracks.forEach((track, idx) => {
+          if (usedOverlayIds.has(track.id)) limitIdx = Math.min(limitIdx, idx)
+        })
+        const reusable = nextTracks.find(
+          (track, idx) =>
+            track.kind === 'video' &&
+            idx < limitIdx &&
+            !usedTextIds.has(track.id) &&
+            matchesBase(track.name, lane.base) &&
+            laneFits(track.clips, lane.clips),
+        )
+        if (reusable) {
+          reusable.clips.push(...lane.clips)
+          usedTextIds.add(reusable.id)
+        } else {
+          const created: ComposeTrack = {
+            id: nextId(),
+            kind: 'video',
+            clips: lane.clips,
+            level: 1,
+            name: uniqueName(lane.base),
+          }
+          newTexts.push(created)
+          usedTextIds.add(created.id)
+        }
+      }
+      if (newTexts.length) {
+        // Новые текстовые дорожки всегда встают в самый верх, не раздвигая видео в середине.
+        nextTracks = [...newTexts, ...nextTracks]
+      }
+
       return { tracks: settle(nextTracks), selected: addedIds }
     })
     save(get())

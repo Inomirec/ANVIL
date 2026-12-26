@@ -12,6 +12,7 @@ import {
   shownAt,
   speedOf,
   TEXT_DEFAULTS,
+  trackNumber,
   useCompose,
   type ComposeClip,
 } from '../composeStore'
@@ -119,7 +120,7 @@ export function openOcrSettings() {
 export function videoTracks() {
   const { tracks } = useCompose.getState()
   return tracks
-    .map((track, index) => ({ track, number: index + 1 }))
+    .map((track) => ({ track, number: trackNumber(tracks, track.id) }))
     .filter(({ track }) => track.kind === 'video' && !track.muted && track.clips.some((clip) => clip.kind === 'video'))
 }
 
@@ -435,6 +436,61 @@ export async function addOcrToTimeline(options: {
     return
   }
 
+  // Стабилизация экранных полос субтитров: реплики с одинаковым числом строк в
+  // одной вертикальной зоне кадра получают единую высоту и базовую линию, чтобы
+  // плашки и текст не скакали вверх-вниз на каждом слове. Отдельные верхние/боковые
+  // подписи образуют свои независимые группы и не трогаются.
+  const bands: (typeof mapped)[] = []
+  for (const item of mapped) {
+    const lines = Math.max(1, item.ev.lines || 1)
+    let matchedBand: (typeof mapped) | null = null
+    for (const band of bands) {
+      if (Math.max(1, band[0].ev.lines || 1) !== lines) continue
+      const medCy = median(band.map((b) => b.cy))
+      const medBh = median(band.map((b) => b.bh))
+      if (
+        Math.abs(item.cy - medCy) <= Math.max(0.035, 0.55 * medBh) &&
+        item.bh >= medBh * 0.55 &&
+        item.bh <= medBh * 1.75
+      ) {
+        matchedBand = band
+        break
+      }
+    }
+    if (matchedBand) matchedBand.push(item)
+    else bands.push([item])
+  }
+  const centeredTextX = new Map<(typeof mapped)[number], number>()
+  for (const band of bands) {
+    if (band.length < 2) continue
+    const medBh = median(band.map((b) => b.bh))
+    const normal = band.filter((b) => b.bh <= medBh * 1.38)
+    const ref = normal.length ? normal : band
+    let bandY0 = Math.min(...ref.map((b) => b.y0))
+    let bandY1 = Math.max(...ref.map((b) => b.y1))
+    if (bandY1 - bandY0 > medBh * 1.35) {
+      const medCy = median(ref.map((b) => b.cy))
+      const half = medBh * 0.675
+      bandY0 = Math.max(0, medCy - half)
+      bandY1 = Math.min(1, medCy + half)
+    }
+    const bandCy = (bandY0 + bandY1) / 2
+    const bandBh = Math.max(0.01, bandY1 - bandY0)
+    const nearCenterCount = band.filter((b) => Math.abs((b.x0 + b.x1) / 2 - 0.5) <= 0.035).length
+    for (const item of band) {
+      if (item.bh <= medBh * 1.38) {
+        item.y0 = bandY0
+        item.y1 = bandY1
+        item.cy = bandCy
+        item.bh = bandBh
+      }
+      const itemCx = (item.x0 + item.x1) / 2
+      if (nearCenterCount >= 3 && Math.abs(itemCx - 0.5) <= 0.025) {
+        centeredTextX.set(item, 0.5)
+      }
+    }
+  }
+
   // Авторазмер шрифта в долях высоты проекта (под высоту оригинала, без искусственного потолка 60 px)
   const hAll: number[] = []
   const hSingle: number[] = []
@@ -487,8 +543,8 @@ export async function addOcrToTimeline(options: {
   const blurPadX = (8 * k) / frameW
   const blurPadY = (6 * k) / frameH
 
-  const textLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
-  const overlayLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
+  const textLanes: { name: string; role: 'text'; clips: Partial<ComposeClip>[] }[] = []
+  const overlayLanes: { name: string; role: 'overlay'; clips: Partial<ComposeClip>[] }[] = []
   const overlayBase =
     options.coverMode === 'solid'
       ? 'Заливка'
@@ -509,6 +565,7 @@ export async function addOcrToTimeline(options: {
       const py1 = Math.min(1, item.y1 + padY * 1.2)
       const cx = options.coverMode === 'solid' ? (px0 + px1) / 2 : (item.x0 + item.x1) / 2
       const cy = options.coverMode === 'solid' ? (py0 + py1) / 2 : (item.y0 + item.y1) / 2
+      const textX = centeredTextX.get(item) ?? cx
       const size = Math.max(0.01, px1 - px0)
       const sizeY = Math.max(0.01, py1 - py0)
       // Единая привязка границ реплики к сетке кадров: текст и парное перекрытие
@@ -536,7 +593,7 @@ export async function addOcrToTimeline(options: {
         name: item.ev.text.split('\n')[0] || 'Текст',
         start,
         duration,
-        x: cx,
+        x: textX,
         y: cy,
         ...(needStroke
           ? { strokeOn: true, stroke: strokeW, strokeColor: '#000000' }
@@ -609,9 +666,9 @@ export async function addOcrToTimeline(options: {
       }
     }
 
-    textLanes.push({ name: laneName('Текст', idx), clips: tClips })
+    textLanes.push({ name: laneName('Текст', idx), role: 'text', clips: tClips })
     if (overlayBase && oClips.length) {
-      overlayLanes.push({ name: laneName(overlayBase, idx), clips: oClips })
+      overlayLanes.push({ name: laneName(overlayBase, idx), role: 'overlay', clips: oClips })
     }
   })
 
