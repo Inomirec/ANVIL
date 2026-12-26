@@ -486,8 +486,6 @@ export async function addOcrToTimeline(options: {
   const padY = (14 * k) / frameH
   const blurPadX = (8 * k) / frameW
   const blurPadY = (6 * k) / frameH
-  const retPadX = (5 * k) / frameW
-  const retPadYSmall = (2 * k) / frameH
 
   const textLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
   const overlayLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
@@ -576,9 +574,11 @@ export async function addOcrToTimeline(options: {
           effects: [{ id: newFxId(), type: 'blur', on: true, params: { strength: 14 } }],
         })
       } else if (options.coverMode === 'retouch') {
-        // Детектор текста уже включает вертикальный запас вокруг букв: берём
-        // минимальный отступ, чтобы ретушь не захватывала лишний фон сверху и снизу.
-        const retPadY = itemLines === 1 && item.bh > (55 * k) / frameH ? 0 : retPadYSmall
+        // Запас для ретуши пропорционален высоте строки: компактный на мелких
+        // субтитрах и достаточный для толстой обводки и свечения на крупных.
+        const lhPx = itemLh * frameH
+        const retPadX = Math.max(6 * k, Math.min(15 * k, lhPx * 0.18)) / frameW
+        const retPadY = Math.max(5 * k, Math.min(12 * k, lhPx * 0.16)) / frameH
         const rx0 = Math.max(0, item.x0 - retPadX)
         const ry0 = Math.max(0, item.y0 - retPadY)
         const rx1 = Math.min(1, item.x1 + retPadX)

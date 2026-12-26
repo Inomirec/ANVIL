@@ -401,6 +401,52 @@ def _fragment_in_text(frag: str, full: str) -> bool:
     return False
 
 
+def _same_spot_boxes(a: list[int], b: list[int]) -> bool:
+    """Перекрываются ли две надписи в одном и том же месте экрана."""
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return False
+    min_w = max(1, min(a[2] - a[0], b[2] - b[0]))
+    min_h = max(1, min(a[3] - a[1], b[3] - b[1]))
+    return (iy1 - iy0) / min_h >= 0.45 and (ix1 - ix0) / min_w >= 0.25
+
+
+def _resolve_same_spot_overlaps(events: list[dict[str, Any]], fps: float) -> list[dict[str, Any]]:
+    """Убирает ложные нахлёсты последовательных субтитров в одном и том же месте экрана.
+
+    Если две реплики ни разу не встречались на одном и том же кадре, но их уточнённые
+    хвосты налезли друг на друга в одной точке кадра, режем стык ровно пополам —
+    чтобы субтитры ложились на одну дорожку, а не плодили лишние слои.
+    """
+    if len(events) < 2:
+        return events
+    ordered = sorted(events, key=lambda e: (e["f0"], e["f1"], e["box"][1]))
+    for i in range(len(ordered)):
+        a = ordered[i]
+        a_frames: set[int] = a.get("_obs_frames") or set()
+        for j in range(i + 1, len(ordered)):
+            b = ordered[j]
+            if b["f0"] > a["f1"]:
+                break
+            if not _same_spot_boxes(a["box"], b["box"]):
+                continue
+            b_frames: set[int] = b.get("_obs_frames") or set()
+            if a_frames and b_frames and (a_frames & b_frames):
+                # Реально присутствовали одновременно на одном кадре — не трогаем.
+                continue
+            if a_frames and b_frames and max(a_frames) < min(b_frames):
+                cut = (max(a_frames) + min(b_frames) + 1) // 2
+                cut = max(b["f0"], min(a["f1"] + 1, cut))
+            else:
+                cut = (b["f0"] + a["f1"] + 1) // 2
+            a["f1"] = max(a["f0"], cut - 1)
+            a["end"] = round((a["f1"] + 1) / fps, 4)
+            b["f0"] = min(b["f1"], max(a["f1"] + 1, cut))
+            b["start"] = round(b["f0"] / fps, 4)
+    return ordered
+
+
 def _drop_nested_duplicates(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Отбрасывает короткие дубли-осколки, целиком вложенные во времени и пространстве в основную реплику."""
     if len(events) < 2:
@@ -710,9 +756,13 @@ def merge_frame_tracks(
         if dur < min_duration and (alnum_cnt <= 2 or (ev["score"] < 0.88 and obs_cnt <= 1)):
             continue
         ev.pop("_obs", None)
+        ev["_obs_frames"] = {int(it["frame"]) for it in tr["obs"]}
         events.append(ev)
 
     events = _drop_nested_duplicates(events)
+    events = _resolve_same_spot_overlaps(events, fps)
+    for ev in events:
+        ev.pop("_obs_frames", None)
     events.sort(key=lambda e: (e["f0"], e["box"][1], e["box"][0]))
     for idx, ev in enumerate(events):
         ev["i"] = idx
@@ -1049,10 +1099,12 @@ def build_draft_project(
         rw, rh = _measure_text_ffmpeg(font_path, text, l_px)
 
         if cover_mode == "retouch":
-            # Детектор уже добавляет вертикальный запас вокруг букв, поэтому
-            # для ретуши берём минимальные отступы — так delogo не раздувается по высоте.
-            rx = max(2.0 * k, min(6.0 * k, l_cover * 0.4))
-            ry = 0.0 if (ey1 - ey0) > 55.0 * k and int(ev.get("lines") or 1) == 1 else max(1.0 * k, min(2.5 * k, l_cover * 0.16))
+            # Запас для ретуши пропорционален высоте строки: компактный на мелких
+            # субтитрах и достаточный для толстой обводки/свечения на крупных.
+            n_lines = max(1, int(ev.get("lines") or 1))
+            lh = max(1.0, (ey1 - ey0) / (1.0 + 1.25 * (n_lines - 1)))
+            rx = max(6.0 * k, min(15.0 * k, lh * 0.18))
+            ry = max(5.0 * k, min(12.0 * k, lh * 0.16))
             ox0 = max(2.0, ex0 - rx)
             ox1 = min(W - 2.0, ex1 + rx)
             oy0 = max(2.0, ey0 - ry)
@@ -1328,7 +1380,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr9", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr10", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),

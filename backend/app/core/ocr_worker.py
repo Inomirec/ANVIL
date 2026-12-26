@@ -107,22 +107,116 @@ def _build_engine_params(lang: str, models_dir: str, *, use_gpu: bool = True) ->
     return params, dml
 
 
+def _install_soft_space_decoder(eng, lang: str) -> None:
+    """Восстанавливает пробелы между словами, которые CTC argmax потерял на широких/обведённых шрифтах.
+
+    Модель PP-OCRv5 для кириллицы/латиницы часто даёт вероятность пробела 5–45%
+    на стыке слов в широком жирном шрифте с толстой обводкой, но argmax выбирает
+    blank (55–95%) и склеивает слова в «Isthis» / «Itlooks». Перехватываем
+    ``rec.session.infer_argmax`` и смотрим прямо в вероятности уже посчитанного
+    тензора CTC без повторного запуска нейросети.
+    """
+    if lang == "ja":
+        return
+    import numpy as np
+
+    rec = getattr(eng, "text_rec", None)
+    if rec is None:
+        return
+    session = getattr(rec, "session", None)
+    orig_pp = getattr(rec, "postprocess_op", None)
+    if session is None or orig_pp is None or getattr(session, "_anvil_soft_space", False):
+        return
+    char_dict = getattr(orig_pp, "dict", None)
+    chars = getattr(orig_pp, "character", None)
+    if not isinstance(char_dict, dict) or " " not in char_dict or not chars:
+        return
+    space_idx = int(char_dict[" "])
+    ascii_only = lang in ("zh", "auto")
+    no_space_before = set("?!.,:;)]}»”'\"%°")
+    no_space_after = set("([{«“")
+    orig_infer_argmax = getattr(session, "infer_argmax", None)
+    if orig_infer_argmax is None:
+        return
+
+    def _soft_infer_argmax(input_content):
+        preds = session(input_content)
+        if not isinstance(preds, np.ndarray) or preds.ndim != 3 or preds.shape[2] <= space_idx:
+            return preds.argmax(axis=-1), preds.max(axis=-1)
+        preds_idx = preds.argmax(axis=-1)
+        preds_prob = preds.max(axis=-1)
+        for b in range(preds.shape[0]):
+            row_idx = preds_idx[b]
+            dec = []
+            prev = 0
+            for t, idx in enumerate(row_idx):
+                iv = int(idx)
+                if iv != 0 and iv != prev:
+                    ch = chars[iv] if iv < len(chars) else ""
+                    dec.append([ch, t, t])
+                elif iv != 0 and iv == prev and dec:
+                    dec[-1][2] = t
+                prev = iv
+            if len(dec) < 2:
+                continue
+            dxs = [
+                ((dec[i + 1][1] + dec[i + 1][2]) - (dec[i][1] + dec[i][2])) / 2.0
+                for i in range(len(dec) - 1)
+            ]
+            med_dx = sorted(dxs)[len(dxs) // 2]
+            for i in range(len(dec) - 1):
+                c1, s1, e1 = dec[i]
+                c2, s2, e2 = dec[i + 1]
+                if c1 == " " or c2 == " " or s2 <= e1 + 1:
+                    continue
+                if c2 in no_space_before or c1 in no_space_after:
+                    continue
+                if ascii_only and not (c1.isascii() and c2.isascii()):
+                    continue
+                seg = preds[b, e1 + 1 : s2, space_idx]
+                if seg.size == 0:
+                    continue
+                sp_sum = float(seg.sum())
+                if sp_sum >= 0.012 or (med_dx > 0 and dxs[i] >= med_dx * 1.45 and sp_sum >= 0.002):
+                    t_sp = e1 + 1 + int(np.argmax(seg))
+                    preds_idx[b, t_sp] = space_idx
+                    preds_prob[b, t_sp] = max(0.85, float(preds_prob[b, t_sp]))
+        return preds_idx, preds_prob
+
+    session.infer_argmax = _soft_infer_argmax
+    session._anvil_soft_space = True
+
+
 def _init_engine(lang: str, models_dir: str, *, use_gpu: bool = True) -> tuple[object, str]:
+    import numpy as np
     from rapidocr import RapidOCR
 
     params, dml = _build_engine_params(lang, models_dir, use_gpu=use_gpu)
+    dummy = np.zeros((64, 160, 3), dtype=np.uint8)
+
+    def _prime_rec(eng) -> None:
+        # На пустом чёрном кадре det возвращает 0 боксов и не загружает text_rec;
+        # принудительно прогреваем rec напрямую, чтобы обернуть postprocess_op.
+        try:
+            eng(dummy, use_det=False, use_cls=False, use_rec=True)
+        finally:
+            if hasattr(eng, "use_det"):
+                eng.use_det = True
+        _install_soft_space_decoder(eng, lang)
+
     if dml:
         try:
-            import numpy as np
-
             eng = RapidOCR(params=params)
-            eng(np.zeros((64, 160, 3), dtype=np.uint8))
+            eng(dummy)
+            _prime_rec(eng)
             return eng, "GPU"
         except Exception as exc:
             sys.stderr.write(f"ANVIL_OCR_WARN DirectML fallback to CPU: {exc}\n")
             sys.stderr.flush()
             params, _ = _build_engine_params(lang, models_dir, use_gpu=False)
-    return RapidOCR(params=params), "CPU"
+    eng = RapidOCR(params=params)
+    _prime_rec(eng)
+    return eng, "CPU"
 
 
 def _build_engine(lang: str, models_dir: str, *, use_gpu: bool = True):
@@ -420,6 +514,119 @@ def _refine_priority(blk: dict) -> float:
     return float(blk.get("score", 0.0)) * max(1, (x1 - x0) * (y1 - y0))
 
 
+def _same_spot(a: list[int], b: list[int]) -> bool:
+    """Перекрываются ли два блока в одной и той же зоне экрана (смена субтитров в одном месте)."""
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return False
+    min_w = max(1, min(a[2] - a[0], b[2] - b[0]))
+    min_h = max(1, min(a[3] - a[1], b[3] - b[1]))
+    return (iy1 - iy0) / min_h >= 0.45 and (ix1 - ix0) / min_w >= 0.25
+
+
+def _crop_read_text(
+    engine,
+    frame_bgr,
+    orig_box: list[int],
+    multiline: bool,
+    min_score: float,
+    sx: float,
+    sy: float,
+    ox: int,
+    oy: int,
+) -> str:
+    rh, rw = frame_bgr.shape[:2]
+    pad = 16
+    x0 = max(0, min(rw - 2, round((orig_box[0] - ox) / sx) - pad))
+    y0 = max(0, min(rh - 2, round((orig_box[1] - oy) / sy) - pad))
+    x1 = max(x0 + 2, min(rw, round((orig_box[2] - ox) / sx) + pad))
+    y1 = max(y0 + 2, min(rh, round((orig_box[3] - oy) / sy) + pad))
+    crop = frame_bgr[y0:y1, x0:x1]
+    if crop.size == 0:
+        return ""
+    res = None
+    if not multiline:
+        try:
+            res = engine(crop, use_det=False, use_cls=False, use_rec=True)
+        except Exception:
+            res = None
+        finally:
+            if hasattr(engine, "use_det"):
+                engine.use_det = True
+    txts = getattr(res, "txts", None) if res else None
+    if not res or not txts:
+        res = engine(crop, use_det=True, use_cls=False, use_rec=True)
+        txts = getattr(res, "txts", None) if res else None
+    scores = getattr(res, "scores", None) if res else None
+    if not res or not txts:
+        return ""
+    thresh = max(0.30, min_score * 0.60)
+    return " ".join(str(t) for t, sc in zip(txts, scores or []) if float(sc or 0.0) >= thresh)
+
+
+def _refine_handoff(
+    engine,
+    ring: list[tuple[int, object]],
+    prev_blk: dict,
+    next_blk: dict,
+    min_score: float,
+    sx: float,
+    sy: float,
+    ox: int,
+    oy: int,
+) -> tuple[int, int]:
+    """Ищет точную границу смены двух субтитров в одном и том же месте экрана.
+
+    Вместо независимого уточнения (где короткий новый текст вроде «AI» или «too»
+    находится внутри старого «or AI?» / «It looks» и даёт ложный нахлёст на 5–8 кадров)
+    смотрим на объединённую рамку обоих блоков и находим один кадр переключения.
+    """
+    if len(ring) < 2:
+        return ring[0][0], ring[-1][0]
+    pb, nb = prev_blk["box"], next_blk["box"]
+    u_box = [min(pb[0], nb[0]), min(pb[1], nb[1]), max(pb[2], nb[2]), max(pb[3], nb[3])]
+    multiline = ("\n" in prev_blk["text"]) or ("\n" in next_blk["text"])
+    prev_txt = prev_blk["text"]
+    next_txt = next_blk["text"]
+    cache: dict[int, tuple[float, float]] = {}
+
+    def _scores_at(i: int) -> tuple[float, float]:
+        if i not in cache:
+            seen = _crop_read_text(engine, ring[i][1], u_box, multiline, min_score, sx, sy, ox, oy)
+            sp = 0.0 if _digits_differ(seen, prev_txt) else _similarity(seen, prev_txt)
+            sn = 0.0 if _digits_differ(seen, next_txt) else _similarity(seen, next_txt)
+            cache[i] = (sp, sn)
+        return cache[i]
+
+    lo, hi = 1, len(ring) - 1
+    cut_i = len(ring) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        sp, sn = _scores_at(mid)
+        if sn >= 0.45 and sn > sp:
+            cut_i = mid
+            hi = mid - 1
+        else:
+            lo = mid + 1
+
+    # Если между репликами были пустые кадры без текста — аккуратно поджимаем к ним,
+    # не допуская пересечения prev_last >= next_first.
+    prev_i = max(0, cut_i - 1)
+    while prev_i > 0:
+        sp, _ = _scores_at(prev_i)
+        if sp >= 0.45:
+            break
+        prev_i -= 1
+    next_i = cut_i
+    while next_i < len(ring) - 1:
+        _, sn = _scores_at(next_i)
+        if sn >= 0.45:
+            break
+        next_i += 1
+    return ring[prev_i][0], ring[next_i][0]
+
+
 def _refine_appearance(
     engine,
     ring: list[tuple[int, object]],
@@ -668,36 +875,56 @@ def _scan_video(args) -> None:
                             if pi not in matched_prev and _should_refine(pb)
                         ]
 
-                if decimate and (need_appear or need_disappear):
-                    win_lo = 0 if prev_sampled_idx == 0 else prev_sampled_idx
-                    win_frames = _extract_window_ffmpeg(args.ffmpeg, args.source, win_lo, idx, fps, geom)
-                    if win_frames:
-                        for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:8]:
-                            nb["f0"] = _refine_appearance(
-                                engine, win_frames, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
+                def _run_refine_window(win: list[tuple[int, object]]) -> None:
+                    handled_prev: set[int] = set()
+                    handled_next: set[int] = set()
+                    # Сначала связываем пары «исчез → появился в том же месте» для точного стыка без нахлёста.
+                    for ni, nb in enumerate(need_appear):
+                        best_pi = -1
+                        best_ov = 0.0
+                        for pi, pb in enumerate(need_disappear):
+                            if pi in handled_prev or not _same_spot(pb["box"], nb["box"]):
+                                continue
+                            ov = _iou(pb["box"], nb["box"]) + 0.01
+                            if ov > best_ov:
+                                best_ov = ov
+                                best_pi = pi
+                        if best_pi >= 0:
+                            pb = need_disappear[best_pi]
+                            handled_prev.add(best_pi)
+                            handled_next.add(ni)
+                            last_f, first_f = _refine_handoff(
+                                engine, win, pb, nb, args.min_score, sx, sy, ox, oy
                             )
-                        for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:8]:
-                            last_f = _refine_disappearance(
-                                engine, win_frames[:-1] if len(win_frames) > 1 else win_frames,
-                                pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
-                            )
+                            nb["f0"] = first_f
                             for kb in keyframes[-1]["blocks"]:
                                 if kb["box"] == pb["box"] and kb["text"] == pb["text"]:
                                     kb["f1"] = max(kb.get("f1", keyframes[-1]["frame"]), last_f)
                                     break
-                else:
-                    for nb in sorted(need_appear, key=_refine_priority, reverse=True)[:8]:
+
+                    rem_appear = [nb for ni, nb in enumerate(need_appear) if ni not in handled_next]
+                    rem_disappear = [pb for pi, pb in enumerate(need_disappear) if pi not in handled_prev]
+                    for nb in sorted(rem_appear, key=_refine_priority, reverse=True)[:8]:
                         nb["f0"] = _refine_appearance(
-                            engine, ring_list, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
+                            engine, win, nb["box"], nb["text"], args.min_score, sx, sy, ox, oy
                         )
-                    for pb in sorted(need_disappear, key=_refine_priority, reverse=True)[:8]:
+                    dis_win = win[:-1] if len(win) > 1 else win
+                    for pb in sorted(rem_disappear, key=_refine_priority, reverse=True)[:8]:
                         last_f = _refine_disappearance(
-                            engine, ring_list[:-1], pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
+                            engine, dis_win, pb["box"], pb["text"], args.min_score, sx, sy, ox, oy
                         )
                         for kb in keyframes[-1]["blocks"]:
                             if kb["box"] == pb["box"] and kb["text"] == pb["text"]:
                                 kb["f1"] = max(kb.get("f1", keyframes[-1]["frame"]), last_f)
                                 break
+
+                if decimate and (need_appear or need_disappear):
+                    win_lo = 0 if prev_sampled_idx == 0 else prev_sampled_idx
+                    win_frames = _extract_window_ffmpeg(args.ffmpeg, args.source, win_lo, idx, fps, geom)
+                    if win_frames:
+                        _run_refine_window(win_frames)
+                elif not decimate and (need_appear or need_disappear) and len(ring_list) > 1:
+                    _run_refine_window(ring_list)
 
                 keyframes.append({"frame": idx, "blocks": refined_blocks})
                 prev_blocks = refined_blocks
