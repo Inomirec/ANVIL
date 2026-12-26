@@ -149,11 +149,9 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                 short:
                   item.value === 'ru'
                     ? 'RU + EN'
-                    : item.value === 'ru_only'
-                      ? 'Только RU'
-                      : item.value === 'zh'
-                        ? 'ZH + EN'
-                        : undefined,
+                    : item.value === 'zh'
+                      ? 'ZH + EN'
+                      : undefined,
               }))}
               onChange={(val) => {
                 setLanguage(val)

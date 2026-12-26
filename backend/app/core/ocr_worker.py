@@ -421,7 +421,8 @@ def _detect_frame(
         alnum = _HAS_ALNUM.findall(text)
         if not alnum:
             continue
-        if len(alnum) <= 2 and score < 0.82:
+        has_sent_punct = ("?" in text) or ("!" in text) or (".." in text)
+        if len(alnum) <= 2 and score < (0.62 if (len(alnum) == 2 and has_sent_punct) else 0.82):
             continue
         xs = [float(p[0]) for p in poly]
         ys = [float(p[1]) for p in poly]

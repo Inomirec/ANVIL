@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 
 LANGUAGES: tuple[tuple[str, str], ...] = (
     ("ru", "Русский + EN"),
-    ("ru_only", "Русский (без EN)"),
+    ("ru_only", "Русский"),
     ("en", "Английский"),
     ("zh", "Китайский + EN"),
     ("ja", "Японский"),
@@ -752,15 +752,16 @@ def merge_frame_tracks(
         dur = ev["end"] - ev["start"]
         obs_cnt = int(ev.get("_obs") or len(tr["obs"]))
         alnum_cnt = sum(1 for ch in _norm(ev["text"]) if ch.isalnum())
-        if obs_cnt <= 1 and alnum_cnt <= 2:
+        has_sent_punct = ("?" in ev["text"]) or ("!" in ev["text"]) or (".." in ev["text"])
+        if obs_cnt <= 1 and alnum_cnt <= 2 and not (has_sent_punct and dur >= min_duration and ev["score"] >= 0.62):
             continue
-        if obs_cnt <= 1 and alnum_cnt <= 4 and ev["score"] < 0.88:
+        if obs_cnt <= 1 and alnum_cnt <= 4 and ev["score"] < (0.62 if (has_sent_punct and dur >= min_duration) else 0.88):
             continue
         if alnum_cnt <= 1 and (obs_cnt <= 2 or dur < 0.45):
             continue
-        if obs_cnt <= 2 and alnum_cnt <= 4 and ev["score"] < 0.85:
+        if obs_cnt <= 2 and alnum_cnt <= 4 and ev["score"] < (0.62 if has_sent_punct else 0.85):
             continue
-        if ev["score"] < 0.70:
+        if ev["score"] < (0.62 if has_sent_punct else 0.70):
             continue
         if dur < min_duration and (alnum_cnt <= 2 or (ev["score"] < 0.88 and obs_cnt <= 1)):
             continue
@@ -1441,7 +1442,7 @@ def _cache_file(
 ) -> Path:
     stat = source.stat()
     key = json.dumps([
-        "ocr11", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        "ocr12", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),
