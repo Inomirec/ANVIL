@@ -39,11 +39,32 @@ async def start_download(request: DownloadRequest) -> dict[str, Any]:
 
 #: Признаки того, что сайт требует авторизации, а не сломался.
 _COOKIE_HINTS = ("sign in", "cookies", "login required", "private video", "age")
+#: Признаки некорректного адреса (пользователь ввёл не ссылку).
+_BAD_URL_HINTS = ("is not a valid url", "unknown url type", "no host given")
+
+
+def _validate_url(raw: str) -> str:
+    url = raw.strip()
+    if not url:
+        raise HTTPException(422, "Сначала вставьте ссылку")
+    if not url.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            422,
+            f"Похоже, это не ссылка — адрес должен начинаться с http:// или https:// (введено: «{url[:60]}»)",
+        )
+    return url
 
 
 def _friendly(message: str) -> str:
-    """Переводит типовые жалобы yt-dlp на человеческий язык."""
+    """Переводит типовые жалобы yt-dlp и gallery-dl на человеческий язык."""
     lowered = message.lower()
+    if any(hint in lowered for hint in _BAD_URL_HINTS):
+        return (
+            "Похоже, указана некорректная ссылка — адрес должен начинаться с "
+            f"http:// или https://. Подробнее: {message}"
+        )
+    if "unsupported url" in lowered:
+        return f"Этот сайт или формат ссылки не поддерживается. Подробнее: {message}"
     if any(hint in lowered for hint in _COOKIE_HINTS):
         return (
             "Сайт просит авторизацию. Откройте «Настройки» → «Брать куки из браузера» "
@@ -56,8 +77,9 @@ def _friendly(message: str) -> str:
 @router.post("/resolve")
 async def resolve_link(payload: ProbeGalleryRequest) -> dict[str, Any]:
     """Готовит ссылку к предпросмотру: разбирает её и открывает поток."""
+    url = _validate_url(payload.url)
     try:
-        return await streamproxy.resolve(payload.url)
+        return await streamproxy.resolve(url)
     except (RuntimeError, ValueError, OSError) as exc:
         raise HTTPException(422, _friendly(str(exc))) from exc
 
@@ -65,22 +87,24 @@ async def resolve_link(payload: ProbeGalleryRequest) -> dict[str, Any]:
 @router.post("/probe")
 async def probe_link(payload: ProbeGalleryRequest) -> dict[str, Any]:
     """Справка по ссылке до скачивания: название, длительность, обложка."""
+    url = _validate_url(payload.url)
     try:
-        return await download.probe_url(payload.url)
+        return await download.probe_url(url)
     except (RuntimeError, ValueError, OSError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, _friendly(str(exc))) from exc
 
 
 @router.post("/gallery")
 async def probe_gallery(payload: ProbeGalleryRequest) -> dict[str, Any]:
     """Список картинок в посте — чтобы выбрать нужные до скачивания."""
+    url = _validate_url(payload.url)
     try:
-        items = await download.probe_gallery(payload.url)
+        items = await download.probe_gallery(url)
     except (RuntimeError, ValueError, OSError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, _friendly(str(exc))) from exc
     return {
-        "url": payload.url,
-        "host": download.host_of(payload.url),
+        "url": url,
+        "host": download.host_of(url),
         "items": items,
         "count": len(items),
     }

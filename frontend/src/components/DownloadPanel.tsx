@@ -121,12 +121,19 @@ interface Row {
 let nextId = 1
 const emptyRow = (url = ''): Row => ({ id: nextId++, url, start: null, end: null })
 
-/** «1:23» / «83» / «1:02:03» -> секунды. Пустая строка -> null. */
+/** Форматирует тайминг отрезка: без лишних «.00» для целых секунд. */
+function formatTrimTime(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return ''
+  const hasFraction = Math.abs(seconds - Math.round(seconds)) > 0.005
+  return timecode(seconds, hasFraction)
+}
+
+/** «1:23» / «83» / «01:10:25» -> секунды. Пустая строка -> null. */
 function parseTime(raw: string): number | null {
   const text = raw.trim().replace(',', '.')
   if (!text) return null
   const parts = text.split(':').map((part) => Number(part))
-  if (parts.some((part) => !Number.isFinite(part))) return null
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null
   return parts.reduce((total, part) => total * 60 + part, 0)
 }
 
@@ -887,7 +894,7 @@ function LinkRow({
 
       {hasSection && !editingTime && (
         <span className="flex shrink-0 items-center gap-1 rounded-lg bg-accent/15 py-0.5 pl-2 pr-1 font-mono text-[11px] text-accent-soft">
-          {timecode(row.start ?? 0, true)} → {row.end !== null ? timecode(row.end, true) : 'конец'}
+          {formatTrimTime(row.start ?? 0)} → {row.end !== null ? formatTrimTime(row.end) : 'конец'}
           <button
             type="button"
             onClick={() => onChange({ start: null, end: null })}
@@ -901,17 +908,8 @@ function LinkRow({
 
       <button
         type="button"
-        disabled={!hasUrl || disabled}
-        onClick={onPreview}
-        title="Предпросмотр с разметкой: открыть видео здесь и выбрать отрезок"
-        className={`${icon} text-ink-faint hover:bg-surface-3 hover:text-ink`}
-      >
-        <Film size={13} />
-      </button>
-      <button
-        type="button"
         onClick={() => setEditingTime((value) => !value)}
-        title="Указать тайминги вручную: 1:23 или 83, пусто — от начала или до конца"
+        title="Указать тайминги вручную: 1:23 или 01:10:25, пусто — от начала или до конца"
         className={`${icon} ${
           editingTime || hasSection
             ? 'bg-accent/15 text-accent-soft hover:bg-accent/25'
@@ -919,6 +917,15 @@ function LinkRow({
         }`}
       >
         <Scissors size={13} />
+      </button>
+      <button
+        type="button"
+        disabled={!hasUrl || disabled}
+        onClick={onPreview}
+        title="Предпросмотр с разметкой: открыть видео здесь и выбрать отрезок"
+        className={`${icon} text-ink-faint hover:bg-surface-3 hover:text-ink`}
+      >
+        <Film size={13} />
       </button>
       {galleryReady && (
         <button
@@ -952,20 +959,64 @@ function TimeField({
   value: number | null
   onChange: (value: number | null) => void
 }) {
-  const [text, setText] = useState(value === null ? '' : timecode(value, true))
+  const [text, setText] = useState(() => formatTrimTime(value))
+
+  // Если отрезок пришёл снаружи (например, из окна разметки) — обновляем поле,
+  // но не перезаписываем аккуратную запись пользователя вроде «01:10:25».
+  useEffect(() => {
+    const cur = parseTime(text)
+    if (cur === value) return
+    if (cur !== null && value !== null && Math.abs(cur - value) < 1e-3) return
+    setText(formatTrimTime(value))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      onChange(null)
+      setText('')
+      return
+    }
+    const parsed = parseTime(trimmed)
+    if (parsed === null) {
+      setText(formatTrimTime(value))
+      return
+    }
+    onChange(parsed)
+    // Сохраняем введённую пользователем форму («10:25», «01:10:25»),
+    // а голые секунды («83») аккуратно переводим в «1:23».
+    setText(trimmed.includes(':') ? trimmed : formatTrimTime(parsed))
+  }
 
   return (
     <label className="flex shrink-0 items-center gap-1 text-[11px] text-ink-faint">
       {label}
       <input
-        className="field w-[72px] py-1 text-center font-mono text-[12px]"
+        className="field w-[86px] px-2 py-1 text-left font-mono text-[12px] placeholder:text-center focus:placeholder:text-transparent"
         value={text}
         placeholder="—"
-        onChange={(event) => setText(event.target.value)}
-        onBlur={() => {
-          const parsed = parseTime(text)
-          onChange(parsed)
-          setText(parsed === null ? '' : timecode(parsed, true))
+        onChange={(event) => {
+          const next = event.target.value
+          setText(next)
+          if (!next.trim()) {
+            onChange(null)
+          } else {
+            const parsed = parseTime(next)
+            if (parsed !== null) onChange(parsed)
+          }
+        }}
+        onBlur={() => commit(text)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            commit(text)
+            event.currentTarget.blur()
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            setText(formatTrimTime(value))
+            event.currentTarget.blur()
+          }
         }}
       />
     </label>
