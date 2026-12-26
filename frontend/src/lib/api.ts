@@ -337,7 +337,7 @@ export const api = {
 
   /** Поиск текста в кадре (OCR): статус, установка, удаление, разметка, SRT и поиск. */
   ocrStatus: () => request<import('./ocr').OcrStatus>('/api/compose/ocr'),
-  ocrInstall: (languages: string[] = ['auto', 'ru'], reinstall = false) =>
+  ocrInstall: (languages: string[] = ['ru', 'en'], reinstall = false) =>
     post<Job>('/api/compose/ocr/install', { languages, reinstall }),
   ocrRemove: () => post<import('./ocr').OcrStatus>('/api/compose/ocr/remove', {}),
   ocrTimeline: (payload: {

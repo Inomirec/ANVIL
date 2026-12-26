@@ -208,6 +208,7 @@ export function ComposeTimeline({
   const addEffectLayer = useCompose((state) => state.addEffectLayer)
   const addTrack = useCompose((state) => state.addTrack)
   const removeTrack = useCompose((state) => state.removeTrack)
+  const removeTracks = useCompose((state) => state.removeTracks)
   const moveTrack = useCompose((state) => state.moveTrack)
   const renameTrack = useCompose((state) => state.renameTrack)
   const setTrackLevel = useCompose((state) => state.setTrackLevel)
@@ -238,6 +239,10 @@ export function ComposeTimeline({
 
   const [dropAt, setDropAt] = useState<number | null>(null)
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null)
+  const [selectedTracks, setSelectedTracks] = useState<string[]>([])
+  const selectedTracksRef = useRef<string[]>([])
+  selectedTracksRef.current = selectedTracks
+  const lastTrackAnchorRef = useRef<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   // Выбор формы затухания: у одного клипа или у перехода между двумя.
   const [fadeMenu, setFadeMenu] = useState<
@@ -271,8 +276,129 @@ export function ComposeTimeline({
   useEffect(() => {
     if (selected.length > 0 || selectedKeys !== null) {
       setSelectedMarkerId(null)
+      setSelectedTracks([])
     }
   }, [selected, selectedKeys])
+
+  useEffect(() => {
+    if (selectedMarkerId) setSelectedTracks([])
+  }, [selectedMarkerId])
+
+  useEffect(() => {
+    setSelectedTracks((was) => {
+      if (!was.length) return was
+      const live = new Set(tracks.map((track) => track.id))
+      const next = was.filter((id) => live.has(id))
+      return next.length === was.length ? was : next
+    })
+  }, [tracks])
+
+  const startTrackSweep = useCallback(
+    (startY: number) => {
+      const boxEl = vscroll.current
+      if (!boxEl) return
+      select([])
+      useCompose.getState().selectKeys(null)
+      setSelectedMarkerId(null)
+      setEditingMarkerId(null)
+      setSelectedTracks([])
+      const scrollBox = boxEl.getBoundingClientRect()
+      const startContentY = startY - scrollBox.top + boxEl.scrollTop
+      let lastClientY = startY
+      let moved = false
+      let scrollTimer: ReturnType<typeof setInterval> | null = null
+
+      const pick = () => {
+        const curBox = boxEl.getBoundingClientRect()
+        const curContentY = lastClientY - curBox.top + boxEl.scrollTop
+        const yMin = Math.min(startContentY, curContentY)
+        const yMax = Math.max(startContentY, curContentY)
+        const state = useCompose.getState()
+        const picked: string[] = []
+        let top = 0
+        for (const track of state.tracks) {
+          const bottom = top + heightOf(track, state.compact)
+          if (bottom > yMin + 2 && top < yMax - 2) picked.push(track.id)
+          top = bottom
+        }
+        setSelectedTracks(picked)
+      }
+
+      const stopScroll = () => {
+        if (scrollTimer) clearInterval(scrollTimer)
+        scrollTimer = null
+      }
+
+      const onMove = (event: MouseEvent) => {
+        lastClientY = event.clientY
+        if (!moved && Math.abs(event.clientY - startY) < 4) return
+        moved = true
+        pick()
+        const curBox = boxEl.getBoundingClientRect()
+        const needsScroll = event.clientY > curBox.bottom - 24 || event.clientY < curBox.top + 24
+        if (needsScroll && !scrollTimer) {
+          scrollTimer = setInterval(() => {
+            const rect = boxEl.getBoundingClientRect()
+            if (lastClientY > rect.bottom - 24) {
+              boxEl.scrollTop += Math.min(24, Math.max(4, (lastClientY - (rect.bottom - 24)) * 0.4))
+              pick()
+            } else if (lastClientY < rect.top + 24) {
+              boxEl.scrollTop -= Math.min(24, Math.max(4, (rect.top + 24 - lastClientY) * 0.4))
+              pick()
+            }
+          }, 25)
+        } else if (!needsScroll) {
+          stopScroll()
+        }
+      }
+
+      const onUp = () => {
+        stopScroll()
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+      }
+
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    },
+    [select],
+  )
+
+  const handleTrackHeadSelect = useCallback(
+    (id: string, event?: React.MouseEvent) => {
+      setActiveTrackId(id)
+      if (event && (event.ctrlKey || event.metaKey)) {
+        select([])
+        useCompose.getState().selectKeys(null)
+        setSelectedMarkerId(null)
+        lastTrackAnchorRef.current = id
+        setSelectedTracks((was) =>
+          was.includes(id) ? was.filter((item) => item !== id) : [...was, id],
+        )
+        return
+      }
+      if (event?.shiftKey) {
+        select([])
+        useCompose.getState().selectKeys(null)
+        setSelectedMarkerId(null)
+        const list = useCompose.getState().tracks
+        const anchorId = lastTrackAnchorRef.current ?? activeTrackId ?? id
+        const from = list.findIndex((track) => track.id === anchorId)
+        const to = list.findIndex((track) => track.id === id)
+        if (from >= 0 && to >= 0) {
+          const lo = Math.min(from, to)
+          const hi = Math.max(from, to)
+          setSelectedTracks(list.slice(lo, hi + 1).map((track) => track.id))
+        } else {
+          setSelectedTracks([id])
+        }
+        return
+      }
+      lastTrackAnchorRef.current = id
+      setSelectedTracks([])
+    },
+    [activeTrackId, select],
+  )
 
   useEffect(() => {
     if (!addMenuOpen) return
@@ -430,19 +556,25 @@ export function ComposeTimeline({
       if (!path) return
       const state = useCompose.getState()
       const row = rowAt(detail.at.y)
-      const track = state.tracks[row] ?? state.tracks.find((item) => item.kind === 'video')
-      if (!track) return
-      const inside = row >= 0 && row < state.tracks.length
-      const at = inside
-        ? snap(
+      const track = row >= 0 && row < state.tracks.length ? state.tracks[row] : undefined
+      const box = scroller.current?.getBoundingClientRect()
+      const overTimeline =
+        box !== undefined &&
+        detail.at.x >= box.left &&
+        detail.at.x <= box.right &&
+        detail.at.y >= box.top &&
+        detail.at.y <= box.bottom
+      const at = overTimeline
+        ? snapFrame(
             secondsAt(detail.at.x),
             magnets(state.tracks, [], state.playhead),
             (SNAP_PIXELS * 2) / state.scale,
+            state.fps,
           )
         : state.tracks
             .flatMap((item) => item.clips)
             .reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
-      onDropFile(path, Math.max(0, at), track.id, detail.at)
+      onDropFile(path, Math.max(0, at), track?.id ?? '', detail.at)
       if (detail.paths.length > 1) {
         toast(`Положен первый файл из ${detail.paths.length} — остальные перетащите по одному`, 'info')
       }
@@ -1170,6 +1302,12 @@ export function ComposeTimeline({
           state.removeMarker(markerId)
           setSelectedMarkerId(null)
           setEditingMarkerId(null)
+          return
+        }
+        const trackIds = selectedTracksRef.current
+        if (trackIds.length) {
+          state.removeTracks(trackIds)
+          setSelectedTracks([])
         }
       }
     }
@@ -1508,9 +1646,12 @@ export function ComposeTimeline({
                 removeMarker(selectedMarkerId)
                 setSelectedMarkerId(null)
                 setEditingMarkerId(null)
+              } else if (selectedTracks.length) {
+                removeTracks(selectedTracks)
+                setSelectedTracks([])
               }
             }}
-            disabled={!selected.length && !selectedMarkerId}
+            disabled={!selected.length && !selectedMarkerId && !selectedTracks.length}
           >
             <Trash2 size={14} />
           </IconButton>
@@ -1830,6 +1971,11 @@ export function ComposeTimeline({
         <div
           className="flex shrink-0 items-center justify-center overflow-hidden border-b border-r border-line-soft bg-surface px-1.5"
           style={{ width: headWidth, height: MARKER_LANE_HEIGHT + RULER_HEIGHT }}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            event.preventDefault()
+            startTrackSweep(event.clientY)
+          }}
           onContextMenu={(event) => {
             event.preventDefault()
             setTrackMenu({ x: event.clientX, y: event.clientY, id: '', where: 'empty', at: 0 })
@@ -1973,11 +2119,17 @@ export function ComposeTimeline({
           onMoveTrack={moveTrack}
           compact={compact}
           activeTrackId={activeTrackId}
-          onSelectTrack={setActiveTrackId}
+          selectedTracks={selectedTracks}
+          onSelectTrack={handleTrackHeadSelect}
+          onEmptyMouseDown={(event) => {
+            event.preventDefault()
+            startTrackSweep(event.clientY)
+          }}
           onRename={renameTrack}
           onLevel={setTrackLevel}
           onMenu={(event, id) => {
             event.preventDefault()
+            if (!selectedTracksRef.current.includes(id)) setSelectedTracks([])
             setTrackMenu({ x: event.clientX, y: event.clientY, id, where: 'head', at: 0 })
           }}
           onEmptyMenu={(event) => {
@@ -2017,11 +2169,14 @@ export function ComposeTimeline({
               key={track.id}
               className={`relative border-b border-line-soft ${
                 track.ghost ? 'bg-accent/5 outline-dashed outline-1 -outline-offset-1 outline-accent/60' : ''
+              } ${
+                selectedTracks.includes(track.id) ? 'ring-1 ring-inset ring-accent/35' : ''
               }`}
               style={{ height: heightFor(track), contain: 'layout style' }}
               onMouseDown={(event) => {
                 if (event.button !== 0) return
                 setActiveTrackId(track.id)
+                setSelectedTracks([])
                 if (event.target !== event.currentTarget) return
                 const box = canvas.current?.getBoundingClientRect()
                 if (!box) return
@@ -2232,11 +2387,13 @@ export function ComposeTimeline({
           ))}
 
           {/* Место, где дорожек ещё нет. Нажатие ставит иглу, протяжка — рамка
-              выделения, правая кнопка — меню с новыми дорожками. */}
+              выделения, бросок файла кладёт его на свободную дорожку, правая
+              кнопка — меню с новыми дорожками. */}
           <div
-            className="min-h-0 flex-1"
+            className="relative min-h-0 flex-1"
             onMouseDown={(event) => {
               if (event.button !== 0 || event.target !== event.currentTarget) return
+              setSelectedTracks([])
               drag.current = {
                 kind: 'pending',
                 fromAt: secondsAt(event.clientX),
@@ -2249,7 +2406,34 @@ export function ComposeTimeline({
               event.preventDefault()
               setTrackMenu({ x: event.clientX, y: event.clientY, id: '', where: 'empty', at: 0 })
             }}
-          />
+            onDragOver={(event) => {
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'copy'
+              setDropAt(secondsAt(event.clientX))
+            }}
+            onDragLeave={() => setDropAt(null)}
+            onDrop={(event) => {
+              event.preventDefault()
+              const path = event.dataTransfer.getData('application/x-sgh-path')
+              setDropAt(null)
+              if (!path) return
+              const at = secondsAt(event.clientX)
+              const state = useCompose.getState()
+              onDropFile(
+                path,
+                snapFrame(at, magnets(state.tracks, [], state.playhead), (SNAP_PIXELS * 2) / scale, state.fps),
+                '',
+                { x: event.clientX, y: event.clientY },
+              )
+            }}
+          >
+            {dropAt !== null && (
+              <div
+                className="pointer-events-none absolute top-0 h-full w-0.5 bg-accent"
+                style={{ left: dropAt * scale }}
+              />
+            )}
+          </div>
 
           {/* Рамка выделения */}
           {marquee && (
@@ -2414,8 +2598,16 @@ export function ComposeTimeline({
           at={trackMenu}
           where={trackMenu.where}
           trackId={trackMenu.id}
+          selectedTracks={selectedTracks}
           onClose={() => setTrackMenu(null)}
-          onRemove={() => removeTrack(trackMenu.id)}
+          onRemove={() => {
+            removeTrack(trackMenu.id)
+            setSelectedTracks((was) => was.filter((id) => id !== trackMenu.id))
+          }}
+          onRemoveSelected={() => {
+            removeTracks(selectedTracks)
+            setSelectedTracks([])
+          }}
           onAdd={addTrack}
           onFill={() => addColor('#000000', trackMenu.id, trackMenu.at)}
           onText={() => addText(trackMenu.id, trackMenu.at)}

@@ -770,13 +770,13 @@ async def speech_search(request: SpeechSearch) -> dict:
 
 
 class OcrInstallRequest(BaseModel):
-    languages: list[str] = ["auto", "ru"]
+    languages: list[str] = ["ru", "en"]
     reinstall: bool = False
 
 
 class OcrScanRequest(BaseModel):
     source: str
-    language: str = "auto"
+    language: str = "ru"
     sample_fps: float = 4.0
     region: list[float] | None = None
     min_score: float = 0.55
@@ -825,7 +825,7 @@ class OcrPiece(ComposeModel):
 
 class OcrTimelineRequest(BaseModel):
     pieces: list[OcrPiece]
-    language: str = "auto"
+    language: str = "ru"
     region: list[float] | None = None
     ignore_watermarks: bool = True
     sample_fps: float = 4.0

@@ -36,15 +36,14 @@ from .probe import MediaInfo, probe
 log = logging.getLogger(__name__)
 
 LANGUAGES: tuple[tuple[str, str], ...] = (
-    ("auto", "Авто (EN + иероглифы)"),
+    ("ru", "Русский + EN"),
     ("en", "Английский"),
-    ("ru", "Русский (кириллица + EN)"),
+    ("zh", "Китайский + EN"),
     ("ja", "Японский"),
     ("ko", "Корейский"),
-    ("zh", "Китайский"),
 )
 
-_VALID_LANGS = {code for code, _ in LANGUAGES}
+_VALID_LANGS = {code for code, _ in LANGUAGES} | {"auto"}
 
 _HANDLE_RE = re.compile(
     r"(?:@[A-Za-z0-9_.]{3,}|t\.me/|vk\.com|tiktok|instagram|youtube|www\.|\.(?:com|ru|net)\b)",
@@ -227,7 +226,7 @@ async def install(
     """Ставит RapidOCR + ONNX Runtime (на Windows с DirectML для GPU) в ``data/ocr/packages``."""
     global _installing
 
-    langs = [lang for lang in (languages or ["auto", "ru"]) if lang in _VALID_LANGS] or ["auto"]
+    langs = [lang for lang in (languages or ["ru", "en"]) if lang in _VALID_LANGS] or ["ru"]
 
     async def say(value: float, message: str) -> None:
         if report is not None:
@@ -462,10 +461,22 @@ def _consensus_event(obs: list[dict[str, Any]], f0: int, f1: int, fps: float) ->
     consensus_text = best_sample["text"].strip()
 
     matched_obs = [it for it in obs if _text_similarity(it["text"], consensus_text) >= 0.72] or obs
-    bx0 = min(it["box"][0] for it in matched_obs)
-    by0 = min(it["box"][1] for it in matched_obs)
-    bx1 = max(it["box"][2] for it in matched_obs)
-    by1 = max(it["box"][3] for it in matched_obs)
+    box_obs = matched_obs
+    if len(matched_obs) >= 4:
+        med_h = _median([float(max(1, it["box"][3] - it["box"][1])) for it in matched_obs])
+        med_w = _median([float(max(1, it["box"][2] - it["box"][0])) for it in matched_obs])
+        filtered = [
+            it
+            for it in matched_obs
+            if (it["box"][3] - it["box"][1]) <= med_h * 1.25
+            and (it["box"][2] - it["box"][0]) <= med_w * 1.25
+        ]
+        if filtered:
+            box_obs = filtered
+    bx0 = min(it["box"][0] for it in box_obs)
+    by0 = min(it["box"][1] for it in box_obs)
+    bx1 = max(it["box"][2] for it in box_obs)
+    by1 = max(it["box"][3] for it in box_obs)
 
     mid_target = (f0 + f1) / 2
     mid_item = min(matched_obs, key=lambda it: abs(it["frame"] - mid_target))
@@ -1037,12 +1048,25 @@ def build_draft_project(
                     l_cover = max(5 * k, base_cover * k * l_ratio)
         rw, rh = _measure_text_ffmpeg(font_path, text, l_px)
 
-        if cover_mode in ("retouch", "blur"):
-            # Перекрытие эффектом — строго по рамке оригинального текста (+ небольшой запас)
-            ox0 = max(2.0, ex0 - l_cover)
-            ox1 = min(W - 2.0, ex1 + l_cover)
-            oy0 = max(2.0, ey0 - l_cover)
-            oy1 = min(H - 2.0, ey1 + l_cover * 1.2)
+        if cover_mode == "retouch":
+            # Детектор уже добавляет вертикальный запас вокруг букв, поэтому
+            # для ретуши берём минимальные отступы — так delogo не раздувается по высоте.
+            rx = max(2.0 * k, min(6.0 * k, l_cover * 0.4))
+            ry = 0.0 if (ey1 - ey0) > 55.0 * k and int(ev.get("lines") or 1) == 1 else max(1.0 * k, min(2.5 * k, l_cover * 0.16))
+            ox0 = max(2.0, ex0 - rx)
+            ox1 = min(W - 2.0, ex1 + rx)
+            oy0 = max(2.0, ey0 - ry)
+            oy1 = min(H - 2.0, ey1 + ry)
+            x0, y0, x1, y1 = ox0, oy0, ox1, oy1
+            tx = max(0.05, min(0.95, (ex0 + ex1) / 2 / W))
+            ty = max(0.05, min(0.95, (ey0 + ey1) / 2 / H))
+        elif cover_mode == "blur":
+            bx = l_cover * 0.65
+            by = l_cover * 0.5
+            ox0 = max(2.0, ex0 - bx)
+            ox1 = min(W - 2.0, ex1 + bx)
+            oy0 = max(2.0, ey0 - by)
+            oy1 = min(H - 2.0, ey1 + by)
             x0, y0, x1, y1 = ox0, oy0, ox1, oy1
             tx = max(0.05, min(0.95, (ex0 + ex1) / 2 / W))
             ty = max(0.05, min(0.95, (ey0 + ey1) / 2 / H))
@@ -1334,9 +1358,9 @@ async def run_scan(
 ) -> dict[str, Any]:
     """Выполняет установку (при необходимости) и OCR-сканирование внутри задачи очереди."""
     try:
-        lang = str(options.get("language") or "auto")
+        lang = str(options.get("language") or "ru")
         if lang not in _VALID_LANGS:
-            lang = "auto"
+            lang = "ru"
         auto_install = bool(options.get("auto_install", True))
         sample_fps = float(options.get("sample_fps", 4.0))
         region = options.get("region")
@@ -1351,7 +1375,7 @@ async def run_scan(
             async def _inst_report(v: float, msg: str) -> None:
                 ctx.progress(0.35 * v, msg)
 
-            install_langs = ["auto", lang] if lang != "auto" else ["auto"]
+            install_langs = ["ru", lang] if lang != "ru" else ["ru"]
             await install(_inst_report, install_langs, ctx=ctx)
             base_progress = 0.35
 
@@ -1483,9 +1507,9 @@ async def start_scan(
     force: bool = False,
 ) -> tuple[dict[str, Any] | None, Any, asyncio.Future | None]:
     """Возвращает (cached_result, job, waiting_future) для /api/compose/ocr/scan."""
-    lang = str(options.get("language") or "auto")
+    lang = str(options.get("language") or "ru")
     if lang not in _VALID_LANGS:
-        lang = "auto"
+        lang = "ru"
     sample_fps = float(options.get("sample_fps", 4.0))
     region = options.get("region")
     min_score = float(options.get("min_score", 0.55))

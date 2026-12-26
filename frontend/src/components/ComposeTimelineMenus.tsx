@@ -194,8 +194,10 @@ export function TrackMenu({
   where,
   trackId,
   tracks,
+  selectedTracks,
   onClose,
   onRemove,
+  onRemoveSelected,
   onAdd,
   onFill,
   onText,
@@ -206,8 +208,10 @@ export function TrackMenu({
   where: 'lane' | 'head' | 'empty'
   trackId: string
   tracks: ComposeTrack[]
+  selectedTracks?: string[]
   onClose: () => void
   onRemove: () => void
+  onRemoveSelected?: () => void
   onAdd: (kind: 'video' | 'audio') => void
   onFill: () => void
   onText: () => void
@@ -229,11 +233,15 @@ export function TrackMenu({
 
   const track = tracks.find((item) => item.id === trackId)
   if (!track && where !== 'empty') return null
-  // Последнюю дорожку своего вида убрать нельзя: класть файлы стало бы некуда.
-  // Не даём снять самую последнюю дорожку: на пустом таймлайне некуда было бы
-  // положить файл. Последнюю звуковую или последнюю видео — можно: бывает
-  // монтаж из одного только видео или одного только звука.
-  const alone = tracks.length <= 1
+  const batchIds =
+    selectedTracks && selectedTracks.length > 1 && track && selectedTracks.includes(track.id)
+      ? selectedTracks
+      : null
+  const batchClips = batchIds
+    ? tracks
+        .filter((item) => batchIds.includes(item.id))
+        .reduce((sum, item) => sum + item.clips.length, 0)
+    : 0
 
   const item = (label: string, action: () => void, disabled = false) => (
     <button
@@ -300,13 +308,19 @@ export function TrackMenu({
             () => useCompose.getState().select(track.clips.map((clip) => clip.id)),
             !track.clips.length,
           )}
-          {item(
-            track.clips.length
-              ? `Удалить дорожку и всё на ней (${track.clips.length})`
-              : 'Удалить дорожку',
-            onRemove,
-            alone,
-          )}
+          {batchIds && onRemoveSelected
+            ? item(
+                batchClips
+                  ? `Удалить выбранные дорожки (${batchIds.length}, клипов: ${batchClips})`
+                  : `Удалить выбранные дорожки (${batchIds.length})`,
+                onRemoveSelected,
+              )
+            : item(
+                track.clips.length
+                  ? `Удалить дорожку и всё на ней (${track.clips.length})`
+                  : 'Удалить дорожку',
+                onRemove,
+              )}
         </>
       )}
     </div>

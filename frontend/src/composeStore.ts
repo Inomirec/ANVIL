@@ -953,6 +953,7 @@ interface State extends Saved {
   /** Клип отпустили: пустая призрачная дорожка исчезает, занятая остаётся. */
   closeGhostTracks: () => void
   removeTrack: (id: string) => void
+  removeTracks: (ids: string[]) => void
   /** Переставляет дорожку выше или ниже соседней того же вида. */
   moveTrack: (id: string, to: number) => void
   renameTrack: (id: string, name: string) => void
@@ -1112,7 +1113,7 @@ function normalize(input: unknown): Saved {
   const empty = emptyProject()
   try {
     const data = input as Saved
-    if (!data || !Array.isArray(data.tracks) || !data.tracks.length) return empty
+    if (!data || !Array.isArray(data.tracks)) return empty
     const tracks = data.tracks.map((track) => ({
       ...track,
       // Дорожки прежних версий не знали про свой уровень.
@@ -1916,18 +1917,32 @@ export const useCompose = create<State>((set, get) => ({
     const id = nextId()
     set((state) => {
       // Звук ложится на звуковую дорожку, картинки и видео — на видеодорожку,
-      // даже если бросили мимо: на чужой дорожке клип всё равно не прозвучит
-      // и не покажется, а искать причину человек будет долго.
+      // даже если бросили мимо или на пустое место: на чужой дорожке клип всё
+      // равно не прозвучит и не покажется. Если подходящей дорожки нет — заводим её сами.
       const wanted = clip.kind === 'audio' ? 'audio' : 'video'
-      const asked = state.tracks.find((track) => track.id === trackId)
-      const target =
+      const asked = trackId ? state.tracks.find((track) => track.id === trackId) : undefined
+      const end = clip.start + clip.duration
+      const isFree = (track: ComposeTrack) =>
+        !track.clips.some((item) => item.start < end - 1e-6 && item.start + item.duration > clip.start + 1e-6)
+      const matching = state.tracks.filter((track) => track.kind === wanted)
+      const freePick =
+        wanted === 'video'
+          ? [...matching].reverse().find(isFree)
+          : matching.find(isFree)
+      let nextTracks = state.tracks
+      let target =
         asked && asked.kind === wanted
           ? asked
-          : state.tracks.find((track) => track.kind === wanted) ?? state.tracks[0]
+          : freePick ?? matching[0]
+      if (!target && nextTracks.length < MAX_TRACKS) {
+        target = { id: nextId(), kind: wanted, clips: [], level: 1 }
+        nextTracks = wanted === 'video' ? [target, ...nextTracks] : [...nextTracks, target]
+      }
+      if (!target) return state
       return {
         tracks: settle(
-          state.tracks.map((track) =>
-            track.id === target?.id
+          nextTracks.map((track) =>
+            track.id === target!.id
               ? { ...track, clips: [...track.clips, { ...clip, id }] }
               : track,
           ),
@@ -2179,10 +2194,25 @@ export const useCompose = create<State>((set, get) => ({
     const videoId = nextId()
     const audioId = nextId()
     set((state) => {
-      const videoTrack =
-        state.tracks.find((track) => track.id === trackId && track.kind === 'video') ??
-        state.tracks.find((track) => track.kind === 'video')
-      const audioTrack = state.tracks.find((track) => track.kind === 'audio')
+      const end = video.start + video.duration
+      const isFree = (track: ComposeTrack) =>
+        !track.clips.some((item) => item.start < end - 1e-6 && item.start + item.duration > video.start + 1e-6)
+      let nextTracks = [...state.tracks]
+      const videoMatches = nextTracks.filter((track) => track.kind === 'video')
+      let videoTrack =
+        (trackId ? nextTracks.find((track) => track.id === trackId && track.kind === 'video') : undefined) ??
+        [...videoMatches].reverse().find(isFree) ??
+        videoMatches[0]
+      if (!videoTrack && nextTracks.length < MAX_TRACKS) {
+        videoTrack = { id: nextId(), kind: 'video', clips: [], level: 1 }
+        nextTracks = [videoTrack, ...nextTracks]
+      }
+      const audioMatches = nextTracks.filter((track) => track.kind === 'audio')
+      let audioTrack = audioMatches.find(isFree) ?? audioMatches[0]
+      if (!audioTrack && nextTracks.length < MAX_TRACKS) {
+        audioTrack = { id: nextId(), kind: 'audio', clips: [], level: 1 }
+        nextTracks = [...nextTracks, audioTrack]
+      }
       const sound: ComposeClip = {
         ...video,
         id: audioId,
@@ -2192,9 +2222,9 @@ export const useCompose = create<State>((set, get) => ({
         // иначе одна и та же дорожка попала бы в сборку дважды.
       }
       return {
-        tracks: settle(state.tracks.map((track) => {
+        tracks: settle(nextTracks.map((track) => {
           if (track.id === videoTrack?.id) {
-            const clip: ComposeClip = { ...video, id: videoId, groupId, muted: true }
+            const clip: ComposeClip = { ...video, id: videoId, groupId, muted: Boolean(audioTrack) }
             return { ...track, clips: [...track.clips, clip] }
           }
           if (track.id === audioTrack?.id) {
@@ -2440,21 +2470,37 @@ export const useCompose = create<State>((set, get) => ({
   /**
    * Убирает дорожку вместе с тем, что на ней лежит.
    *
-   * Убрать можно любую, в том числе последнюю звуковую или последнюю
-   * видеодорожку: бывает монтаж из одного только видео или одного только
-   * звука, и лишняя пустая дорожка там только мешает. Не даём снять лишь
-   * самую последнюю — на пустом таймлайне некуда было бы положить файл.
+   * Убрать можно любую дорожку, вплоть до последней: при добавлении файла,
+   * надписи или заливки программа сама заведёт нужную дорожку.
    */
   removeTrack(id) {
     get().mark()
     set((state) => {
-      if (state.tracks.length <= 1) return state
       const going = state.tracks.find((track) => track.id === id)
       if (!going) return state
       const gone = going.clips.map((clip) => clip.id)
       return {
         tracks: state.tracks.filter((track) => track.id !== id),
         selected: state.selected.filter((clip) => !gone.includes(clip)),
+        trackFx: state.trackFx === id ? null : state.trackFx,
+      }
+    })
+    save(get())
+  },
+
+  /** Убирает сразу несколько выбранных дорожек одним шагом отмены. */
+  removeTracks(ids) {
+    if (!ids.length) return
+    const drop = new Set(ids)
+    get().mark()
+    set((state) => {
+      const going = state.tracks.filter((track) => drop.has(track.id))
+      if (!going.length) return state
+      const gone = new Set(going.flatMap((track) => track.clips.map((clip) => clip.id)))
+      return {
+        tracks: state.tracks.filter((track) => !drop.has(track.id)),
+        selected: state.selected.filter((clip) => !gone.has(clip)),
+        trackFx: state.trackFx && drop.has(state.trackFx) ? null : state.trackFx,
       }
     })
     save(get())
@@ -3548,7 +3594,8 @@ function freeVideoTrack(
     .slice(0, from + 1)
     .reverse()
     .find((track) => track.kind === 'video' && free(track))
-  if (found || !asked || state.tracks.length >= MAX_TRACKS) return { target: found ?? asked, created: false }
+  if (found) return { target: found, created: false }
+  if (state.tracks.length >= MAX_TRACKS) return { target: asked, created: false }
   state.mark()
   const target: ComposeTrack = { id: nextId(), kind: 'video', clips: [], level: 1 }
   useCompose.setState({ tracks: [target, ...state.tracks] })

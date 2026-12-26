@@ -484,6 +484,10 @@ export async function addOcrToTimeline(options: {
   const cjk = mapped.some((item) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(item.ev.text))
   const padX = (14 * k) / frameW
   const padY = (14 * k) / frameH
+  const blurPadX = (8 * k) / frameW
+  const blurPadY = (6 * k) / frameH
+  const retPadX = (5 * k) / frameW
+  const retPadYSmall = (2 * k) / frameH
 
   const textLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
   const overlayLanes: { name: string; clips: Partial<ComposeClip>[] }[] = []
@@ -505,8 +509,8 @@ export async function addOcrToTimeline(options: {
       const py0 = Math.max(0, item.y0 - padY)
       const px1 = Math.min(1, item.x1 + padX)
       const py1 = Math.min(1, item.y1 + padY * 1.2)
-      const cx = (px0 + px1) / 2
-      const cy = (py0 + py1) / 2
+      const cx = options.coverMode === 'solid' ? (px0 + px1) / 2 : (item.x0 + item.x1) / 2
+      const cy = options.coverMode === 'solid' ? (py0 + py1) / 2 : (item.y0 + item.y1) / 2
       const size = Math.max(0.01, px1 - px0)
       const sizeY = Math.max(0.01, py1 - py0)
       // Единая привязка границ реплики к сетке кадров: текст и парное перекрытие
@@ -555,23 +559,34 @@ export async function addOcrToTimeline(options: {
           opacity: 1,
         })
       } else if (options.coverMode === 'blur') {
+        const bx0 = Math.max(0, item.x0 - blurPadX)
+        const by0 = Math.max(0, item.y0 - blurPadY)
+        const bx1 = Math.min(1, item.x1 + blurPadX)
+        const by1 = Math.min(1, item.y1 + blurPadY)
         oClips.push({
           kind: 'effect',
           name: 'Размытие',
           start,
           duration,
-          x: cx,
-          y: cy,
-          size,
-          sizeY,
+          x: (bx0 + bx1) / 2,
+          y: (by0 + by1) / 2,
+          size: Math.max(0.01, bx1 - bx0),
+          sizeY: Math.max(0.01, by1 - by0),
           opacity: 1,
           effects: [{ id: newFxId(), type: 'blur', on: true, params: { strength: 14 } }],
         })
       } else if (options.coverMode === 'retouch') {
-        const dlLeft = Math.round(Math.max(0, Math.min(99, px0 * 100)) * 100) / 100
-        const dlTop = Math.round(Math.max(0, Math.min(99, py0 * 100)) * 100) / 100
-        const dlW = Math.round(Math.max(1, Math.min(100 - dlLeft, (px1 - px0) * 100)) * 100) / 100
-        const dlH = Math.round(Math.max(1, Math.min(100 - dlTop, (py1 - py0) * 100)) * 100) / 100
+        // Детектор текста уже включает вертикальный запас вокруг букв: берём
+        // минимальный отступ, чтобы ретушь не захватывала лишний фон сверху и снизу.
+        const retPadY = itemLines === 1 && item.bh > (55 * k) / frameH ? 0 : retPadYSmall
+        const rx0 = Math.max(0, item.x0 - retPadX)
+        const ry0 = Math.max(0, item.y0 - retPadY)
+        const rx1 = Math.min(1, item.x1 + retPadX)
+        const ry1 = Math.min(1, item.y1 + retPadY)
+        const dlLeft = Math.round(Math.max(0, Math.min(99, rx0 * 100)) * 100) / 100
+        const dlTop = Math.round(Math.max(0, Math.min(99, ry0 * 100)) * 100) / 100
+        const dlW = Math.round(Math.max(1, Math.min(100 - dlLeft, (rx1 - rx0) * 100)) * 100) / 100
+        const dlH = Math.round(Math.max(1, Math.min(100 - dlTop, (ry1 - ry0) * 100)) * 100) / 100
         oClips.push({
           kind: 'effect',
           name: 'Ретушь',

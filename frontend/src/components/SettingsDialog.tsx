@@ -1328,7 +1328,7 @@ function OcrPicker() {
 
   async function install(reinstall = false) {
     try {
-      await api.ocrInstall(['auto', 'ru'], reinstall)
+      await api.ocrInstall(['ru', 'en'], reinstall)
     } catch (error) {
       toast((error as Error).message, 'error')
     }

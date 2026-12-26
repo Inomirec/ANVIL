@@ -62,7 +62,10 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
   useCompose((state) => state.width)
   useCompose((state) => state.height)
 
-  const [language, setLanguage] = useState<string>(() => readStored<string>(LANG_KEY, 'auto'))
+  const [language, setLanguage] = useState<string>(() => {
+    const saved = readStored<string>(LANG_KEY, 'ru')
+    return saved === 'auto' ? 'ru' : saved
+  })
   const [chosenTrack, setChosenTrack] = useState<string | null>(null)
   const [regionMode, setRegionMode] = useState<RegionMode>(() =>
     readStored<RegionMode>(REGION_KEY, 'bottom', ['bottom', 'top', 'full']),
@@ -143,7 +146,12 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
               value={language}
               options={status.languages.map((item) => ({
                 ...item,
-                short: item.value === 'auto' ? 'Авто' : undefined,
+                short:
+                  item.value === 'ru'
+                    ? 'RU + EN'
+                    : item.value === 'zh'
+                      ? 'ZH + EN'
+                      : undefined,
               }))}
               onChange={(val) => {
                 setLanguage(val)

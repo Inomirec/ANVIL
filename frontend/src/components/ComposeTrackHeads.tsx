@@ -48,9 +48,11 @@ export function TrackHeads({
   onLevel,
   onMenu,
   onEmptyMenu,
+  onEmptyMouseDown,
   onMoveTrack,
   compact,
   activeTrackId,
+  selectedTracks = [],
   onSelectTrack,
 }: {
   tracks: ComposeTrack[]
@@ -61,9 +63,11 @@ export function TrackHeads({
   onLevel: (id: string, level: number) => void
   onMenu: (event: React.MouseEvent, id: string) => void
   onEmptyMenu: (event: React.MouseEvent) => void
+  onEmptyMouseDown?: (event: React.MouseEvent) => void
   onMoveTrack: (id: string, to: number) => void
   activeTrackId?: string | null
-  onSelectTrack?: (id: string) => void
+  selectedTracks?: string[]
+  onSelectTrack?: (id: string, event?: React.MouseEvent) => void
 }) {
   const updateTrack = useCompose((state) => state.updateTrack)
   const trackFx = useCompose((state) => state.trackFx)
@@ -197,6 +201,11 @@ export function TrackHeads({
     <div
       className="relative min-h-full shrink-0 border-r border-line bg-surface"
       style={{ width }}
+      onMouseDown={(event) => {
+        if (event.button === 0 && event.target === event.currentTarget) {
+          onEmptyMouseDown?.(event)
+        }
+      }}
       onContextMenu={(event) => {
         // Пустое место под дорожками — меню новых дорожек.
         if (event.target === event.currentTarget) onEmptyMenu(event)
@@ -211,13 +220,18 @@ export function TrackHeads({
         const narrow = heightOf(track, compact) < 56
         const withLevel = width >= (narrow ? LEVEL_NARROW_FROM : LEVEL_FROM)
         const active = activeTrackId === track.id
+        const picked = selectedTracks.includes(track.id)
         const editing = editingId === track.id
         const defaultName = track.kind === 'audio' ? 'Звук' : 'Видео'
         return (
           <div
             key={track.id}
             className={`relative flex cursor-grab items-center gap-1.5 overflow-hidden border-b border-line-soft pr-1.5 transition-colors active:cursor-grabbing ${
-              active ? 'bg-black/10 shadow-[inset_0_1px_3px_rgba(0,0,0,0.28)] ring-1 ring-inset ring-black/20' : ''
+              picked
+                ? 'bg-accent/18 ring-1 ring-inset ring-accent/55'
+                : active
+                  ? 'bg-black/10 shadow-[inset_0_1px_3px_rgba(0,0,0,0.28)] ring-1 ring-inset ring-black/20'
+                  : ''
             } ${
               dragging === track.id || track.ghost ? 'opacity-50' : ''
             } ${
@@ -229,10 +243,15 @@ export function TrackHeads({
             onContextMenu={(event) => onMenu(event, track.id)}
             // Переставляют дорожку, потянув за любое место колонки: за номер,
             // за название, за пустоту рядом. Ползунок уровня — не в счёт.
-            title="Потяните вверх или вниз, чтобы переставить дорожку"
+            title="Потяните вверх или вниз, чтобы переставить дорожку · Ctrl/Shift + клик — выбрать несколько"
             onMouseDown={(event) => {
               if (event.button !== 0) return
-              onSelectTrack?.(track.id)
+              if (event.ctrlKey || event.metaKey || event.shiftKey) {
+                event.preventDefault()
+                onSelectTrack?.(track.id, event)
+                return
+              }
+              onSelectTrack?.(track.id, event)
               const target = event.target as HTMLElement
               if (target instanceof HTMLInputElement && target.type === 'range') return
               if (target instanceof HTMLInputElement) return
