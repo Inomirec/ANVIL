@@ -482,6 +482,9 @@ export function ComposeTab() {
   const lastNonPlayheadKeyRef = useRef<unknown[]>([])
   const lastScrubAtRef = useRef(0)
   const lastRenderedWidthRef = useRef(0)
+  const frameAtRef = useRef<number | null>(null)
+  const wasPlayingRef = useRef(false)
+  const [holdVideo, setHoldVideo] = useState(false)
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const decodedFrameRef = useRef<HTMLImageElement | null>(null)
@@ -512,6 +515,8 @@ export function ComposeTab() {
   useEffect(() => {
     const liveSwitched = liveTextId !== prevLiveIdRef.current
     prevLiveIdRef.current = liveTextId
+    const stoppedPlayback = wasPlayingRef.current && !player.playing
+    wasPlayingRef.current = player.playing
     const now = performance.now()
     const nonPlayhead = [clips, tracks, player.playing, player.quality, liveTextId, width, height, fps, refresh, cropping, masking, compare]
     const otherChanged =
@@ -537,11 +542,27 @@ export function ComposeTab() {
       pending.current?.abort()
       inFlightRef.current = false
       dirtyRef.current = false
-      if (!clips) {
+      if (player.playing) {
+        // Пока идёт видео, статичный кадр `frameUrl` устаревает — держим
+        // последний кадр видео после паузы/конца ролика, пока не придёт новый
+        // кадр для новой позиции иглы, чтобы старый кадр не мелькал.
+        setHoldVideo(true)
+      } else {
+        setHoldVideo(false)
+        frameAtRef.current = null
         setFrameUrl(null)
         setRenderedForLiveId(null)
       }
       return
+    }
+
+    if (
+      stoppedPlayback &&
+      frameAtRef.current !== null &&
+      Math.abs(frameAtRef.current - playhead) < 1e-3
+    ) {
+      // Нажали «Стоп» с откатом на исходную точку: `frameUrl` уже от неё.
+      setHoldVideo(false)
     }
 
     const requestFrame = (forceFullQuality: boolean) => {
@@ -610,6 +631,8 @@ export function ComposeTab() {
         inFlightRef.current = false
         dirtyRef.current = false
         setSlowFrame(false)
+        frameAtRef.current = at
+        setHoldVideo(false)
         setFrameUrl((old) => {
           if (old) URL.revokeObjectURL(old)
           return null
@@ -681,6 +704,8 @@ export function ComposeTab() {
           decodedFrameRef.current = decodedMain
           decodedRawRef.current = decodedPlain
           lastRenderedWidthRef.current = stillWidth
+          frameAtRef.current = at
+          setHoldVideo(false)
           setFrameUrl((old) => {
             if (old) requestAnimationFrame(() => requestAnimationFrame(() => URL.revokeObjectURL(old)))
             return nextUrl
@@ -695,6 +720,7 @@ export function ComposeTab() {
         })
         .catch((error: Error) => {
           if (error.name === 'AbortError') return
+          setHoldVideo(false)
           setFrameError(error.message)
         })
         .finally(() => {
@@ -739,7 +765,7 @@ export function ComposeTab() {
         else dirtyRef.current = true
       }, 150)
     } else {
-      // Правки клипов, эффектов, масок или переключение живого текста:
+      // Правки клипов, эффектов, масок или выход из воспроизведения:
       // сбрасываем устаревший запрос и просим свежий кадр полного качества.
       editTimerRef.current = setTimeout(() => {
         editTimerRef.current = null
@@ -747,7 +773,7 @@ export function ComposeTab() {
         inFlightRef.current = false
         dirtyRef.current = false
         requestFrame(true)
-      }, liveSwitched ? 0 : 40)
+      }, liveSwitched || stoppedPlayback ? 0 : 40)
     }
     // Размер кадра тоже: без него после смены формы окно показывало кадр
     // прежней формы, пока не сдвинешь иглу.
@@ -761,6 +787,8 @@ export function ComposeTab() {
   useEffect(() => {
     decodedFrameRef.current = null
     decodedRawRef.current = null
+    frameAtRef.current = null
+    setHoldVideo(false)
     setFrameUrl((old) => {
       if (old) URL.revokeObjectURL(old)
       return null
@@ -1384,7 +1412,9 @@ export function ComposeTab() {
                     key={index}
                     ref={ref}
                     className={`absolute inset-0 h-full w-full object-fill ${
-                      player.playing && player.shown === index ? '' : 'pointer-events-none opacity-0'
+                      (player.playing || holdVideo) && player.shown === index
+                        ? ''
+                        : 'pointer-events-none opacity-0'
                     }`}
                     muted
                     playsInline
@@ -1393,7 +1423,7 @@ export function ComposeTab() {
                     }}
                   />
                 ))}
-                {!player.playing && frameUrl && (
+                {!player.playing && !holdVideo && frameUrl && (
                   // Во весь кадр без полей: размер картинки чётный и чуть
                   // расходится с формой кадра, и при вписывании снизу
                   // оставалась чёрная полоса, которой в файле нет.
@@ -1401,7 +1431,7 @@ export function ComposeTab() {
                 )}
                 {/* Сравнение: левая половина — без эффектов, правая — с ними
                     (и на остановленном кадре, и во время воспроизведения). */}
-                {!player.playing && compare && frameUrl && rawUrl && (
+                {!player.playing && !holdVideo && compare && frameUrl && rawUrl && (
                   <>
                     <img
                       src={rawUrl}
