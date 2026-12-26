@@ -410,10 +410,45 @@ export function DownloadPanel() {
 
   return (
     <div className="flex h-full min-h-0">
-      {/* Слева — ссылки и картинки, справа — настройки и кнопка.
-          Так же устроена медиатека, и кнопка «Скачать» перестаёт
-          ездить по экрану при прокрутке. */}
-      <div className="min-w-0 flex-1 space-y-5 overflow-y-auto px-6 py-6">
+      {/* Слева — закреплённые сверху кнопки и прокручиваемый список ссылок,
+          справа — настройки и кнопка «Скачать». */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="shrink-0 px-6 pb-3 pt-5">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void pasteFromClipboard()}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line-soft bg-surface-2 py-1.5 text-[12px] text-ink-soft transition-colors hover:border-line hover:bg-surface-3 hover:text-ink"
+            >
+              <ClipboardPaste size={13} />
+              Вставить из буфера
+            </button>
+            <button
+              type="button"
+              onClick={() => setRows((current) => [...current, emptyRow()])}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line-soft bg-surface-2 py-1.5 text-[12px] text-ink-soft transition-colors hover:border-line hover:bg-surface-3 hover:text-ink"
+            >
+              <Plus size={13} />
+              Новая ссылка
+            </button>
+            <button
+              type="button"
+              disabled={!filled.length && rows.length < 2}
+              onClick={() => {
+                setRows([emptyRow()])
+                setGallery(null)
+                setPicked([])
+              }}
+              title="Стереть все ссылки"
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-line-soft bg-surface-2 px-3 py-1.5 text-[12px] text-ink-dim transition-colors hover:border-danger/50 hover:bg-surface-3 hover:text-danger disabled:opacity-35 disabled:hover:border-line-soft disabled:hover:bg-surface-2 disabled:hover:text-ink-dim"
+            >
+              <Eraser size={13} />
+              Очистить
+            </button>
+          </div>
+        </div>
+
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 pb-6 pt-1">
       {/* Список ссылок */}
       <div className="space-y-2">
         {rows.map((row, index) => (
@@ -434,39 +469,6 @@ export function DownloadPanel() {
             probing={probing}
           />
         ))}
-
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void pasteFromClipboard()}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-line py-2 text-[12px] text-ink-dim transition-colors hover:border-ink-faint hover:text-ink"
-          >
-            <ClipboardPaste size={13} />
-            Вставить из буфера
-          </button>
-          <button
-            type="button"
-            onClick={() => setRows((current) => [...current, emptyRow()])}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-line py-2 text-[12px] text-ink-faint transition-colors hover:text-ink-dim"
-          >
-            <Plus size={13} />
-            Новая ссылка
-          </button>
-          <button
-            type="button"
-            disabled={!filled.length && rows.length < 2}
-            onClick={() => {
-              setRows([emptyRow()])
-              setGallery(null)
-              setPicked([])
-            }}
-            title="Стереть все ссылки"
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-line px-3 py-2 text-[12px] text-ink-faint transition-colors hover:border-danger/50 hover:text-danger disabled:opacity-35 disabled:hover:border-line disabled:hover:text-ink-faint"
-          >
-            <Eraser size={13} />
-            Очистить
-          </button>
-        </div>
       </div>
 
       {gallery && (
@@ -544,6 +546,7 @@ export function DownloadPanel() {
         </div>
       )}
 
+      </div>
       </div>
 
       <QuietHints>
