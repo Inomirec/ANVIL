@@ -38,16 +38,20 @@ def segments_to_transcript(segments: Iterable[Any]) -> dict[str, Any]:
         seg_words: list[dict[str, Any]] = []
 
         if tokens and len(tokens) == len(timestamps):
+            new_word = True
             for raw_tok, rel_t in zip(tokens, timestamps):
-                piece = str(raw_tok or "")
+                piece = str(raw_tok or "").replace("▁", " ")
                 clean = piece.strip()
                 if not clean:
+                    if piece:
+                        new_word = True
                     continue
                 abs_t = min(seg_end, max(seg_start, seg_start + float(rel_t or 0.0)))
-                if piece.startswith(" ") or not seg_words:
+                if new_word or piece.startswith(" ") or not seg_words:
                     seg_words.append({"word": clean, "start": abs_t, "end": seg_end})
                 else:
                     seg_words[-1]["word"] += clean
+                new_word = piece.endswith(" ")
 
         if not seg_words:
             parts = text.split()

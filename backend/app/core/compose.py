@@ -1935,14 +1935,22 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
     for number, (first, last) in enumerate(zip(edges, edges[1:])):
         state = clip.model_copy(deep=True)
         state.id = f"{clip.id}s{number}"
-        shown = {
+        shown_indices = [
             index for index, item in enumerate(clip.highlights) if _shown(item, first, last, fps)
-        }
-        state.highlights = [
-            item for index, item in enumerate(clip.highlights) if index in shown
         ]
+        # Пересчитываем индексы меток под отфильтрованный список `state.highlights`:
+        # иначе после 1-го слова `mark.index` оказывался >= len(state.highlights),
+        # и все слова кроме первого оставались без подсветки.
+        remap = {old_idx: new_idx for new_idx, old_idx in enumerate(shown_indices)}
+        state.highlights = [clip.highlights[index] for index in shown_indices]
         state.highlight_marks = (
-            [] if has_rich_text(state) else [mark for mark in marks if mark.index in shown]
+            []
+            if has_rich_text(state)
+            else [
+                mark.model_copy(update={"index": remap[mark.index]})
+                for mark in marks
+                if mark.index in remap
+            ]
         )
         pieces.append(state)
     images = [_text_target(state, width, height) for state in pieces]
@@ -1950,7 +1958,7 @@ async def _render_text_states(clip: ComposeClip, width: int, height: int, fps: f
         (image, last - first) for image, (first, last) in zip(images, zip(edges, edges[1:]))
     ]
 
-    stamp = json.dumps(["v2", rate(fps), [(str(path), count) for path, count in states]])
+    stamp = json.dumps(["v3", rate(fps), [(str(path), count) for path, count in states]])
     folder = paths.data_dir() / "texts"
     target = folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.mkv"
     if target.exists():
@@ -2027,7 +2035,7 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v5", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v6", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
