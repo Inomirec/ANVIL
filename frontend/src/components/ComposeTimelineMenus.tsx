@@ -269,6 +269,11 @@ export function TrackMenu({
           {/* На звуковой дорожке надписи и заливке не место — они лягут на
               видеодорожку, в то же время. */}
           {item('Вставить', () => onPaste?.(), !onPaste)}
+          {item(
+            'Выделить всё на этом слое',
+            () => useCompose.getState().select(track.clips.map((clip) => clip.id)),
+            !track.clips.length,
+          )}
           {/* Всё, что идёт от иглы и дальше, на всех дорожках, — чтобы
               разом подвинуть хвост монтажа. Клип, на котором стоит игла,
               тоже: он часть этого хвоста. */}
@@ -290,6 +295,11 @@ export function TrackMenu({
           {item('Добавить видеодорожку', () => onAdd('video'), tracks.length >= MAX_TRACKS)}
           {item('Добавить звуковую дорожку', () => onAdd('audio'), tracks.length >= MAX_TRACKS)}
           <div className="my-1 h-px bg-line-soft" />
+          {item(
+            'Выделить всё на этом слое',
+            () => useCompose.getState().select(track.clips.map((clip) => clip.id)),
+            !track.clips.length,
+          )}
           {item(
             track.clips.length
               ? `Удалить дорожку и всё на ней (${track.clips.length})`
@@ -319,7 +329,8 @@ export function ClipMenu({
 }) {
   const state = useCompose()
   const { box, place } = useMenuPlace(at)
-  const clip = state.tracks.flatMap((track) => track.clips).find((item) => item.id === clipId)
+  const ownerTrack = state.tracks.find((track) => track.clips.some((item) => item.id === clipId))
+  const clip = ownerTrack?.clips.find((item) => item.id === clipId)
   const many = state.selected.length > 1
   const speech = useSpeech()
 
@@ -370,6 +381,18 @@ export function ClipMenu({
         ? item('Убрать группу', 'U', () => state.ungroupClips(state.selected, clipId))
         : item('Сгруппировать', 'G', () => state.groupClips(state.selected), !many)}
       <div className="my-1 h-px bg-line-soft" />
+      {ownerTrack &&
+        item('Выделить всё на этом слое', '', () =>
+          state.select(ownerTrack.clips.map((item) => item.id)),
+        )}
+      {item('Выделить всё после иглы', '', () => {
+        const after = state.tracks
+          .flatMap((track) => track.clips)
+          .filter((item) => item.start + item.duration > state.playhead + 1e-3)
+          .map((item) => item.id)
+        state.select(after)
+      })}
+      <div className="my-1 h-px bg-line-soft" />
       {clip.kind === 'audio' &&
         item(clip.muted ? 'Вернуть звук' : 'Заглушить', '', () =>
           state.updateClip(clipId, { muted: !clip.muted }),
@@ -389,19 +412,19 @@ export function ClipMenu({
           !state.hasTextStyleCopy(),
         )}
       {clip.kind === 'text' &&
+        item(
+          many ? `Вставить позицию надписи (${state.selected.length})` : 'Вставить позицию надписи',
+          '',
+          () => state.pasteTextPlace(state.selected.length ? state.selected : [clipId]),
+          !state.hasTextStyleCopy(),
+        )}
+      {clip.kind === 'text' &&
         speech.status?.ready &&
         item(
           many ? `Время слов по речи (${state.selected.length})` : 'Время слов по речи',
           '',
           () => void timeBySpeech(state.selected.length ? state.selected : [clipId]),
           speech.busy,
-        )}
-      {clip.kind === 'text' &&
-        item(
-          many ? `Вставить позицию надписи (${state.selected.length})` : 'Вставить позицию надписи',
-          '',
-          () => state.pasteTextPlace(state.selected.length ? state.selected : [clipId]),
-          !state.hasTextStyleCopy(),
         )}
       {(clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio') && (
         <>
