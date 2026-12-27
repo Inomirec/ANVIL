@@ -567,8 +567,9 @@ export function MediaEditor({
         onMouseDown={zoom.onMouseDown}
         // Вокруг кадра — сцена с сеткой, у самого кадра — чёрный фон и рамка:
         // иначе у вертикального ролика не понять, где кончается видео, а где
-        // поле. Сверху отступ под сведения о файле: они стоят над кадром.
-        className="stage relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 pt-9"
+        // поле. Сверху отступ под плашку и сведения о файле — с тем же зазором,
+        // что в монтаже.
+        className="stage relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 pt-11"
       >
         {/* Плашка над кадром — та же, что в монтаже: увеличение, сетка,
             снимок кадра. Сравнения с эффектами здесь нет — эффектов нет. */}

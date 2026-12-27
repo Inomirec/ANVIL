@@ -362,10 +362,13 @@ export function SliderNumber({
   const [draft, setDraft] = useState<string | null>(null)
   const apply = () => {
     if (draft === null) return
-    const typed = Number(draft.replace(',', '.'))
-    const number = shown ? shown.from(typed) : typed
-    const [low, high] = entryLimits ?? [min, max]
-    if (Number.isFinite(number)) onChange(Math.min(high, Math.max(low, number)))
+    const trimmed = draft.trim()
+    if (trimmed !== '') {
+      const typed = Number(trimmed.replace(',', '.'))
+      const number = shown ? shown.from(typed) : typed
+      const [low, high] = entryLimits ?? [min, max]
+      if (Number.isFinite(number)) onChange(Math.min(high, Math.max(low, number)))
+    }
     setDraft(null)
   }
   const range = (
@@ -464,7 +467,13 @@ export function SliderNumber({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={apply}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') apply()
+          if (event.key === 'Enter') {
+            apply()
+            event.currentTarget.blur()
+          } else if (event.key === 'Escape') {
+            setDraft(null)
+            event.currentTarget.blur()
+          }
         }}
         className={`${
           stacked ? stackedWidth : 'w-full'
@@ -556,7 +565,13 @@ export function SizeField({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={apply}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') apply()
+          if (event.key === 'Enter') {
+            apply()
+            event.currentTarget.blur()
+          } else if (event.key === 'Escape') {
+            setDraft(null)
+            event.currentTarget.blur()
+          }
         }}
         title={`Размер букв, ${unitTitle}: от ${SIZE_MIN} до ${max}`}
         className="h-8 w-full min-w-0 bg-transparent pl-2 font-mono text-[12.5px] tabular-nums outline-none"

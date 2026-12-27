@@ -117,16 +117,8 @@ export function TracksSection({
   const chosenSubs = value.subtitle < 0 ? subs : subs.filter((item) => item.index === value.subtitle)
   const lostSubs = value.embed && container !== 'mkv' && chosenSubs.some((item) => item.bitmap)
 
-  const summary = [
-    audio.length > 1 && (value.track < 0 ? 'все дорожки' : `звук ${value.track + 1}`),
-    value.embed && 'субтитры внутри',
-    value.extract && 'субтитры файлом',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
   return (
-    <Section title="Дорожки и субтитры" id="export.tracks" summary={summary}>
+    <Section title="Дорожки и субтитры" id="export.tracks">
       {audio.length > 1 && (
         <div className="rounded-xl bg-surface-2 px-3 py-2.5">
           <Choice

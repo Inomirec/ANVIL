@@ -529,9 +529,9 @@ export function ComposeRenderPanel({
             marks={bitrateMarks(value.videoCodec, frame)}
             // Набрать число можно и за пределами шкалы: шкала — подсказка,
             // а не предел. Ограничение только то, что примет сервер.
-            entryLimits={[200, 200000]}
+            entryLimits={[1, 200000]}
             onChange={(bitrate) => {
-              const bitrateKbps = Math.max(200, Math.round(bitrate))
+              const bitrateKbps = Math.max(1, Math.round(bitrate))
               setLast((was) => ({ ...was, bitrate: bitrateKbps }))
               set({ bitrateKbps })
             }}

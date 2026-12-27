@@ -993,8 +993,8 @@ function ManualSection({
           step={250}
           reset={bitrateNormal(codec, frame)}
           marks={bitrateMarks(codec, frame)}
-          entryLimits={[200, 200000]}
-          onChange={(bitrate) => setVideo({ bitrate_kbps: Math.max(200, Math.round(bitrate)) })}
+          entryLimits={[1, 200000]}
+          onChange={(bitrate) => setVideo({ bitrate_kbps: Math.max(1, Math.round(bitrate)) })}
         />
       ) : (
         <SliderNumber
