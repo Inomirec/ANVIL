@@ -244,6 +244,24 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                   status == 200 and isinstance(data, dict) and data.get("detached") is True,
                   f"код {status}, {data}")
 
+            # Подбор актуальной стабильной сборки ffmpeg из релиза BtbN.
+            from app.core import toolchain
+            picked = toolchain._pick_stable_ffmpeg([
+                ("ffmpeg-master-latest-win64-gpl.zip", "https://ex/master.zip"),
+                ("ffmpeg-n8.1-latest-win64-gpl-8.1.zip", "https://ex/8.1.zip"),
+                ("ffmpeg-n9.1-latest-win64-gpl-9.1.zip", "https://ex/9.1.zip"),
+                ("ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip", "https://ex/shared.zip"),
+                ("ffmpeg-n10.0-latest-win64-lgpl-10.0.zip", "https://ex/lgpl.zip"),
+                ("ffmpeg-n10.0-latest-winarm64-gpl-10.0.zip", "https://ex/arm.zip"),
+                ("ffmpeg-n10.0-latest-win64-gpl-10.0.zip", "https://ex/10.0.zip"),
+            ])
+            check("подбор ffmpeg выбирает старшую стабильную win64-gpl сборку",
+                  picked == "https://ex/10.0.zip", str(picked))
+            only_master = toolchain._pick_stable_ffmpeg([
+                ("ffmpeg-master-latest-win64-gpl.zip", "https://ex/master.zip"),
+            ])
+            check("подбор ffmpeg игнорирует master-сборку", only_master is None, str(only_master))
+
         if "encode" in groups:
             _server_encode_checks(server, media)
 

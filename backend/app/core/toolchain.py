@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 import shutil
 import sys
@@ -26,19 +27,31 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterable
 
 from .. import config
 from ..paths import _project_root
 from . import binaries
 
-#: Полная статическая сборка под Windows x64: внутри libsvtav1, libaom (AVIF),
-#: libopus, libwebp, libx264/x265 — всё, на чём держатся пресеты приложения.
-FFMPEG_URL = (
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
-    "ffmpeg-n9.0-latest-win64-gpl-9.0.zip"
-)
+#: Релиз BtbN со сборками под Windows x64 (внутри libsvtav1, libaom, libopus,
+#: libwebp, libx264/x265). Ветка стабильного FFmpeg со временем сдвигается
+#: (n8.1 -> n9.0 -> n9.1 ...), и прежний архив пропадает с 404 — поэтому
+#: актуальное имя файла узнаём перед скачиванием.
+FFMPEG_RELEASE_API = "https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest"
+FFMPEG_ASSETS_PAGE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/expanded_assets/latest"
+FFMPEG_RELEASE_BASE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
+#: Запасная ссылка на случай, если список файлов релиза временно недоступен.
+FFMPEG_URL = FFMPEG_RELEASE_BASE + "ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
 FFMPEG_WANTED = ("ffmpeg.exe", "ffprobe.exe")
+
+#: Статичная стабильная GPL-сборка под Windows x64: ``ffmpeg-n9.1-latest-win64-gpl-9.1.zip``.
+#: Не берёт ``master``, ``shared``, ``lgpl``, ``winarm64`` и ``.tar.xz``.
+_STABLE_FFMPEG_RE = re.compile(
+    r"^ffmpeg-n(\d+(?:\.\d+)*)-latest-win64-gpl(?:-\d+(?:\.\d+)*)?\.zip$"
+)
+_STABLE_FFMPEG_IN_HTML_RE = re.compile(
+    r"ffmpeg-n\d+(?:\.\d+)*-latest-win64-gpl(?:-\d+(?:\.\d+)*)?\.zip"
+)
 
 #: Deno — движок JavaScript, на котором yt-dlp решает защиту YouTube.
 DENO_URL = (
@@ -75,6 +88,64 @@ def ffmpeg_needs_upgrade(info: binaries.BinaryInfo | None) -> bool:
     return bool(_MASTER_VERSION_RE.fullmatch(info.version.strip()))
 
 ProgressCb = Callable[[float, str], Awaitable[None] | None]
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _pick_stable_ffmpeg(candidates: Iterable[tuple[str, str]]) -> str | None:
+    """Выбирает из списка ``(имя_файла, ссылка)`` самую свежую стабильную сборку."""
+    best: tuple[tuple[int, ...], str] | None = None
+    for name, url in candidates:
+        match = _STABLE_FFMPEG_RE.fullmatch(name.strip())
+        if not match or not url:
+            continue
+        key = _version_key(match.group(1))
+        if best is None or key > best[0]:
+            best = (key, url)
+    return best[1] if best else None
+
+
+def resolve_ffmpeg_url() -> str:
+    """Находит прямую ссылку на самую свежую стабильную сборку ffmpeg в BtbN.
+
+    Сначала спрашивает GitHub API. Если API ответил отказом (например, лимит
+    запросов с общего IP), читает страницу списка файлов релиза — у неё этого
+    лимита нет. Если недоступны оба, возвращает запасную ``FFMPEG_URL``.
+    """
+    import urllib.request
+
+    from .certs import ssl_context
+
+    ctx = ssl_context()
+
+    with contextlib.suppress(Exception):
+        request = urllib.request.Request(
+            FFMPEG_RELEASE_API,
+            headers={"User-Agent": "ANVIL", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(request, timeout=15, context=ctx) as response:
+            data = json.loads(response.read().decode("utf-8", "replace") or "{}")
+        assets = [
+            (str(item.get("name") or ""), str(item.get("browser_download_url") or ""))
+            for item in data.get("assets") or []
+            if isinstance(item, dict)
+        ]
+        found = _pick_stable_ffmpeg(assets)
+        if found:
+            return found
+
+    with contextlib.suppress(Exception):
+        request = urllib.request.Request(FFMPEG_ASSETS_PAGE, headers={"User-Agent": "ANVIL"})
+        with urllib.request.urlopen(request, timeout=15, context=ctx) as response:
+            html = response.read().decode("utf-8", "replace")
+        names = set(_STABLE_FFMPEG_IN_HTML_RE.findall(html))
+        found = _pick_stable_ffmpeg((name, FFMPEG_RELEASE_BASE + name) for name in names)
+        if found:
+            return found
+
+    return FFMPEG_URL
 
 
 def target_dir() -> Path:
@@ -205,9 +276,15 @@ async def _install(
 
 
 async def install_ffmpeg(progress: ProgressCb | None = None) -> dict[str, object]:
-    """Скачивает и распаковывает ffmpeg. Возвращает сведения об установленном."""
+    """Скачивает и распаковывает самую свежую стабильную сборку ffmpeg."""
+    if progress:
+        result = progress(0.0, "Поиск актуальной сборки ffmpeg")
+        if asyncio.iscoroutine(result):
+            await result
+
+    url = await asyncio.to_thread(resolve_ffmpeg_url)
     extracted = await _install(
-        url=FFMPEG_URL,
+        url=url,
         wanted=FFMPEG_WANTED,
         label="ffmpeg",
         prefix="sgh-ffmpeg-",
