@@ -36,6 +36,8 @@ export interface Prefs {
   subfolder?: boolean
   /** «Перевести HDR в обычный цвет» в медиатеке. */
   hdrToSdr?: boolean
+  /** «Привести цвет к стандарту» для видео в полном диапазоне (PC). */
+  normalizeRange?: boolean
   /** Скорость кодирования видео: 0 — очень медленно … 4 — очень быстро, 2 — обычно. */
   videoSpeed?: number | null
   /** То же у картинок. */

@@ -302,6 +302,52 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
         check("выбранная звуковая дорожка (вторая, громкая)", bool(out) and loudness(out) > -40,
               job.get("error") or (f"{loudness(out):.1f} дБ" if out else ""))
 
+        # Полный диапазон яркости (PC / yuvj420p): определяется в probe,
+        # по умолчанию приводится к стандарту TV / BT.709 с сохранением тона,
+        # а с normalize_range=False остаётся как в исходнике.
+        pc_video = MEDIA / "полный-диапазон.mp4"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "color=c=#191919:s=320x180:r=25:d=1",
+             "-vf", "scale=out_color_matrix=bt470bg:out_range=full,format=yuvj420p",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+             "-pix_fmt", "yuvj420p", "-colorspace", "bt470bg", "-color_range", "pc",
+             str(pc_video)])
+        from urllib.parse import quote
+        _, info_pc = server.call("GET", f"/api/library/info?path={quote(str(pc_video))}")
+        _, info_tv = server.call("GET", f"/api/library/info?path={quote(str(media['video']))}")
+        check("probe видит полный диапазон (PC) и не путает с обычным",
+              bool((info_pc or {}).get("media", {}).get("fullRange"))
+              and not (info_tv or {}).get("media", {}).get("fullRange"),
+              f"pc={info_pc}, tv={info_tv}")
+
+        job = server.export({"source": str(pc_video), "kind": "video",
+                             "video": {"codec": "h264", "crf": 18, "max_height": 0}})
+        out = done_file(job)
+        v_tv = stream(probe(out), "video") if out else {}
+        px_tv = None
+        if out:
+            raw = run([FFMPEG, "-v", "error", "-i", str(out), "-frames:v", "1",
+                       "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+            off = (90 * 320 + 160) * 3
+            px_tv = (raw[off], raw[off + 1], raw[off + 2]) if len(raw) > off + 2 else None
+        check("PC-видео по умолчанию переводится в TV / BT.709 без провала теней",
+              bool(out)
+              and (v_tv or {}).get("pix_fmt") == "yuv420p"
+              and (v_tv or {}).get("color_range") == "tv"
+              and (v_tv or {}).get("color_space") == "bt709"
+              and (v_tv or {}).get("color_primaries") == "bt709"
+              and (v_tv or {}).get("color_transfer") == "bt709"
+              and px_tv is not None and all(20 <= c <= 30 for c in px_tv),
+              f"stream={v_tv} rgb={px_tv}")
+
+        job = server.export({"source": str(pc_video), "kind": "video",
+                             "video": {"codec": "h264", "crf": 18, "max_height": 0, "normalize_range": False}})
+        out = done_file(job)
+        v_pc = stream(probe(out), "video") if out else {}
+        check("с выключенным normalize_range PC-диапазон остаётся как есть",
+              bool(out) and ((v_pc or {}).get("color_range") == "pc" or (v_pc or {}).get("pix_fmt") == "yuvj420p"),
+              f"stream={v_pc}")
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)

@@ -100,6 +100,10 @@ def build_video_filters(
     if info and info.hdr and not keeps_hdr(options, info):
         # Уменьшаем раньше перевода: переводить 4K вчетверо дольше.
         filters.append(TONEMAP)
+    elif normalizes_range(options, info):
+        # Полный диапазон (PC, 0–255) в стандартный (TV, 16–235, BT.709)
+        # переводим после уменьшения кадра, но до затуханий.
+        filters.append(FULL_RANGE_TO_TV)
 
     if options.max_fps > 0:
         from .compose import rate
@@ -142,6 +146,18 @@ TONEMAP = (
     "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 )
 
+#: Перевод видео в полном диапазоне цвета (PC / yuvj*) в обычный стандарт
+#: (TV, 16–235, BT.709). Заодно снимаем встроенный ICC-профиль: с ним муксер
+#: MP4 писал бы блок ``colr/prof`` вместо ``colr/nclx``, и браузеры снова
+#: угадывали бы цвет наугад.
+FULL_RANGE_TO_TV = (
+    "sidedata=mode=delete:type=ICC_PROFILE,"
+    "scale=in_range=full:out_color_matrix=bt709:out_range=tv,"
+    "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+    "format=yuv420p"
+)
+
+
 #: Кодеки, которые держат HDR, и 10-битный формат кадра для каждого. H.264
 #: и аппаратные кодировщики Intel и AMD здесь не держат — им всегда перевод.
 _HDR_FORMATS = {"av1_svt": "yuv420p10le", "h265": "yuv420p10le", "av1_nvenc": "p010le"}
@@ -155,6 +171,17 @@ def rgb_source(info: MediaInfo | None) -> bool:
     """Цвет исходника хранится в RGB — в видео его надо переводить самим."""
     video = info.video if info else None
     return bool(video and video.pix_fmt and video.pix_fmt.startswith(_RGB_FORMATS) and not info.hdr)
+
+
+def normalizes_range(options: VideoOptions, info: MediaInfo | None) -> bool:
+    """Перевести нестандартный полный диапазон цвета (PC) в обычный TV (BT.709)."""
+    return bool(
+        info
+        and info.full_range
+        and options.normalize_range
+        and not rgb_source(info)
+        and not info.hdr
+    )
 
 
 def keeps_hdr(options: VideoOptions, info: MediaInfo | None) -> bool:
@@ -797,7 +824,11 @@ def build_command(
                 video_filters.append("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p")
             if video_filters:
                 args += ["-vf", ",".join(video_filters)]
-            if rgb or (info and info.hdr and request.video.codec != "copy" and not keeps_hdr(request.video, info)):
+            if (
+                rgb
+                or normalizes_range(request.video, info)
+                or (info and info.hdr and request.video.codec != "copy" and not keeps_hdr(request.video, info))
+            ):
                 args += SDR_TAGS
 
         if has_audio:

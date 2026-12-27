@@ -1,7 +1,7 @@
 import { MediaAnimation } from './MediaAnimation'
 import { MediaSubtitles } from './MediaSubtitles'
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeftRight, AudioLines, ChevronDown, FileX2, FolderInput, Headphones, Play, Speaker, Sun, Terminal, Zap } from 'lucide-react'
+import { ArrowLeftRight, AudioLines, ChevronDown, Contrast, FileX2, FolderInput, Headphones, Play, Speaker, Sun, Terminal, Zap } from 'lucide-react'
 import { api } from '../lib/api'
 import { parentDir, plural, timecode } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
@@ -172,6 +172,7 @@ export function ExportPanel({
   // отвечает за силу сжатия. 0 — как у файла.
   const [fpsCap, setFpsCap] = useState(0)
   const [hdrToSdr, setHdrToSdr] = useState(() => loadPrefs().hdrToSdr ?? true)
+  const [normalizeRange, setNormalizeRange] = useState(() => loadPrefs().normalizeRange ?? true)
   // Высота, которая стоит на второй кнопке разрешения: последняя выбранная.
   const [listHeight, setListHeight] = useState(() => {
     const prefs = loadPrefs()
@@ -316,6 +317,7 @@ export function ExportPanel({
       ...(streamCopy ? {} : { speed_preset: speedOptions(video.codec)[speed].value, container: shownContainer }),
       max_fps: fpsCap,
       tonemap: hdrToSdr,
+      normalize_range: normalizeRange,
       fade_in: withTrim ? fades.video.in : 0,
       fade_out: withTrim ? fades.video.out : 0,
       fade_in_curve: fades.video.inCurve ?? '',
@@ -693,6 +695,9 @@ export function ExportPanel({
                 ...(!streamCopy && !isAudio && file?.media?.hdr && (!hdrToSdr && hdrKeepable)
                   ? [{ icon: Sun, label: 'HDR останется HDR' }]
                   : []),
+                ...(!streamCopy && !isAudio && !gif && file?.media?.fullRange && !normalizeRange
+                  ? [{ icon: Contrast, label: 'Полный диапазон цвета (PC) останется как есть' }]
+                  : []),
                 ...(!streamCopy && !gif && audio.loudnorm ? [{ icon: AudioLines, label: 'Выравнивание звука' }] : []),
                 ...(!streamCopy && !gif && audio.mono ? [{ icon: Headphones, label: 'Звук в моно' }] : []),
                 ...(!streamCopy && !gif && !audio.mono && audio.stereo ? [{ icon: Speaker, label: 'Звук в стерео' }] : []),
@@ -729,6 +734,18 @@ export function ExportPanel({
                     ? 'Ролик в HDR. С галочкой цвет переводится в обычный — так файл правильно покажут любой экран и монтажные программы. Без неё останется HDR (10 бит): ярко на HDR-экранах, но обычные покажут его бледным.'
                     : 'H.264 не держит HDR — цвет переводится в обычный всегда. Чтобы оставить HDR, выберите AV1 или H.265.'
                 }
+              />
+            )}
+            {!isAudio && !gif && file?.media?.fullRange && (
+              <Toggle
+                checked={normalizeRange}
+                onChange={(value) => {
+                  setNormalizeRange(value)
+                  savePrefs({ normalizeRange: value })
+                }}
+                disabled={streamCopy}
+                label="Привести цвет к стандарту"
+                hint="У ролика нестандартный полный диапазон цвета (PC) — браузеры и часть плееров показывают его темнее и контрастнее, чем он есть. С галочкой ANVIL переведёт его в обычный стандарт (TV, BT.709), чтобы цвета везде были одинаковыми."
               />
             )}
             {!gif && (

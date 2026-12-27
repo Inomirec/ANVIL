@@ -47,6 +47,8 @@ class StreamInfo:
     #: Охват цвета и матрица — для HDR, который сохраняют как есть.
     color_primaries: str | None = None
     color_space: str | None = None
+    #: Диапазон яркости: ``pc`` (полный 0–255) или ``tv`` (обычный 16–235).
+    color_range: str | None = None
     #: Отмечена ли дорожка «по умолчанию» — у субтитров и звука это видно плееру.
     default: bool = False
     #: Форма точки: 1 — квадратная. У DVD и HDV-камер точки вытянутые
@@ -123,6 +125,23 @@ class MediaInfo:
         return bool(video and video.color_transfer in HDR_TRANSFERS)
 
     @property
+    def full_range(self) -> bool:
+        """Видео в нестандартном полном диапазоне яркости (PC, 0–255, yuvj*).
+
+        Обычные ролики используют диапазон TV (16–235). Встроенный плеер окна
+        и браузеры на Windows часто читают PC-видео как TV — тени проваливаются
+        в чёрный, а картинка становится переконтращенной. RGB-исходники и HDR
+        идут своими ветками.
+        """
+        video = self.video
+        if not video or self.hdr:
+            return False
+        pix = video.pix_fmt or ""
+        if pix.startswith(("rgb", "bgr", "argb", "abgr", "0rgb", "0bgr", "gbr", "pal8")):
+            return False
+        return video.color_range == "pc" or pix.startswith("yuvj")
+
+    @property
     def has_audio(self) -> bool:
         return self.audio is not None
 
@@ -173,6 +192,7 @@ class MediaInfo:
             "animated": self.animated,
             "pixFmt": video.pix_fmt if video else None,
             "hdr": self.hdr,
+            "fullRange": self.full_range,
             "tags": self.tags,
             "streams": [
                 {
@@ -453,6 +473,7 @@ async def probe(path: str | Path, use_cache: bool = True) -> MediaInfo:
                 color_transfer=raw.get("color_transfer"),
                 color_primaries=raw.get("color_primaries"),
                 color_space=raw.get("color_space"),
+                color_range=raw.get("color_range"),
                 default=bool((raw.get("disposition") or {}).get("default")),
                 nominal_fps=_parse_fps(raw.get("r_frame_rate")),
                 sar=_parse_sar(raw.get("sample_aspect_ratio")),

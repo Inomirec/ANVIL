@@ -69,6 +69,8 @@ export interface MediaInfo {
   }[]
   /** Видео в HDR: при обработке цвет переводится в обычный. */
   hdr?: boolean
+  /** Видео в нестандартном полном диапазоне цвета (PC / yuvj*). */
+  fullRange?: boolean
   hasAlpha: boolean
   /** Движущаяся картинка: GIF или WebP из нескольких кадров. */
   animated: boolean
@@ -140,6 +142,8 @@ export interface VideoOptions {
   constant_fps?: boolean
   /** HDR переводится в обычный цвет; false — остаётся HDR, если кодек держит. */
   tonemap?: boolean
+  /** Нестандартный полный диапазон цвета (PC) приводится к стандарту TV (BT.709). */
+  normalize_range?: boolean
   tempo: number
   container: 'mp4' | 'webm' | 'mkv' | 'auto'
   use_gpu: boolean

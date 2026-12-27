@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Contrast,
   Maximize2,
   Pause,
   Play,
@@ -7,6 +8,7 @@ import {
   Scissors,
   SkipBack,
   Volume2,
+  X,
 } from 'lucide-react'
 import { api, fileStamp, mediaUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
@@ -27,6 +29,10 @@ export interface TrimState {
 }
 
 const VOLUME_KEY = 'sgh.volume'
+
+// Оповещение о нестандартном полном диапазоне цвета (PC) закрывается один раз
+// за сеанс, чтобы не мелькало на каждом файле в папке с такими роликами.
+let fullRangeNoticeDismissed = false
 
 // О формате судим по тому, открылся ли файл, а не по расширению: MKV и MOV
 // окно обычно показывает, а список «понятных» расширений их отбраковывал.
@@ -86,6 +92,7 @@ export function MediaEditor({
   const [peaksLoading, setPeaksLoading] = useState(false)
   const [keyframes, setKeyframes] = useState<number[] | null>(null)
   const [grabbing, setGrabbing] = useState(false)
+  const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
 
   const toast = useStore((state) => state.toast)
@@ -657,6 +664,29 @@ export function MediaEditor({
           className="right-2 justify-end"
           warn={isVideo && !media?.audioCodec}
         />
+
+        {isVideo && !error && file.media?.fullRange && !rangeNoticeHidden && (
+          <div
+            onMouseDown={(event) => event.stopPropagation()}
+            className="absolute inset-x-4 bottom-2.5 z-10 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-2 rounded-lg bg-surface-2/92 px-3 py-1.5 text-[11px] leading-snug text-ink-dim shadow-lg ring-1 ring-warn/35 backdrop-blur"
+          >
+            <Contrast size={13} className="shrink-0 text-warn" />
+            <span>
+              У видео нестандартный диапазон цвета (PC) — в предпросмотре и браузерах оно может выглядеть контрастнее, чем на самом деле. При обработке цвет приведётся к стандарту.
+            </span>
+            <button
+              type="button"
+              title="Скрыть подсказку"
+              onClick={() => {
+                fullRangeNoticeDismissed = true
+                setRangeNoticeHidden(true)
+              }}
+              className="ml-0.5 shrink-0 rounded p-0.5 text-ink-faint hover:bg-surface-3 hover:text-ink"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="absolute inset-x-0 bottom-0 bg-danger/20 px-4 py-2 text-center text-[12px] text-danger">
