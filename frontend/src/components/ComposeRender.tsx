@@ -227,20 +227,24 @@ const BITRATE_HINTS = {
   L: 'L — вдвое больше данных, чем M. Чисто даже на быстром движении и зерне, файл примерно вдвое тяжелее',
 }
 
-function round250(value: number): number {
-  return Math.max(250, Math.round(value / 250) * 250)
+function roundTo(value: number, step: number): number {
+  return Math.max(250, Math.round(value / step) * step)
 }
 
 export function bitrateMarks(codec: string, frame: Frame): { value: number; label: string; hint: string }[] {
   const pixels = Math.max(1, frame.width * frame.height)
   const normal = (NORMAL_1080[codec] ?? NORMAL_1080.h264) * Math.pow(pixels / (1920 * 1080), 0.75)
+  const step = normal < 1000 ? 50 : 250
+  const s = roundTo(normal * 0.55, step)
+  const m = Math.max(roundTo(normal, step), s + step * 3)
+  const l = Math.max(roundTo(normal * 2, step), m + step * 4)
   return [
     // Буквы, а не слова: слова не помещались в строку и шли лесенкой в два
     // ряда — шкала занимала втрое больше места. S — экономно, M — обычно,
     // L — с запасом; словами — в подсказке.
-    { value: round250(normal * 0.55), label: 'S', hint: BITRATE_HINTS.S },
-    { value: round250(normal), label: 'M', hint: BITRATE_HINTS.M },
-    { value: round250(normal * 2), label: 'L', hint: BITRATE_HINTS.L },
+    { value: s, label: 'S', hint: BITRATE_HINTS.S },
+    { value: m, label: 'M', hint: BITRATE_HINTS.M },
+    { value: l, label: 'L', hint: BITRATE_HINTS.L },
   ]
 }
 
@@ -258,11 +262,14 @@ export function bitrateNormal(codec: string, frame: Frame): number {
   return bitrateMarks(codec, frame)[1].value
 }
 
-export function bitrateRange(codec: string, frame: Frame): { min: number; max: number } {
+export function bitrateRange(codec: string, frame: Frame): { min: number; max: number; step: number } {
   const marks = bitrateMarks(codec, frame)
-  // Внизу шкалы — 250 кбит/с: прежние «половина от S» (у 1080p — 2250) не
-  // давали собрать лёгкий файл, и его несли сжимать в медиатеку.
-  return { min: 250, max: Math.ceil((marks[2].value * 1.5) / 500) * 500 }
+  // Внизу шкалы — 250 кбит/с; на мелких кадрах (144p–360p) шаг уменьшаем до
+  // 50–100 кбит/с, чтобы ползунок плавно двигался и метки S/M/L не слипались.
+  const rawMax = marks[2].value * 1.5
+  const step = rawMax <= 1200 ? 50 : rawMax <= 4000 ? 100 : 250
+  const max = Math.ceil(rawMax / (step * 2)) * (step * 2)
+  return { min: 250, max: Math.max(max, marks[2].value + step * 2), step }
 }
 
 /**
@@ -274,7 +281,7 @@ export function bitrateForFrame(value: number, codec: string, from: Frame, to: F
   const after = bitrateMarks(codec, to)
   const level = before.findIndex((mark) => Math.abs(mark.value - value) <= mark.value * 0.03)
   if (level >= 0) return after[level].value
-  return round250((value * after[1].value) / before[1].value)
+  return roundTo((value * after[1].value) / before[1].value, after[2].value <= 1000 ? 50 : 250)
 }
 
 /**
@@ -415,27 +422,18 @@ export function ComposeRenderPanel({
 
   // WebM держит только AV1 и Opus. Собирают один звук — контейнера нет.
   const webm = value.container === 'webm' && !value.audioOnly
-  /** Смена кодека видео. */
+  /** Смена кодека видео: заданный битрейт не сбрасываем. */
   const videoPatch = (codec: string): Partial<RenderSettings> => {
     if (codec === value.videoCodec) return { videoCodec: codec }
-    // Стояли на подписи (S/M/L, L/M/H) — у нового кодека встаём на ту же:
-    // одно и то же число у AV1 и H.264 значит разную картинку. Между
-    // подписями — на обычную для кодека.
-    const bitrateLevel = bitrateMarks(value.videoCodec, frame).findIndex(
-      (mark) => Math.abs(mark.value - value.bitrateKbps) <= mark.value * 0.03,
-    )
     const qualityLevel = qualityScale(value.videoCodec).marks.findIndex((mark) => mark.crf === value.crf)
     const crf = qualityScale(codec).marks[qualityLevel >= 0 ? qualityLevel : 2].crf
-    const bitrate = bitrateMarks(codec, frame)[bitrateLevel >= 0 ? bitrateLevel : 1].value
-    // Запомненные числа второго способа — тоже нового кодека.
-    setLast({ bitrate, crf })
+    setLast((was) => ({ ...was, crf }))
     return {
       videoCodec: codec,
       // У AV1 и H.264 скорости называются по-разному: чужое имя кодировщик
       // не примет.
       speedPreset: speedOptions(codec)[2].value,
       crf,
-      ...(byBitrate ? { bitrateKbps: bitrate } : {}),
     }
   }
 
@@ -524,7 +522,7 @@ export function ComposeRenderPanel({
             value={value.bitrateKbps}
             min={range.min}
             max={range.max}
-            step={250}
+            step={range.step}
             reset={bitrateNormal(value.videoCodec, frame)}
             marks={bitrateMarks(value.videoCodec, frame)}
             // Набрать число можно и за пределами шкалы: шкала — подсказка,

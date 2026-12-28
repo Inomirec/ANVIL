@@ -73,6 +73,22 @@ def steady_fps(info: MediaInfo | None) -> float | None:
 #: Расширения внешних текстовых субтитров, которые понимает ffmpeg / libass.
 EXTERNAL_SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
 
+#: Расширения внешних аудиофайлов для подстановки в видео.
+EXTERNAL_AUDIO_EXTS = {".mp3", ".wav", ".aac", ".m4a", ".opus", ".ogg", ".flac"}
+
+#: Родное расширение для извлечения звуковой дорожки без перекодирования.
+_AUDIO_EXTRACT_EXT = {
+    "aac": ".m4a",
+    "opus": ".opus",
+    "mp3": ".mp3",
+    "flac": ".flac",
+    "vorbis": ".ogg",
+    "ac3": ".ac3",
+    "eac3": ".eac3",
+    "pcm_s16le": ".wav",
+    "pcm_s24le": ".wav",
+}
+
 
 def _subtitle_filter_path(path: str) -> str:
     """Путь к файлу субтитров для фильтра ``subtitles=`` в ffmpeg.
@@ -700,6 +716,60 @@ _SUBTITLE_FILE = {
 }
 
 
+def audio_extract_only(request: ExportRequest) -> bool:
+    """Достать выбранную звуковую дорожку видео отдельным аудиофайлом."""
+    return request.kind == "video" and request.audio.extract
+
+
+def audio_extract_extension(request: ExportRequest, info: MediaInfo | None) -> str:
+    """Расширение файла при извлечении звуковой дорожки из видео."""
+    stream_copy = request.stream_copy or request.audio.codec == "copy"
+    if stream_copy:
+        tracks = chosen_audio(request, info)
+        streams = info.audio_tracks if info else []
+        first = streams[tracks[0]] if tracks and tracks[0] < len(streams) else None
+        codec = (first.codec or "").lower() if first else ""
+        return _AUDIO_EXTRACT_EXT.get(codec, ".m4a")
+    return _AUDIO_EXT.get(request.audio.codec, ".m4a")
+
+
+def audio_extract_command(
+    request: ExportRequest, output: Path, info: MediaInfo | None
+) -> list[str]:
+    """Команда ffmpeg для извлечения звуковой дорожки из видео отдельным файлом."""
+    from . import binaries
+
+    stream_copy = request.stream_copy or request.audio.codec == "copy"
+    args = [
+        binaries.ffmpeg(),
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel", "error",
+        "-y",
+    ]
+    args += input_args(request.trim, request.source, accurate=not stream_copy)
+    tracks = chosen_audio(request, info)
+    track = tracks[0] if tracks else 0
+    args += ["-vn", "-sn", "-map", f"0:a:{track}?"]
+    if stream_copy:
+        args += ["-c:a", "copy"]
+    else:
+        streams = info.audio_tracks if info else []
+        first = streams[track] if track < len(streams) else None
+        duration = clip_duration(request.trim, info)
+        audio_filters = build_audio_filters(
+            request.audio,
+            tempo=1.0,
+            duration=duration,
+            sample_rate=first.sample_rate if first else None,
+        )
+        args += audio_codec_args(request.audio, first.channels if first else None)
+        if audio_filters:
+            args += ["-af", ",".join(audio_filters)]
+    args += ["-progress", "pipe:1", "-nostats", str(output)]
+    return args
+
+
 def subtitles_only(request: ExportRequest) -> bool:
     """Нужны одни субтитры: видео осталось бы прежним, и копия его ни к чему.
 
@@ -710,6 +780,8 @@ def subtitles_only(request: ExportRequest) -> bool:
     return (
         request.subtitles.extract
         and not request.subtitles.embed
+        and not request.audio.extract
+        and not request.audio.external
         and bool(request.subtitles.tracks)
         and request.stream_copy
         and not request.trim.is_set
@@ -809,6 +881,25 @@ def build_command(
     ]
     args += input_args(request.trim, request.source, accurate=not stream_copy)
 
+    # Нулевая громкость или «Без звука» (codec='none') — дорожку не берём вовсе.
+    muted = not audio_only and (request.audio.volume <= 0 or request.audio.codec == "none")
+    duration = clip_duration(request.trim, info)
+
+    next_input = 1
+    # Внешний файл звука (подстановка своей аудиодорожки в видео). Ограничиваем
+    # длиной ролика, чтобы длинная песня не растянула короткое видео.
+    external_audio_in: int | None = None
+    if not audio_only and not muted and request.audio.external:
+        ext_trim = Trim(
+            start=request.trim.start,
+            end=request.trim.end if request.trim.end is not None else (
+                (request.trim.start or 0.0) + duration if duration else None
+            ),
+        )
+        args += input_args(ext_trim, request.audio.external, accurate=True)
+        external_audio_in = next_input
+        next_input += 1
+
     # Внешний файл субтитров для мягкой вшивки отдельной дорожкой. При обрезке
     # смещаем его тем же -ss/-t, чтобы тайминги сошлись с отрезанным куском.
     soft_external = (
@@ -817,22 +908,23 @@ def build_command(
         and bool(request.subtitles.external)
         and (stream_copy or not request.subtitles.burn)
     )
+    sub_in: int | None = None
     if soft_external and request.subtitles.external:
         args += input_args(request.trim, request.subtitles.external, accurate=True)
-
-    # Нулевая громкость или «Без звука» (codec='none') — дорожку не берём вовсе.
-    muted = not audio_only and (request.audio.volume <= 0 or request.audio.codec == "none")
+        sub_in = next_input
+        next_input += 1
 
     # Дорожки выбирает человек, если их в файле несколько: у аниме это
     # обычно оригинал и озвучка, и первая — не всегда нужная.
     tracks = chosen_audio(request, info)
-    has_audio = (info.has_audio if info else True) and not muted and bool(tracks)
-    duration = clip_duration(request.trim, info)
+    has_audio = (
+        True if external_audio_in is not None else ((info.has_audio if info else True) and bool(tracks))
+    ) and not muted
 
     audio_filters: list[str] = []
     if has_audio and not stream_copy and request.audio.codec not in {"copy", "none"}:
         streams = info.audio_tracks if info else []
-        first = streams[tracks[0]] if tracks and tracks[0] < len(streams) else None
+        first = None if external_audio_in is not None else (streams[tracks[0]] if tracks and tracks[0] < len(streams) else None)
         audio_filters = build_audio_filters(
             request.audio,
             tempo=1.0 if audio_only else request.video.tempo,
@@ -845,8 +937,11 @@ def build_command(
     else:
         args += ["-vn"]
     if has_audio:
-        for number in tracks:
-            args += ["-map", f"0:a:{number}?"]
+        if external_audio_in is not None:
+            args += ["-map", f"{external_audio_in}:a:0?"]
+        else:
+            for number in tracks:
+                args += ["-map", f"0:a:{number}?"]
 
     # Субтитры внутрь видео отдельной дорожкой (при вжигании в картинку дорожку
     # не дублируем). Картинками (PGS) их можно положить только в MKV.
@@ -854,8 +949,8 @@ def build_command(
     subtitle_codec = _SUBTITLE_CODEC.get(extension, "mov_text")
     burn_filter = None if (audio_only or stream_copy) else _burn_subtitle_filter(request, info)
     embedded_soft = False
-    if soft_external:
-        args += ["-map", "1:0"]
+    if sub_in is not None:
+        args += ["-map", f"{sub_in}:0"]
         embedded_soft = True
     elif request.subtitles.embed and not audio_only and not burn_filter:
         streams = info.subtitle_tracks if info else []
@@ -869,6 +964,14 @@ def build_command(
         args += ["-c", "copy"]
         if not has_audio:
             args += ["-an"]
+        elif (
+            external_audio_in is not None
+            and request.audio.external
+            and Path(request.audio.external).suffix.lower() == ".wav"
+            and extension in {".mp4", ".mov"}
+        ):
+            # PCM из WAV не кладётся в MP4 без перекодирования — кодируем звук в AAC.
+            args += ["-c:a", "aac", "-b:a", "192k"]
     else:
         if not audio_only:
             codec_args = video_codec_args(

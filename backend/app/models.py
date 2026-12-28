@@ -77,6 +77,11 @@ class AudioOptions(BaseModel):
     #: именно «выбросить дорожку», а не записать тишину: пустая дорожка всё
     #: равно занимает место и сбивает с толку в других программах.
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    #: Внешний файл звука (.mp3, .wav, .aac, .m4a, .opus, .ogg, .flac) для
+    #: подстановки вместо (или при отсутствии) звука исходного видео.
+    external: str | None = None
+    #: Достать выбранную звуковую дорожку видео отдельным файлом.
+    extract: bool = False
 
 
 class VideoOptions(BaseModel):

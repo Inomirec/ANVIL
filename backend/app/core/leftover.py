@@ -80,6 +80,7 @@ async def resume() -> dict[str, Any]:
                 pipeline.submit_subtitles(
                     Path(item["source"]), item.get("language") or "auto", bool(item.get("by_words")),
                     Path(item["output"]) if item.get("output") else None, item.get("shape"),
+                    audio_track=int(item.get("audio_track") or 0),
                 )
             else:
                 continue

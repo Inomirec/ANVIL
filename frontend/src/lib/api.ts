@@ -333,6 +333,7 @@ export const api = {
     limit: number
     two_lines: boolean
     beside: boolean
+    audio_track?: number
   }) => post<{ jobs: Job[] }>('/api/media/subtitles', payload),
 
   /** Поиск текста в кадре (OCR): статус, установка, удаление, разметка, SRT и поиск. */
@@ -439,6 +440,10 @@ export const fileStamp = (file: { modified?: number; size?: number } | null | un
 /** URL для тега <video>/<audio>/<img>. */
 export const mediaUrl = (path: string, stamp?: string | number) =>
   `/api/media/raw?path=${encodeURIComponent(path)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL отдельной звуковой дорожки видео для прослушивания в плеере. */
+export const audioTrackUrl = (path: string, track: number, stamp?: string | number) =>
+  `/api/media/audio-track?path=${encodeURIComponent(path)}&track=${track}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
 /** URL миниатюры файла. */
 export const thumbUrl = (path: string, stamp?: string | number) =>

@@ -1,6 +1,6 @@
 import { MediaAnimation } from './MediaAnimation'
 import { MediaSubtitles } from './MediaSubtitles'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, AudioLines, ChevronDown, Contrast, FileX2, FolderInput, Headphones, Play, Speaker, Sun, Terminal, Zap } from 'lucide-react'
 import { api } from '../lib/api'
 import { parentDir, plural, timecode } from '../lib/format'
@@ -121,6 +121,7 @@ export function ExportPanel({
   trackVolume,
   onDone,
   onStreamCopyChange,
+  onAudioTrackChange,
 }: {
   file: FileInfo | null
   trim: TrimState
@@ -129,6 +130,7 @@ export function ExportPanel({
   trackVolume: number
   onDone?: () => void
   onStreamCopyChange?: (active: boolean) => void
+  onAudioTrackChange?: (track: number) => void
 }) {
   const presets = useStore((state) => state.presets)
   const checked = useStore((state) => state.checked)
@@ -213,8 +215,15 @@ export function ExportPanel({
     if (!file) setCommand(null)
   }, [file?.path])
 
-  // При первом показе (и при смене типа файла) берём пресет по умолчанию.
+  // При первом показе (и только при смене типа файла: видео / звук / GIF)
+  // ставим пресет по умолчанию. Обновление списка пресетов или ручной режим
+  // (presetId === '') не должны сбрасывать ручные настройки и битрейт обратно.
+  const kindKey = gif ? 'gif' : isAudio ? 'audio' : 'video'
+  const lastKind = useRef<string | null>(null)
   useEffect(() => {
+    if (kindPresets.length === 0) return
+    if (lastKind.current === kindKey) return
+    lastKind.current = kindKey
     const prefs = loadPrefs()
     // «Архив» слит с «Качеством»: запомненный «Архив» открывается «Качеством».
     const saved = gif ? prefs.gifPreset : isAudio ? prefs.audioPreset : prefs.videoPreset
@@ -224,11 +233,11 @@ export function ExportPanel({
       // «Качество» стоит в списке первым, но обычный выбор — «Баланс».
       kindPresets.find((preset) => preset.id === 'pack_balanced' && preset.available !== false) ??
       kindPresets.find((preset) => preset.available !== false)
-    if (first && !kindPresets.some((preset) => preset.id === presetId)) {
+    if (first) {
       applyPreset(first)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kindPresets])
+  }, [kindPresets, kindKey])
 
   function applyPreset(preset: Preset) {
     setPresetId(preset.id)
@@ -272,6 +281,28 @@ export function ExportPanel({
   useEffect(() => {
     onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
   }, [streamCopy, gif, isAudio, onStreamCopyChange])
+
+  // Выбранная встроенная дорожка (если «Все» или внешний файл — первая, 0).
+  const selectedPreviewTrack =
+    !isAudio &&
+    !gif &&
+    !tracksChoice.audioExternal &&
+    tracksChoice.track >= 0
+      ? tracksChoice.track
+      : 0
+  useEffect(() => {
+    onAudioTrackChange?.(selectedPreviewTrack)
+  }, [selectedPreviewTrack, onAudioTrackChange])
+
+  const hasAnyAudio = Boolean(
+    isAudio ||
+      file?.media?.hasAudio ||
+      (tracksChoice.audioExternal && tracksChoice.audioMode !== 'none'),
+  )
+  const hasMultichannel = Boolean(
+    (file?.media?.audioChannels ?? 0) > 2 ||
+      file?.media?.audioTracks?.some((item) => (item.channels ?? 0) > 2),
+  )
 
   // WebM держит только VP8/VP9/AV1 и Opus/Vorbis: если кодеки не подходят,
   // WebM недоступен и собираем в MP4. В режиме «Без сжатия» смотрим на кодеки
@@ -392,6 +423,11 @@ export function ExportPanel({
     audio: {
       ...audio,
       ...(streamCopy && tracksChoice.track === AUDIO_NONE ? { codec: 'none' } : {}),
+      external:
+        !isAudio && !gif && tracksChoice.audioMode !== 'extract' && tracksChoice.audioMode !== 'none'
+          ? tracksChoice.audioExternal
+          : null,
+      extract: !isAudio && !gif && Boolean(file?.media?.hasAudio) && tracksChoice.audioMode === 'extract',
       fade_in: withTrim ? fades.audio.in : 0,
       fade_out: withTrim ? fades.audio.out : 0,
       fade_in_curve: fades.audio.inCurve ?? '',
@@ -548,7 +584,11 @@ export function ExportPanel({
         {tools ? (
           <>
           {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
-          <MediaSubtitles sources={file ? (single ? [file.path] : batch) : batch} beside={!intoSubfolder} />
+          <MediaSubtitles
+            sources={file ? (single ? [file.path] : batch) : batch}
+            beside={!intoSubfolder}
+            audioTrack={selectedPreviewTrack}
+          />
           {/* GIF / WebP скрыт из инструментов до переноса в ручные настройки видеокодеков */}
           </>
         ) : (
@@ -724,6 +764,7 @@ export function ExportPanel({
             video={video}
             audio={audio}
             frame={outputFrame}
+            hasAudio={hasAnyAudio}
             // Тронули кодек или вес — пресет погас: это уже свои настройки.
             // Подгонку качества под разрешение выключаем: число значит ровно
             // то, что выставлено.
@@ -772,7 +813,7 @@ export function ExportPanel({
               marks={[
                 ...(deleteOriginal ? [{ icon: FileX2, label: 'Оригинал уйдёт в корзину', danger: true }] : []),
                 ...(!streamCopy && !isAudio && status?.gpuAvailable && video.use_gpu
-                  ? [{ icon: Zap, label: 'Кодировать на видеокарте' }]
+                  ? [{ icon: Zap, label: 'Кодировать на GPU' }]
                   : []),
                 ...(!streamCopy && !isAudio && file?.media?.hdr && (!hdrToSdr && hdrKeepable)
                   ? [{ icon: Sun, label: 'HDR останется HDR' }]
@@ -780,11 +821,13 @@ export function ExportPanel({
                 ...(!streamCopy && !isAudio && !gif && file?.media?.fullRange && !normalizeRange
                   ? [{ icon: Contrast, label: 'Полный диапазон цвета (PC) останется как есть' }]
                   : []),
-                ...(!streamCopy && !gif && audio.loudnorm ? [{ icon: AudioLines, label: 'Выравнивание звука' }] : []),
-                ...(!streamCopy && !gif && audio.mono ? [{ icon: Headphones, label: 'Звук в моно' }] : []),
-                ...(!streamCopy && !gif && !audio.mono && audio.stereo ? [{ icon: Speaker, label: 'Звук в стерео' }] : []),
-                ...(intoSubfolder ? [{ icon: FolderInput, label: 'Результат — в подпапку' }] : []),
-                ...(command !== null ? [{ icon: Terminal, label: 'Своя команда ffmpeg' }] : []),
+                ...(!streamCopy && !gif && hasAnyAudio && audio.loudnorm ? [{ icon: AudioLines, label: 'Выравнивание звука' }] : []),
+                ...(!streamCopy && !gif && hasAnyAudio && audio.mono ? [{ icon: Headphones, label: 'Звук в моно' }] : []),
+                ...(!streamCopy && !gif && hasMultichannel && !audio.mono && audio.stereo
+                  ? [{ icon: Speaker, label: 'Звук в стерео' }]
+                  : []),
+                ...(intoSubfolder ? [{ icon: FolderInput, label: 'Результат в подпапку' }] : []),
+                ...(command !== null ? [{ icon: Terminal, label: 'Консоль FFmpeg' }] : []),
               ]}
             />
           }
@@ -798,7 +841,7 @@ export function ExportPanel({
                   setVideo({ ...video, use_gpu: value })
                   savePrefs({ use_gpu: value })
                 }}
-                label="Кодировать на видеокарте"
+                label="Кодировать на GPU"
                 hint="Высокая скорость, но в теории могут появиться незначительные артефакты. Полезно для больших видео, когда важно время."
               />
             )}
@@ -830,7 +873,7 @@ export function ExportPanel({
                 hint="У ролика нестандартный полный диапазон цвета (PC) — браузеры и часть плееров показывают его темнее и контрастнее, чем он есть. С галочкой ANVIL переведёт его в стандарт TV (BT.709), чтобы цвета везде были одинаковыми."
               />
             )}
-            {!gif && (
+            {!gif && hasAnyAudio && (
               <>
             <Toggle
               checked={audio.loudnorm}
@@ -849,19 +892,21 @@ export function ExportPanel({
                 savePrefs({ mono: value })
               }}
               disabled={streamCopy}
-              label="Перевести звук в моно"
+              label="Звук в моно"
               hint="Делает звук более плоским, но и понижает вес файла примерно на треть."
             />
-            <Toggle
-              checked={audio.stereo ?? false}
-              onChange={(value) => {
-                setAudio({ ...audio, stereo: value })
-                savePrefs({ stereo: value })
-              }}
-              disabled={streamCopy || audio.mono}
-              label="Звук в стерео"
-              hint="Объёмный звук 5.1 и 7.1 сводится в обычные два канала. Монтажные программы кладут 5.1 несколькими дорожками, а стерео — одной. На обычный стереозвук не влияет."
-            />
+            {hasMultichannel && (
+              <Toggle
+                checked={audio.stereo ?? false}
+                onChange={(value) => {
+                  setAudio({ ...audio, stereo: value })
+                  savePrefs({ stereo: value })
+                }}
+                disabled={streamCopy || audio.mono}
+                label="Звук в стерео"
+                hint="Объёмный звук 5.1 и 7.1 сводится в обычные два канала. Монтажные программы кладут 5.1 несколькими дорожками, а стерео — одной."
+              />
+            )}
               </>
             )}
             <Toggle
@@ -870,7 +915,7 @@ export function ExportPanel({
                 setIntoSubfolder(value)
                 savePrefs({ subfolder: value })
               }}
-              label="Положить результат в подпапку"
+              label="Результат в подпапку"
               hint="Программа создаст подпапку рядом с оригиналом и сложит файл туда. Имя подпапки задаётся в настройках. Если выключить — результат ляжет в ту же папку, где лежит оригинал."
             />
             <Toggle
@@ -886,7 +931,7 @@ export function ExportPanel({
               checked={command !== null}
               disabled={!file}
               onChange={(value) => (value ? void loadCommand() : setCommand(null))}
-              label="Задать параметры в консоли ffmpeg"
+              label="Консоль FFmpeg"
               hint="Для тех, кто знает ffmpeg: показывает готовую команду, её можно поправить и запустить как есть."
             />
           </div>
@@ -1002,11 +1047,13 @@ function ManualSection({
   video,
   audio,
   frame,
+  hasAudio = true,
   onChange,
 }: {
   video: VideoOptions
   audio: AudioOptions
   frame: Frame
+  hasAudio?: boolean
   onChange: (video: VideoOptions, audio: AudioOptions) => void
 }) {
   const known = VIDEO_CODECS.find((item) => item.value === video.codec)
@@ -1021,7 +1068,7 @@ function ManualSection({
   const setVideo = (patch: Partial<VideoOptions>) => onChange({ ...video, ...patch }, audio)
   const setAudio = (patch: Partial<AudioOptions>) => onChange(video, { ...audio, ...patch })
 
-  /** Смена кодека: качество встаёт на ту же подпись L/M/H у нового кодека. */
+  /** Смена кодека: качество встаёт на ту же подпись, а введённый битрейт не сбрасывается. */
   const pickCodec = (next: string) => {
     if (next === codec) return
     const level = scale.marks.findIndex((mark) => mark.crf === video.crf)
@@ -1029,7 +1076,6 @@ function ManualSection({
     setVideo({
       codec: next,
       crf,
-      ...(byBitrate ? { bitrate_kbps: bitrateNormal(next, frame) } : {}),
     })
   }
 
@@ -1074,7 +1120,7 @@ function ManualSection({
           value={video.bitrate_kbps ?? 0}
           min={range.min}
           max={range.max}
-          step={250}
+          step={range.step}
           reset={bitrateNormal(codec, frame)}
           marks={bitrateMarks(codec, frame)}
           entryLimits={[1, 200000]}
@@ -1099,30 +1145,34 @@ function ManualSection({
         />
       )}
 
-      <span className="label pt-1">Звук</span>
-      <Segmented
-        columns={5}
-        value={sound.value}
-        options={SOUND_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
-        onChange={(value) => {
-          const next = SOUND_CODECS.find((item) => item.value === value)!
-          setAudio({ codec: value, ...(next.normal ? { bitrate_kbps: next.normal } : {}) })
-        }}
-      />
-      {sound.max > 0 && (
-        <SliderNumber
-          stacked
-          label="Битрейт звука"
-          unit="кбит/с"
-          value={audio.bitrate_kbps}
-          min={sound.min}
-          max={sound.max}
-          step={8}
-          reset={sound.normal}
-          marks={sound.marks}
-          entryLimits={[1, sound.max]}
-          onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
-        />
+      {hasAudio && (
+        <>
+          <span className="label pt-1">Звук</span>
+          <Segmented
+            columns={5}
+            value={sound.value}
+            options={SOUND_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
+            onChange={(value) => {
+              const next = SOUND_CODECS.find((item) => item.value === value)!
+              setAudio({ codec: value, ...(next.normal ? { bitrate_kbps: next.normal } : {}) })
+            }}
+          />
+          {sound.max > 0 && (
+            <SliderNumber
+              stacked
+              label="Битрейт звука"
+              unit="кбит/с"
+              value={audio.bitrate_kbps}
+              min={sound.min}
+              max={sound.max}
+              step={8}
+              reset={sound.normal}
+              marks={sound.marks}
+              entryLimits={[1, sound.max]}
+              onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
+            />
+          )}
+        </>
       )}
     </Section>
   )

@@ -416,6 +416,35 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               bool(out) and stream(burn_info, "subtitle") is None and bright > 20,
               job.get("error") or f"bright={bright} sub={stream(burn_info, 'subtitle')}")
 
+        # Внешняя звуковая дорожка в видео без звука + извлечение дорожки файлом + предпросмотр дорожки 2.
+        job = server.export({
+            "source": str(black_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "video": {"container": "mp4"},
+            "audio": {"external": str(media["mono"])},
+        })
+        out = done_file(job)
+        ext_aud_info = probe(out) if out else {}
+        check("внешний WAV-звук вшивается в видео без звука (в MP4 переводится в AAC)",
+              bool(out) and stream(ext_aud_info, "audio") is not None,
+              job.get("error") or str(ext_aud_info.get("streams")))
+
+        job = server.export({
+            "source": str(media["tracks"]),
+            "kind": "video",
+            "stream_copy": True,
+            "audio": {"track": 1, "extract": True},
+        })
+        out = done_file(job)
+        ex_info = probe(out) if out else {}
+        check("извлечение звуковой дорожки из видео отдельным файлом",
+              bool(out) and stream(ex_info, "video") is None and stream(ex_info, "audio") is not None and loudness(out) > -40,
+              job.get("error") or (f"streams={ex_info.get('streams')}" if out else ""))
+
+        st_trk, _ = server.call("GET", f"/api/media/audio-track?path={quote(str(media['tracks']))}&track=1")
+        check("предпросмотр второй звуковой дорожки (/api/media/audio-track)", st_trk == 200, f"код {st_trk}")
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)

@@ -195,6 +195,25 @@ def submit_export(request: ExportRequest) -> Job:
                     height=result.height,
                     qualityUsed=result.quality_used,
                 )
+            elif encode.audio_extract_only(request):
+                # Достаём выбранную звуковую дорожку видео отдельным аудиофайлом.
+                info = await probe(source)
+                if not info.has_audio:
+                    raise RuntimeError("В этом видео нет звуковой дорожки")
+                extension = encode.audio_extract_extension(request, info)
+                output = resolve_output(request, extension, reserve=True)
+                ctx.job.output = str(output)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                duration = encode.clip_duration(request.trim, info) or 0.0
+                args = encode.audio_extract_command(request, output, info)
+                await run_ffmpeg(
+                    ctx, args, total_duration=duration or None,
+                    label="Извлечение звука", stall_timeout=90.0, stall_mode="copy",
+                )
+                ctx.meta(
+                    sizeAfter=output.stat().st_size if output.exists() else 0,
+                    audioExtract=True,
+                )
             elif encode.subtitles_only(request):
                 # Видео осталось бы прежним — пишем одни субтитры, рядом с
                 # тем местом, куда легла бы копия, и под именем исходника.
@@ -209,6 +228,14 @@ def submit_export(request: ExportRequest) -> Job:
                     sizeAfter=sum(path.stat().st_size for path in outputs if path.exists()),
                 )
             else:
+                if request.audio.external:
+                    ext_aud = Path(request.audio.external)
+                    if not ext_aud.is_file():
+                        raise RuntimeError(f"Файл звука не найден: {ext_aud.name}")
+                    if ext_aud.suffix.lower() not in encode.EXTERNAL_AUDIO_EXTS:
+                        raise RuntimeError(
+                            f"Неподдерживаемый формат звука: {ext_aud.suffix or 'без расширения'}"
+                        )
                 if request.subtitles.embed and request.subtitles.external:
                     ext_sub = Path(request.subtitles.external)
                     if not ext_sub.is_file():
@@ -1077,8 +1104,11 @@ def submit_transcription(
 def submit_subtitles(
     source: Path, language: str, by_words: bool, output: Path | None,
     shape: dict | None = None,
+    *,
+    audio_track: int = 0,
 ) -> Job:
     """Субтитры файлом .srt по речи ролика — рядом с обработанными файлами."""
+    track = max(0, int(audio_track))
 
     async def runner(ctx: JobContext) -> None:
         item = speech.model()
@@ -1089,13 +1119,13 @@ def submit_subtitles(
         folder.mkdir(parents=True, exist_ok=True)
         place = fsutil.unique_path(folder / f"{source.stem}.srt", reserve=True)
         try:
-            cache = speech._cache_file(source, item, wanted)
+            cache = speech._cache_file(source, item, wanted, audio_track=track)
             if cache.exists():
                 result = json.loads(cache.read_text("utf-8"))
             else:
                 loop = asyncio.get_running_loop()
                 result = await speech.run_transcription(
-                    ctx, source, wanted, cache, loop.create_future()
+                    ctx, source, wanted, cache, loop.create_future(), audio_track=track
                 )
             items = speech.phrases(result["words"], by_words, **(shape or {}))
             place.write_text(speech.srt(items), "utf-8")
@@ -1113,7 +1143,7 @@ def submit_subtitles(
         source=str(source),
         meta={"speech": "subtitles"},
         resume={"type": "subtitles", "source": str(source), "language": language, "by_words": by_words,
-                "output": str(output) if output else None, "shape": shape},
+                "output": str(output) if output else None, "shape": shape, "audio_track": track},
     )
 
 

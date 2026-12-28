@@ -21,7 +21,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from .. import paths
-from ..core import fsutil, images, pipeline
+from ..core import binaries, fsutil, images, pipeline
 from ..core.probe import probe
 from ..models import ImagePreviewRequest
 
@@ -193,6 +193,8 @@ class SubtitlesRequest(BaseModel):
     two_lines: bool = False
     #: Рядом с исходником, а не в подпапке обработанного — как у обработки.
     beside: bool = False
+    #: Номер звуковой дорожки (0 — первая), с которой снимать речь.
+    audio_track: int = 0
 
 
 @router.post("/subtitles")
@@ -209,9 +211,49 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
             pipeline.submit_subtitles(
                 source, request.language or "auto", request.words, output,
                 shape={"unit": request.unit, "limit": request.limit, "two_lines": request.two_lines},
+                audio_track=max(0, request.audio_track),
             ).to_dict()
         )
     return {"jobs": jobs}
+
+
+@router.get("/audio-track")
+async def audio_track(path: str, track: int, request: Request) -> Response:
+    """Отдаёт выбранную звуковую дорожку видео в AAC для прослушивания в плеере."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if track < 0 or track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+
+    stat = target.stat()
+    key = hashlib.sha1(f"trk|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
+    cached = _preview_dir() / f"trk_{key}.m4a"
+    if not cached.exists():
+        async with _preview_lock:
+            if not cached.exists():
+                tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp.m4a")
+                proc = await asyncio.create_subprocess_exec(
+                    binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    "-i", str(target), "-vn", "-sn", "-map", f"0:a:{track}",
+                    "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
+                    str(tmp),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=binaries.CREATE_NO_WINDOW,
+                    env=binaries.subprocess_env(),
+                )
+                _, err = await proc.communicate()
+                if proc.returncode != 0 or not tmp.exists():
+                    tmp.unlink(missing_ok=True)
+                    detail = err.decode("utf-8", "replace").strip().splitlines()
+                    raise HTTPException(422, detail[-1] if detail else "Не удалось достать звуковую дорожку")
+                os.replace(tmp, cached)
+                _prune_previews(cached.parent)
+    return ranged_file(cached, request)
 
 
 async def _build_preview(source: Path, output: Path, options, tag: int) -> None:

@@ -19,7 +19,15 @@ import { Choice } from './ComposeRender'
  * Каждый файл пачки — своя задача в очереди; готовый .srt ложится туда же,
  * куда и обработанные файлы.
  */
-export function MediaSubtitles({ sources, beside }: { sources: string[]; beside: boolean }) {
+export function MediaSubtitles({
+  sources,
+  beside,
+  audioTrack = 0,
+}: {
+  sources: string[]
+  beside: boolean
+  audioTrack?: number
+}) {
   const { status } = useSpeech()
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
@@ -35,6 +43,7 @@ export function MediaSubtitles({ sources, beside }: { sources: string[]; beside:
         unit: 'words',
         limit: 0,
         two_lines: true,
+        audio_track: audioTrack,
       })
       revealQueue()
     } catch (error) {

@@ -10,7 +10,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
-import { api, fileStamp, mediaUrl } from '../lib/api'
+import { api, audioTrackUrl, fileStamp, mediaUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -67,6 +67,7 @@ export function MediaEditor({
   trackVolume,
   onTrackVolumeChange,
   streamCopy = false,
+  audioTrack = 0,
 }: {
   file: FileInfo
   trim: TrimState
@@ -78,8 +79,11 @@ export function MediaEditor({
   onTrackVolumeChange: (volume: number) => void
   /** Выбран режим «Без сжатия» — показываем на таймлайне места ключевых кадров. */
   streamCopy?: boolean
+  /** Выбранная звуковая дорожка из боковой панели (0 — первая, штатная). */
+  audioTrack?: number
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
+  const altAudioRef = useRef<HTMLAudioElement | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -99,6 +103,10 @@ export function MediaEditor({
   const revealQueue = useStore((state) => state.revealQueue)
 
   const isVideo = file.kind === 'video'
+  const useAltAudio =
+    isVideo &&
+    audioTrack > 0 &&
+    (file.media?.audioTracks?.length ?? 0) > audioTrack
   // Колесо над кадром приближает его, зажатое колесо таскает: мелкую надпись
   // или край кадра иначе не разглядеть. На готовый файл не влияет.
   const zoom = useZoomPan(file.path, isVideo ? 8 : 1, isVideo ? 0.4 : 1)
@@ -164,6 +172,7 @@ export function MediaEditor({
       media.pause()
       if (media instanceof HTMLVideoElement) media.style.filter = ''
     }
+    if (altAudioRef.current) altAudioRef.current.pause()
     const total = file.media?.duration ?? 0
     setDuration(total)
     ensureTrimRef.current(total)
@@ -203,7 +212,15 @@ export function MediaEditor({
       const to = trim.out ?? duration ?? 0
       // Те же формы, что у обработки: звук и картинка — каждый своей.
       const audioGain = fadeGain(at, from, to, fades.audio, true)
-      media.volume = muted ? 0 : volume * audioGain
+      const level = muted ? 0 : volume * audioGain
+      const alt = altAudioRef.current
+      if (useAltAudio && alt) {
+        media.muted = true
+        alt.muted = muted
+        alt.volume = level
+      } else {
+        media.volume = level
+      }
       // Затемнение — прямо в разметке, без перерисовки всего окна: во время
       // воспроизведения оно меняется на каждом кадре.
       if (media instanceof HTMLVideoElement) {
@@ -211,28 +228,43 @@ export function MediaEditor({
         media.style.filter = dim > 0.001 ? `brightness(${1 - dim})` : ''
       }
     },
-    [trim.in, trim.out, duration, fades, volume, muted],
+    [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
   )
 
-  // Пока играет — затухание пересчитываем на каждом кадре. Событие «время
-  // изменилось» браузер шлёт около четырёх раз в секунду, и по нему
-  // затухание шло заметными ступеньками. Таймер, а не кадры отрисовки: в
-  // свёрнутом окне те не приходят, а звук затухать должен.
+  // Пока играет — затухание пересчитываем на каждом кадре и держим
+  // синхронизацию альтернативной звуковой дорожки.
   useEffect(() => {
     if (!playing) return
     const timer = setInterval(() => {
       const media = mediaRef.current
-      if (media) applyFades(media, media.currentTime)
+      if (!media) return
+      applyFades(media, media.currentTime)
+      const alt = altAudioRef.current
+      if (useAltAudio && alt) {
+        if (alt.paused && alt.readyState >= 2) void alt.play().catch(() => {})
+        if (Math.abs(alt.currentTime - media.currentTime) > 0.18) {
+          alt.currentTime = media.currentTime
+        }
+      }
     }, 16)
     return () => clearInterval(timer)
-  }, [playing, applyFades])
+  }, [playing, applyFades, useAltAudio])
 
   useEffect(() => {
     const media = mediaRef.current
     if (!media) return
-    media.muted = muted
+    media.muted = useAltAudio ? true : muted
+    const alt = altAudioRef.current
+    if (useAltAudio && alt) {
+      alt.muted = muted
+      alt.currentTime = media.currentTime
+      if (!media.paused) void alt.play().catch(() => {})
+      else alt.pause()
+    } else if (alt) {
+      alt.pause()
+    }
     applyFades(media, media.currentTime)
-  }, [volume, muted, file.path, applyFades])
+  }, [volume, muted, file.path, audioTrack, useAltAudio, applyFades])
 
   // Игла стоит на кадре, а не между кадрами: так можно попасть ровно в
   // последний кадр сцены. Плееру отдаём чуть позже начала кадра — ровно на
@@ -245,10 +277,14 @@ export function MediaEditor({
       if (!media) return
       const end = media.duration || value
       const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
-      media.currentTime = Math.min(target + 0.25 / fps, end)
+      const at = Math.min(target + 0.25 / fps, end)
+      media.currentTime = at
+      if (useAltAudio && altAudioRef.current) {
+        altAudioRef.current.currentTime = at
+      }
       setTime(target)
     },
-    [fps],
+    [fps, useAltAudio],
   )
 
   const togglePlay = useCallback(() => {
@@ -441,22 +477,25 @@ export function MediaEditor({
   // Каналы пишем только у объёмного звука: стерео — обычное, моно — тоже
   // стоит знать.
   const audioRate = media?.audioBitRate || (!isVideo && media?.duration ? (file.size * 8) / media.duration : 0)
-  const channels = media?.audioChannels && media.audioChannels !== 2 ? channelsName(media.audioChannels) : ''
+  const channels = media?.audioChannels ? channelsName(media.audioChannels) : ''
+  const containerText = file.ext ? file.ext.toUpperCase() : ''
   const fpsText = media?.fps ? `${media.fps.toFixed(media.fps % 1 ? 2 : 0)} FPS` : ''
   const sizeText = media?.width ? `${media.width}×${media.height}` : ''
   const leftVariants = isVideo
     ? [
-        [humanSize(file.size), sizeText, fpsText],
+        [humanSize(file.size), containerText, sizeText, fpsText],
+        [humanSize(file.size), containerText, sizeText],
         [humanSize(file.size), sizeText],
         [sizeText],
       ].map((parts) => parts.filter(Boolean).join(' · '))
-    : [humanSize(file.size)]
+    : [[humanSize(file.size), containerText].filter(Boolean).join(' · '), humanSize(file.size)]
   const videoName = media?.videoCodec ? codecName(media.videoCodec) : ''
   const audioName = media?.audioCodec ? codecName(media.audioCodec) : !isVideo ? file.ext.toUpperCase() : ''
   const withRate = (name: string, rate?: number | null) => (name && rate ? `${name} ${kbps(rate)}` : name)
   const noSound = isVideo && !media?.audioCodec ? 'без звука' : ''
   const rightVariants = [
     [withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), channels, noSound],
+    [withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), noSound],
     [videoName, audioName, channels, noSound],
     [videoName, audioName, noSound],
   ].map((parts) => parts.filter(Boolean).join(' · '))
@@ -597,6 +636,7 @@ export function MediaEditor({
         )}
 
         {isVideo ? (
+          <>
           <video
             ref={mediaRef as React.RefObject<HTMLVideoElement>}
             src={mediaUrl(file.path, stamp)}
@@ -611,12 +651,37 @@ export function MediaEditor({
               measureVideo()
             }}
             onTimeUpdate={onTimeUpdate}
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
+            onPlay={() => {
+              setPlaying(true)
+              if (useAltAudio && altAudioRef.current && mediaRef.current) {
+                altAudioRef.current.currentTime = mediaRef.current.currentTime
+                void altAudioRef.current.play().catch(() => {})
+              }
+            }}
+            onPause={() => {
+              setPlaying(false)
+              altAudioRef.current?.pause()
+            }}
             onError={() => setError(UNPLAYABLE)}
             onClick={togglePlay}
             playsInline
           />
+          {useAltAudio && (
+            <audio
+              key={`${file.path}:${audioTrack}`}
+              ref={altAudioRef}
+              src={audioTrackUrl(file.path, audioTrack, stamp)}
+              preload="auto"
+              onCanPlay={(event) => {
+                const videoEl = mediaRef.current
+                if (!videoEl) return
+                event.currentTarget.currentTime = videoEl.currentTime
+                applyFades(videoEl, videoEl.currentTime)
+                if (!videoEl.paused) void event.currentTarget.play().catch(() => {})
+              }}
+            />
+          )}
+          </>
         ) : (
           <div className="flex w-full max-w-lg flex-col items-center gap-6 px-8">
             <div

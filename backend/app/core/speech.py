@@ -528,13 +528,17 @@ def remove(kind: str, ident: str) -> None:
 # --- расшифровка --------------------------------------------------------------
 
 
-def _cache_file(source: Path, item: Model, language: str) -> Path:
+def _cache_file(source: Path, item: Model, language: str, audio_track: int = 0) -> Path:
     stat = source.stat()
     # Последнее поле — бывший флаг перевода: оставлен, чтобы готовые
-    # расшифровки не распознавались заново.
-    stamp = json.dumps(
-        ["cpp5", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, False]
-    )
+    # расшифровки не распознавались заново. Номер дорожки дописываем только
+    # для ненулевой дорожки, чтобы не сбросить кэш первой.
+    parts: list[Any] = [
+        "cpp5", str(source.resolve()), stat.st_size, stat.st_mtime_ns, item.id, language, False,
+    ]
+    if audio_track > 0:
+        parts.append(audio_track)
+    stamp = json.dumps(parts)
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.json"
@@ -569,12 +573,17 @@ async def transcript(source: str, language: str = "") -> dict[str, Any]:
 
 
 async def run_transcription(
-    ctx: Any, source: Path, language: str, target: Path, waiting: asyncio.Future
+    ctx: Any,
+    source: Path,
+    language: str,
+    target: Path,
+    waiting: asyncio.Future,
+    audio_track: int = 0,
 ) -> dict[str, Any]:
     """Тело задачи очереди: звук отдельным файлом, whisper-cli, разбор, кэш."""
     try:
         async with _lock:
-            result = await _transcribe(ctx, source, language)
+            result = await _transcribe(ctx, source, language, audio_track=audio_track)
         target.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
         if not waiting.done():
             waiting.set_result(result)
@@ -688,19 +697,22 @@ def _snap_to_voice_onset(sound: Path, words: list[dict[str, Any]]) -> None:
         prev_end = float(word.get("end", end))
 
 
-async def _transcribe(ctx: Any, source: Path, language: str) -> dict[str, Any]:
+async def _transcribe(
+    ctx: Any, source: Path, language: str, *, audio_track: int = 0
+) -> dict[str, Any]:
     item = model()
     if item is None:
         raise RuntimeError("Распознавание речи не установлено")
     folder = Path(tempfile.mkdtemp(prefix="anvil-speech-"))
     try:
         ctx.progress(0.01, "Достаю звук")
-        # Звук отдельным файлом 16 кГц: так его ждут и whisper, и GigaAM,
-        # а у ролика может быть несколько дорожек — берём первую.
+        # Звук отдельным файлом 16 кГц: так его ждут и whisper, и GigaAM.
+        # Берём выбранную дорожку (по умолчанию первую).
         sound = folder / "sound.wav"
+        track_idx = max(0, int(audio_track))
         await _run(ctx, [
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-            "-map", "0:a:0", "-ac", "1", "-ar", "16000", str(sound),
+            "-map", f"0:a:{track_idx}", "-ac", "1", "-ar", "16000", str(sound),
         ], "ffmpeg не смог достать звук")
         if item.backend == "gigaam":
             result = await _transcribe_gigaam(ctx, item, sound, folder / "out.json")
