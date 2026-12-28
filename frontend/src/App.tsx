@@ -90,8 +90,6 @@ export default function App() {
   const [trackVolume, setTrackVolume] = useState(1)
   // Выбран ли пресет «Без сжатия» — тогда на таймлайне видео показываем белые границы ключевых кадров.
   const [streamCopy, setStreamCopy] = useState(false)
-  // Выбранная звуковая дорожка из боковой панели — проигрывается в плеере (0 = первая).
-  const [audioTrack, setAudioTrack] = useState(0)
 
   useEffect(() => {
     void bootstrap()
@@ -198,7 +196,6 @@ export default function App() {
     setActiveLayerId('base')
     setFades(emptyFades)
     setTrackVolume(1)
-    setAudioTrack(0)
   }, [activeInfo?.path, activeInfo?.modified, activeInfo?.size, activeInfo?.media?.duration])
 
   // Выбор файла в медиатеке всегда возвращает на вкладку редактора.
@@ -337,7 +334,6 @@ export default function App() {
                   onTrackVolumeChange={setTrackVolume}
                   onFadesChange={setFades}
                   streamCopy={streamCopy}
-                  audioTrack={audioTrack}
                 />
               )}
             </div>
@@ -391,7 +387,6 @@ export default function App() {
                 fades={fades}
                 trackVolume={trackVolume}
                 onStreamCopyChange={setStreamCopy}
-                onAudioTrackChange={setAudioTrack}
               />
             )}
           </SideColumn>

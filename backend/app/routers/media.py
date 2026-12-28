@@ -256,6 +256,71 @@ async def audio_track(path: str, track: int, request: Request) -> Response:
     return ranged_file(cached, request)
 
 
+@router.get("/subtitle-track")
+async def subtitle_track(
+    path: str | None = None,
+    track: int | None = None,
+    file: str | None = None,
+) -> Response:
+    """Отдаёт встроенную дорожку субтитров или внешний файл субтитров в WebVTT для плеера."""
+    if file:
+        try:
+            target = fsutil.safe_path(file)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(404, "Файл субтитров не найден")
+        if target.suffix.lower() == ".vtt":
+            return Response(
+                content=target.read_bytes(),
+                media_type="text/vtt; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
+        stat = target.stat()
+        key = hashlib.sha1(f"subf|{target}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:20]
+        ffmpeg_in = ["-i", str(target), "-map", "0:s:0"]
+    else:
+        if not path or track is None:
+            raise HTTPException(400, "Укажите файл видео и номер дорожки субтитров")
+        try:
+            target = fsutil.safe_path(path)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(404, "Это не файл")
+        if track < 0 or track > 31:
+            raise HTTPException(400, "Неверный номер дорожки субтитров")
+        stat = target.stat()
+        key = hashlib.sha1(f"subt|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
+        ffmpeg_in = ["-i", str(target), "-map", f"0:s:{track}"]
+
+    cached = _preview_dir() / f"sub_{key}.vtt"
+    if not cached.exists():
+        async with _preview_lock:
+            if not cached.exists():
+                tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp.vtt")
+                proc = await asyncio.create_subprocess_exec(
+                    binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    *ffmpeg_in, "-f", "webvtt", str(tmp),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=binaries.CREATE_NO_WINDOW,
+                    env=binaries.subprocess_env(),
+                )
+                _, err = await proc.communicate()
+                if proc.returncode != 0 or not tmp.exists():
+                    tmp.unlink(missing_ok=True)
+                    detail = err.decode("utf-8", "replace").strip().splitlines()
+                    raise HTTPException(422, detail[-1] if detail else "Не удалось прочитать субтитры")
+                os.replace(tmp, cached)
+                _prune_previews(cached.parent)
+    return Response(
+        content=cached.read_bytes(),
+        media_type="text/vtt; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def _build_preview(source: Path, output: Path, options, tag: int) -> None:
     tmp = output.with_name(f".{output.stem}.{os.getpid()}.{tag}.tmp{output.suffix}")
     try:

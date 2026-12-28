@@ -1,37 +1,38 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileText } from 'lucide-react'
 import { api } from '../lib/api'
 import { openSettings, useSpeech } from '../lib/speech'
+import type { MediaInfo } from '../lib/types'
 import { useStore } from '../store'
 import { Button, Section, Spinner } from './ui'
 import { Choice } from './ComposeRender'
+import { audioLabel } from './TracksSection'
 
 /**
- * Субтитры файлом .srt по речи ролика или звука — нейросетью Whisper.
+ * Субтитры файлом .srt по речи ролика или звука — нейросетью Whisper или GigaAM.
  *
- * Здесь только язык: файл делают «чтобы был», а вид субтитров тонко
- * подбирают в монтаже. Нарезка — сама: фразами по предложениям и паузам,
- * длинные в две строки, как принято в файлах субтитров. Отдельные
- * настройки «фразами / по слову», размер фразы и две строки отсюда убраны —
- * вернём, если о них попросят.
- *
- * Язык — свой у каждого файла (панель пересоздаётся при смене файла).
- * Каждый файл пачки — своя задача в очереди; готовый .srt ложится туда же,
- * куда и обработанные файлы.
+ * Здесь язык и выбор звуковой дорожки (если у видео их 2 и больше): файл делают
+ * «чтобы был», а вид субтитров тонко подбирают в монтаже.
  */
 export function MediaSubtitles({
   sources,
   beside,
-  audioTrack = 0,
+  audioTracks = [],
 }: {
   sources: string[]
   beside: boolean
-  audioTrack?: number
+  audioTracks?: MediaInfo['audioTracks']
 }) {
   const { status } = useSpeech()
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
   const [language, setLanguage] = useState('auto')
+  const [audioTrack, setAudioTrack] = useState(0)
+
+  const firstSource = sources[0] ?? ''
+  useEffect(() => {
+    setAudioTrack(0)
+  }, [firstSource, audioTracks.length])
 
   async function run() {
     try {
@@ -43,7 +44,7 @@ export function MediaSubtitles({
         unit: 'words',
         limit: 0,
         two_lines: true,
-        audio_track: audioTrack,
+        audio_track: audioTrack < audioTracks.length ? audioTrack : 0,
       })
       revealQueue()
     } catch (error) {
@@ -92,6 +93,18 @@ export function MediaSubtitles({
               value={language}
               options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
               onChange={setLanguage}
+            />
+          )}
+          {audioTracks.length >= 2 && (
+            <Choice
+              label="Дорожка"
+              hint="С какой звуковой дорожки распознавать речь."
+              value={String(audioTrack < audioTracks.length ? audioTrack : 0)}
+              options={audioTracks.map((track) => ({
+                value: String(track.index),
+                label: audioLabel(track),
+              }))}
+              onChange={(next) => setAudioTrack(Number(next))}
             />
           )}
           <Button

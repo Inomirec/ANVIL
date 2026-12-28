@@ -182,12 +182,13 @@ export const api = {
   movingImages: (paths: string[]) => post<{ moving: string[] }>('/api/library/moving', { paths }),
   fileInfo: (path: string) => request<FileInfo>(`/api/library/info?path=${encodeURIComponent(path)}`),
   /** ``raw`` — пики как есть, без подгонки под самый громкий момент файла. */
-  waveform: (path: string, buckets?: number, raw = false, stereo = false) =>
+  waveform: (path: string, buckets?: number, raw = false, stereo = false, track = 0) =>
     request<Waveform>(
       `/api/library/waveform?path=${encodeURIComponent(path)}` +
         (buckets ? `&buckets=${Math.round(buckets)}` : '') +
         (raw ? '&raw=1' : '') +
-        (stereo ? '&stereo=1' : ''),
+        (stereo ? '&stereo=1' : '') +
+        (track > 0 ? `&track=${track}` : ''),
     ),
   filmstrip: (path: string, frames?: number, height?: number) =>
     request<FilmstripInfo>(
@@ -445,6 +446,22 @@ export const mediaUrl = (path: string, stamp?: string | number) =>
 /** URL отдельной звуковой дорожки видео для прослушивания в плеере. */
 export const audioTrackUrl = (path: string, track: number, stamp?: string | number) =>
   `/api/media/audio-track?path=${encodeURIComponent(path)}&track=${track}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL дорожки субтитров (встроенной или внешнего файла) в WebVTT для плеера. */
+export const subtitleTrackUrl = (
+  params: { path?: string; track?: number; file?: string },
+  stamp?: string | number,
+) => {
+  const query = new URLSearchParams()
+  if (params.file) {
+    query.set('file', params.file)
+  } else if (params.path && params.track !== undefined) {
+    query.set('path', params.path)
+    query.set('track', String(params.track))
+  }
+  if (stamp) query.set('v', String(stamp))
+  return `/api/media/subtitle-track?${query.toString()}`
+}
 
 /** URL миниатюры файла. */
 export const thumbUrl = (path: string, stamp?: string | number) =>

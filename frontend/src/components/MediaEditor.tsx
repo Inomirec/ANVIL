@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ChevronDown,
   Contrast,
+  Headphones,
   Maximize2,
   Pause,
   Play,
   Repeat,
   Scissors,
   SkipBack,
+  Subtitles,
   Volume2,
   X,
 } from 'lucide-react'
-import { api, audioTrackUrl, fileStamp, mediaUrl } from '../lib/api'
+import { api, audioTrackUrl, fileStamp, mediaUrl, subtitleTrackUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -19,9 +22,53 @@ import { useZoomPan } from '../lib/zoomPan'
 import { Timeline, type Fades, type LaneFade } from './Timeline'
 import { fadeInGain, fadeOutGain } from '../lib/fades'
 import { VolumeControl } from './VolumeControl'
-import { IconButton } from './ui'
+import { Dropdown, IconButton } from './ui'
 import { ComposeGrid } from './ComposeFrameBox'
 import { PreviewBar, useGridChoice } from './PreviewBar'
+import { audioLabel, subtitleLabel } from './TracksSection'
+
+interface SubtitleCue {
+  start: number
+  end: number
+  text: string
+}
+
+function parseVttTime(raw: string): number {
+  const parts = raw.trim().replace(',', '.').split(':')
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2])
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1])
+  }
+  return Number(parts[0]) || 0
+}
+
+function parseVtt(raw: string): SubtitleCue[] {
+  const blocks = raw.replace(/\r\n?/g, '\n').split(/\n{2,}/)
+  const cues: SubtitleCue[] = []
+  for (const block of blocks) {
+    const lines = block.split('\n').map((line) => line.trimEnd())
+    const arrowIdx = lines.findIndex((line) => line.includes('-->'))
+    if (arrowIdx < 0) continue
+    const [left, right] = lines[arrowIdx].split('-->')
+    const start = parseVttTime(left)
+    const end = parseVttTime((right ?? '').trim().split(/\s+/)[0] ?? '')
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
+    const text = lines
+      .slice(arrowIdx + 1)
+      .join('\n')
+      .replace(/\{\\[^}]*\}/g, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&nbsp;/g, ' ')
+      .trim()
+    if (text) cues.push({ start, end, text })
+  }
+  return cues
+}
 
 export interface TrimState {
   in: number | null
@@ -67,7 +114,6 @@ export function MediaEditor({
   trackVolume,
   onTrackVolumeChange,
   streamCopy = false,
-  audioTrack = 0,
 }: {
   file: FileInfo
   trim: TrimState
@@ -79,8 +125,6 @@ export function MediaEditor({
   onTrackVolumeChange: (volume: number) => void
   /** Выбран режим «Без сжатия» — показываем на таймлайне места ключевых кадров. */
   streamCopy?: boolean
-  /** Выбранная звуковая дорожка из боковой панели (0 — первая, штатная). */
-  audioTrack?: number
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
@@ -97,16 +141,36 @@ export function MediaEditor({
   const [keyframes, setKeyframes] = useState<number[] | null>(null)
   const [grabbing, setGrabbing] = useState(false)
   const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
+  // Озвучка и субтитры самого плеера (не влияют на настройки экспорта справа).
+  const [playerAudioTrack, setPlayerAudioTrack] = useState(0)
+  const [playerSub, setPlayerSub] = useState<string | null>(null)
+  const [lastPlayerSub, setLastPlayerSub] = useState<string | null>(null)
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([])
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
 
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
 
   const isVideo = file.kind === 'video'
+  const builtInAudioTracks = file.media?.audioTracks ?? []
+  const audioTrack = playerAudioTrack < builtInAudioTracks.length ? playerAudioTrack : 0
   const useAltAudio =
     isVideo &&
     audioTrack > 0 &&
-    (file.media?.audioTracks?.length ?? 0) > audioTrack
+    builtInAudioTracks.length > audioTrack
+
+  // Доступные субтитры для просмотра в плеере: встроенные текстовые + соседние файлы из папки.
+  const previewSubOptions = isVideo
+    ? [
+        ...(file.media?.subtitleTracks ?? [])
+          .filter((item) => !item.bitmap)
+          .map((item) => ({ value: `track:${item.index}`, label: subtitleLabel(item) })),
+        ...(file.nearbySubtitles ?? []).map((item) => ({
+          value: `file:${item.path}`,
+          label: item.name,
+        })),
+      ]
+    : []
   // Колесо над кадром приближает его, зажатое колесо таскает: мелкую надпись
   // или край кадра иначе не разглядеть. На готовый файл не влияет.
   const zoom = useZoomPan(file.path, isVideo ? 8 : 1, isVideo ? 0.4 : 1)
@@ -167,6 +231,10 @@ export function MediaEditor({
     setTime(0)
     setPlaying(false)
     setError(null)
+    setPlayerAudioTrack(0)
+    setPlayerSub(null)
+    setLastPlayerSub(null)
+    setSubtitleCues([])
     const media = mediaRef.current
     if (media) {
       media.pause()
@@ -178,8 +246,32 @@ export function MediaEditor({
     ensureTrimRef.current(total)
   }, [file.path, stamp, file.media?.duration])
 
+  // Подгружаем выбранную в плеере дорожку субтитров (встроенную или файл из папки).
+  useEffect(() => {
+    if (!isVideo || !playerSub) {
+      setSubtitleCues([])
+      return
+    }
+    let cancelled = false
+    const url = playerSub.startsWith('file:')
+      ? subtitleTrackUrl({ file: playerSub.slice(5) }, stamp)
+      : subtitleTrackUrl({ path: file.path, track: Number(playerSub.slice(6)) }, stamp)
+    fetch(url)
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error('Не удалось загрузить субтитры'))))
+      .then((text) => {
+        if (!cancelled) setSubtitleCues(parseVtt(text))
+      })
+      .catch(() => {
+        if (!cancelled) setSubtitleCues([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isVideo, playerSub, file.path, stamp])
+
   // Осциллограмму считает бэкенд и кэширует на диске: во второй раз она
   // появляется мгновенно. Пока считается — на дорожке видна заглушка.
+  // При переключении озвучки в плеере волна перестраивается под неё.
   useEffect(() => {
     if (!file.media?.hasAudio) {
       setPeaks(null)
@@ -189,7 +281,7 @@ export function MediaEditor({
     setPeaks(null)
     setPeaksLoading(true)
     api
-      .waveform(file.path)
+      .waveform(file.path, undefined, false, false, audioTrack)
       .then((data) => {
         if (!cancelled) setPeaks(data.peaks ?? null)
       })
@@ -203,7 +295,7 @@ export function MediaEditor({
     return () => {
       cancelled = true
     }
-  }, [file.path, stamp, file.media?.hasAudio])
+  }, [file.path, stamp, file.media?.hasAudio, audioTrack])
 
   /** Держит громкость и затемнение в соответствии с нарисованными затуханиями. */
   const applyFades = useCallback(
@@ -624,7 +716,76 @@ export function MediaEditor({
             onSnap={() => void grabFrame()}
             snapping={grabbing}
             snapTitle="Сохранить текущий кадр картинкой (S)"
-          />
+          >
+            {builtInAudioTracks.length >= 2 && (
+              <Dropdown
+                value={String(audioTrack)}
+                title="Озвучка в плеере и на волне таймлайна (на настройки обработки не влияет)"
+                options={builtInAudioTracks.map((item) => ({
+                  value: String(item.index),
+                  label: audioLabel(item),
+                }))}
+                onChange={(next) => setPlayerAudioTrack(Number(next))}
+                className={`inline-flex h-6 items-center gap-0.5 rounded-md px-1 transition-colors ${
+                  audioTrack > 0
+                    ? 'bg-accent/20 text-accent-soft hover:bg-accent/30'
+                    : 'text-ink-faint hover:bg-surface-3/70 hover:text-ink'
+                }`}
+              >
+                <Headphones size={13} />
+                <ChevronDown size={11} />
+              </Dropdown>
+            )}
+
+            {previewSubOptions.length > 0 && (
+              <div className="flex items-center">
+                <IconButton
+                  className="h-6 w-6"
+                  active={playerSub !== null}
+                  title={
+                    playerSub !== null
+                      ? 'Скрыть субтитры в плеере'
+                      : 'Показать субтитры поверх видео в плеере'
+                  }
+                  onClick={() => {
+                    if (playerSub !== null) {
+                      setPlayerSub(null)
+                      return
+                    }
+                    const target =
+                      lastPlayerSub && previewSubOptions.some((item) => item.value === lastPlayerSub)
+                        ? lastPlayerSub
+                        : previewSubOptions[0].value
+                    setPlayerSub(target)
+                    setLastPlayerSub(target)
+                  }}
+                >
+                  <Subtitles size={13} />
+                </IconButton>
+                {previewSubOptions.length >= 2 && (
+                  <Dropdown
+                    value={playerSub ?? '__off__'}
+                    title="Выбрать субтитры для просмотра в плеере"
+                    className="flex h-6 w-3.5 items-center justify-center text-ink-faint hover:text-ink"
+                    options={[
+                      { value: '__off__', label: 'Выкл' },
+                      ...previewSubOptions,
+                    ]}
+                    onChange={(next) => {
+                      if (next === '__off__') {
+                        setPlayerSub(null)
+                      } else {
+                        setPlayerSub(next)
+                        setLastPlayerSub(next)
+                      }
+                    }}
+                  >
+                    <ChevronDown size={11} />
+                  </Dropdown>
+                )}
+              </div>
+            )}
+          </PreviewBar>
         )}
         {!isVideo && zoom.changed && (
           <button
@@ -721,6 +882,25 @@ export function MediaEditor({
             <ComposeGrid kind={grid.shown} />
           </div>
         )}
+
+        {isVideo && playerSub !== null && videoBox && subtitleCues.length > 0 && (() => {
+          const active = subtitleCues.filter((cue) => time >= cue.start && time <= cue.end)
+          if (active.length === 0) return null
+          const fontSize = Math.max(12, Math.min(26, Math.round(videoBox.height * 0.045)))
+          return (
+            <div
+              className="pointer-events-none absolute flex items-end justify-center px-[6%] pb-[4%]"
+              style={{ ...videoBox, transform: zoom.transform }}
+            >
+              <div
+                className="max-w-full whitespace-pre-line rounded-md bg-black/70 px-2.5 py-1 text-center font-medium leading-snug text-white shadow-md"
+                style={{ fontSize, textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
+              >
+                {active.map((cue) => cue.text).join('\n')}
+              </div>
+            </div>
+          )
+        })()}
 
         {/* По бокам от плашки: середина верха — её. */}
         <FitLine

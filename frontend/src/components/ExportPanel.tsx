@@ -120,7 +120,6 @@ export function ExportPanel({
   trackVolume,
   onDone,
   onStreamCopyChange,
-  onAudioTrackChange,
 }: {
   file: FileInfo | null
   trim: TrimState
@@ -129,7 +128,6 @@ export function ExportPanel({
   trackVolume: number
   onDone?: () => void
   onStreamCopyChange?: (active: boolean) => void
-  onAudioTrackChange?: (track: number) => void
 }) {
   const presets = useStore((state) => state.presets)
   const checked = useStore((state) => state.checked)
@@ -282,24 +280,19 @@ export function ExportPanel({
     onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
   }, [streamCopy, gif, isAudio, onStreamCopyChange])
 
-  // Выбранная встроенная дорожка (если «Все встроенные» или внешние файлы — первая, 0).
-  const selectedPreviewTrack =
-    !isAudio &&
-    !gif &&
-    tracksChoice.audioMode !== 'none' &&
-    tracksChoice.audioExternals.length === 0 &&
-    tracksChoice.track >= 0
-      ? tracksChoice.track
-      : 0
-  useEffect(() => {
-    onAudioTrackChange?.(selectedPreviewTrack)
-  }, [selectedPreviewTrack, onAudioTrackChange])
-
-  const audioCut = !isAudio && !gif && tracksChoice.audioMode === 'none'
+  const allBuiltInAudio = file?.media?.audioTracks ?? []
+  const allBuiltInAudioIdx = allBuiltInAudio.map((item) => item.index)
+  const keptBuiltInAudio =
+    tracksChoice.audioMode === 'none'
+      ? allBuiltInAudioIdx.filter((idx) => !tracksChoice.audioBuiltIn.includes(idx))
+      : tracksChoice.audioBuiltIn
+  const audioExternals =
+    !isAudio && !gif && tracksChoice.audioMode === 'embed' ? tracksChoice.audioExternals : []
+  const audioCut =
+    !isAudio && !gif && keptBuiltInAudio.length === 0 && audioExternals.length === 0
   const hasAnyAudio = Boolean(
     isAudio ||
-      (!audioCut &&
-        (file?.media?.hasAudio || (tracksChoice.audioExternals.length > 0 && tracksChoice.audioMode === 'embed'))),
+      (!audioCut && (allBuiltInAudio.length > 0 || file?.media?.hasAudio || audioExternals.length > 0)),
   )
   const hasMultichannel = Boolean(
     !audioCut &&
@@ -343,34 +336,58 @@ export function ExportPanel({
     if (audioCut) {
       return { track: 0, tracks: [], track_language: null, track_title: null }
     }
-    const hasExt = !isAudio && !gif && tracksChoice.audioMode === 'embed' && tracksChoice.audioExternals.length > 0
-    if (hasExt) {
-      const keep = tracksChoice.keepBuiltinAudio && (file?.media?.audioTracks?.length ?? 0) > 0
-      return { track: 0, tracks: keep ? [-1] : [], track_language: null, track_title: null }
+    if (keptBuiltInAudio.length === 0) {
+      return { track: 0, tracks: [], track_language: null, track_title: null }
     }
-    if (tracksChoice.track < 0) return { track: 0, tracks: [-1] }
-    const chosen = file?.media?.audioTracks?.find((item) => item.index === tracksChoice.track)
-    return {
-      track: tracksChoice.track,
-      tracks: [],
-      track_language: chosen?.language ?? null,
-      track_title: chosen?.title ?? null,
+    if (allBuiltInAudioIdx.length > 1 && keptBuiltInAudio.length === allBuiltInAudioIdx.length) {
+      return { track: 0, tracks: [-1] }
     }
+    if (keptBuiltInAudio.length === 1 && tracksChoice.audioMode !== 'none') {
+      const idx = keptBuiltInAudio[0]
+      const chosen = allBuiltInAudio.find((item) => item.index === idx)
+      return {
+        track: idx,
+        tracks: [],
+        track_language: chosen?.language ?? null,
+        track_title: chosen?.title ?? null,
+      }
+    }
+    return { track: keptBuiltInAudio[0], tracks: keptBuiltInAudio }
   }
 
   function subtitleRequest() {
-    const { subMode, burn, subtitle, externals, keepBuiltinSubs } = tracksChoice
-    const hasEmbeddedSubs = (file?.media?.subtitleTracks?.length ?? 0) > 0
+    const { subMode, burn, subBuiltIn, subExternals } = tracksChoice
+    const allSubs = file?.media?.subtitleTracks ?? []
+    const allSubIdx = allSubs.map((item) => item.index)
+    const hasEmbeddedSubs = allSubs.length > 0
     if (subMode === 'none') {
-      return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
-    }
-    if (subMode === 'extract') {
       if (!hasEmbeddedSubs) {
         return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
       }
-      const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
+      // В режиме «Вырезать» отмеченные дорожки удаляются, остальные остаются в видео.
+      const remaining = allSubIdx.filter((idx) => !subBuiltIn.includes(idx))
+      if (remaining.length === 0) {
+        return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
+      }
+      const chosen = remaining.length === 1 ? allSubs.find((item) => item.index === remaining[0]) : undefined
       return {
-        tracks: [subtitle],
+        tracks: allSubIdx.length > 1 && remaining.length === allSubIdx.length ? [-1] : remaining,
+        embed: true,
+        burn: false,
+        extract: false,
+        external: null,
+        externals: [],
+        language: chosen?.language ?? null,
+        title: chosen?.title ?? null,
+      }
+    }
+    if (subMode === 'extract') {
+      if (!hasEmbeddedSubs || subBuiltIn.length === 0) {
+        return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
+      }
+      const chosen = subBuiltIn.length === 1 ? allSubs.find((item) => item.index === subBuiltIn[0]) : undefined
+      return {
+        tracks: allSubIdx.length > 1 && subBuiltIn.length === allSubIdx.length ? [-1] : subBuiltIn,
         embed: false,
         burn: false,
         extract: true,
@@ -381,30 +398,55 @@ export function ExportPanel({
       }
     }
     // subMode === 'embed'
-    if (externals.length > 0) {
-      const burning = !streamCopy && burn
-      return {
-        tracks: hasEmbeddedSubs && keepBuiltinSubs && !burning ? [-1] : [],
-        embed: true,
-        burn: burning,
-        extract: false,
-        external: null,
-        externals: burning ? [externals[0]] : externals,
-        language: null,
-        title: null,
+    const burning = !streamCopy && burn
+    if (burning) {
+      if (subExternals.length > 0) {
+        return {
+          tracks: [],
+          embed: true,
+          burn: true,
+          extract: false,
+          external: null,
+          externals: [subExternals[0]],
+          language: null,
+          title: null,
+        }
       }
-    }
-    if (!hasEmbeddedSubs) {
+      if (hasEmbeddedSubs && subBuiltIn.length > 0) {
+        const chosen = allSubs.find((item) => item.index === subBuiltIn[0])
+        return {
+          tracks: [subBuiltIn[0]],
+          embed: true,
+          burn: true,
+          extract: false,
+          external: null,
+          externals: [],
+          language: chosen?.language ?? null,
+          title: chosen?.title ?? null,
+        }
+      }
       return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
     }
-    const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
+    if (subBuiltIn.length === 0 && subExternals.length === 0) {
+      return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
+    }
+    const chosen =
+      subBuiltIn.length === 1 && subExternals.length === 0
+        ? allSubs.find((item) => item.index === subBuiltIn[0])
+        : undefined
+    const tracks =
+      !hasEmbeddedSubs || subBuiltIn.length === 0
+        ? []
+        : allSubIdx.length > 1 && subBuiltIn.length === allSubIdx.length
+          ? [-1]
+          : subBuiltIn
     return {
-      tracks: [subtitle],
+      tracks,
       embed: true,
-      burn: !streamCopy && burn,
+      burn: false,
       extract: false,
       external: null,
-      externals: [],
+      externals: subExternals,
       language: chosen?.language ?? null,
       title: chosen?.title ?? null,
     }
@@ -440,15 +482,14 @@ export function ExportPanel({
       ...audio,
       ...(audioCut ? { codec: 'none' } : {}),
       external: null,
-      externals:
-        !isAudio && !gif && tracksChoice.audioMode === 'embed'
-          ? tracksChoice.audioExternals
-          : [],
-      keep_builtin:
-        !isAudio && !gif && tracksChoice.audioMode === 'embed' && tracksChoice.audioExternals.length > 0
-          ? tracksChoice.keepBuiltinAudio
-          : false,
-      extract: !isAudio && !gif && Boolean(file?.media?.hasAudio) && tracksChoice.audioMode === 'extract',
+      externals: audioExternals,
+      keep_builtin: audioExternals.length > 0 && keptBuiltInAudio.length > 0,
+      extract:
+        !isAudio &&
+        !gif &&
+        allBuiltInAudio.length > 0 &&
+        tracksChoice.audioMode === 'extract' &&
+        tracksChoice.audioBuiltIn.length > 0,
       fade_in: withTrim ? fades.audio.in : 0,
       fade_out: withTrim ? fades.audio.out : 0,
       fade_in_curve: fades.audio.inCurve ?? '',
@@ -604,7 +645,7 @@ export function ExportPanel({
           <MediaSubtitles
             sources={file ? (single ? [file.path] : batch) : batch}
             beside={!intoSubfolder}
-            audioTrack={selectedPreviewTrack}
+            audioTracks={file?.media?.audioTracks}
           />
           {/* GIF / WebP скрыт из инструментов до переноса в ручные настройки видеокодеков */}
           </>

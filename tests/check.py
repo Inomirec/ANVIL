@@ -575,6 +575,43 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               and keep_subs[2].get("tags", {}).get("language") == "rus",
               job.get("error") or f"subs={len(keep_subs)} tags={[s.get('tags') for s in keep_subs]}")
 
+        # Волна таймлайна под выбранную звуковую дорожку (0 — тихая, 1 — громкая, raw=1).
+        st_w0, w0 = server.call("GET", f"/api/library/waveform?path={quote(str(media['tracks']))}&raw=1&track=0")
+        st_w1, w1 = server.call("GET", f"/api/library/waveform?path={quote(str(media['tracks']))}&raw=1&track=1")
+        peak0 = max(w0.get("peaks", [0.0])) if isinstance(w0, dict) else 0.0
+        peak1 = max(w1.get("peaks", [0.0])) if isinstance(w1, dict) else 0.0
+        check("звуковая волна перестраивается под выбранную дорожку (track=1 громче track=0)",
+              st_w0 == 200 and st_w1 == 200 and peak1 > peak0 * 2,
+              f"peak0={peak0}, peak1={peak1}")
+
+        # Просмотр субтитров в плеере: встроенная дорожка и внешний .ass → WebVTT.
+        st_sb, sb_bytes = server.call("GET", f"/api/media/subtitle-track?path={quote(str(combo_vid))}&track=0")
+        st_sf, sf_bytes = server.call("GET", f"/api/media/subtitle-track?file={quote(str(ext_ass))}")
+        sb_txt = sb_bytes.decode("utf-8", "replace") if isinstance(sb_bytes, (bytes, bytearray)) else ""
+        sf_txt = sf_bytes.decode("utf-8", "replace") if isinstance(sf_bytes, (bytes, bytearray)) else ""
+        check("предпросмотр субтитров в плеере (/api/media/subtitle-track) отдаёт WebVTT для встроенных и .ass",
+              st_sb == 200 and st_sf == 200 and "WEBVTT" in sb_txt and "WEBVTT" in sf_txt and "Привет мир" in sf_txt,
+              f"built={st_sb}/{len(sb_txt)}, ext={st_sf}/{len(sf_txt)}")
+
+        # Выборочное оставление 1 из 2 встроенных дорожек + добавление внешней озвучки.
+        job = server.export({
+            "source": str(combo_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "video": {"container": "mkv"},
+            "audio": {"tracks": [1], "externals": [str(ext_eac3)], "keep_builtin": True},
+            "subtitles": {"embed": True, "tracks": [0]},
+        })
+        out = done_file(job)
+        part_probe = probe(out) if out else {}
+        part_a = [s for s in part_probe.get("streams", []) if s.get("codec_type") == "audio"]
+        part_s = [s for s in part_probe.get("streams", []) if s.get("codec_type") == "subtitle"]
+        check("выборочные дорожки: 1 встроенная + 1 внешняя озвучка и 1 из 2 субтитров",
+              bool(out) and len(part_a) == 2 and len(part_s) == 1
+              and part_a[0].get("tags", {}).get("title") == "Anilibria"
+              and "Оригинальная" in (part_a[1].get("tags", {}).get("title") or ""),
+              job.get("error") or f"a={[s.get('tags') for s in part_a]}, s={len(part_s)}")
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)

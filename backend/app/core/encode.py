@@ -952,11 +952,18 @@ def subtitles_only(request: ExportRequest, info: MediaInfo | None = None) -> boo
     вшивки и вырезки звука картинка и звук копируются как есть, и рядом
     появилась бы вторая такая же серия.
     """
+    audio_trimmed = (
+        info is not None
+        and len(info.audio_tracks) > 1
+        and bool(request.audio.tracks)
+        and len(chosen_audio(request, info)) < len(info.audio_tracks)
+    )
     return (
         request.subtitles.extract
         and not request.subtitles.embed
         and not request.audio.extract
         and not external_audio_files(request)
+        and not audio_trimmed
         and bool(request.subtitles.tracks)
         and request.stream_copy
         and not _is_trimmed(request.trim, info)

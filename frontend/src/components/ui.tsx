@@ -30,7 +30,7 @@ export function QuietHints({ children }: { children: ReactNode }) {
 
 /** Подпись под полем — или ничего, если подсказки прячутся в наведение. */
 /** Подсказка при наведении — только там, где она не написана под полем. */
-function useHintTitle(hint?: string): string | undefined {
+export function useHintTitle(hint?: string): string | undefined {
   return useContext(Quiet) ? hint : undefined
 }
 
@@ -634,7 +634,13 @@ export function Dropdown<T extends string>({
   useEffect(() => {
     if (!open) return
     const close = (event: Event) => {
-      if (event.type === 'mousedown' && trigger.current?.contains(event.target as Node)) return
+      if (
+        event.type === 'mousedown' &&
+        (trigger.current?.contains(event.target as Node) || list.current?.contains(event.target as Node))
+      ) {
+        return
+      }
+      if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return
       setOpen(false)
     }
     window.addEventListener('mousedown', close)
@@ -665,7 +671,7 @@ export function Dropdown<T extends string>({
       {open && createPortal(
         <div
           ref={list}
-          className="fixed z-50 min-w-[150px] rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
+          className="fixed z-50 max-h-[min(320px,calc(100vh-16px))] min-w-[150px] max-w-[min(340px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
           style={place}
           // Нажатия по списку не всплывают к окну, рядом с которым он открыт.
           onPointerDown={(event) => event.stopPropagation()}
@@ -697,6 +703,163 @@ export function Dropdown<T extends string>({
               )}
             </button>
           ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+export interface MultiDropdownOption {
+  value: string
+  label: string
+  checked: boolean
+  title?: string
+  disabled?: boolean
+  /** Отделитель сверху — например между встроенными дорожками и файлами папки. */
+  separatorBefore?: boolean
+}
+
+/**
+ * Выпадающий список с галочками-квадратиками и прокруткой.
+ * При клике по пункту остаётся открытым, чтобы можно было отметить сразу
+ * несколько дорожек или файлов; закрывается кликом мимо или клавишей Escape.
+ */
+export function MultiDropdown({
+  options,
+  onToggle,
+  footerAction,
+  single = false,
+  children,
+  align = 'right',
+  title,
+  className = '',
+}: {
+  options: MultiDropdownOption[]
+  onToggle: (value: string) => void
+  footerAction?: { label: string; onClick: () => void; icon?: ReactNode }
+  /** Одиночный выбор (например, для вжигания субтитров в кадр): закрывается по клику. */
+  single?: boolean
+  children: ReactNode
+  align?: 'left' | 'right'
+  title?: string
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState({ left: 0, top: 0 })
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const from = trigger.current?.getBoundingClientRect()
+    const size = list.current?.getBoundingClientRect()
+    if (!from || !size) return
+    const gap = 6
+    const left = align === 'right' ? from.right - size.width : from.left
+    setPlace({
+      left: Math.max(gap, Math.min(left, window.innerWidth - size.width - gap)),
+      top: Math.max(
+        gap,
+        Math.min(from.bottom + 4, window.innerHeight - size.height - gap),
+      ),
+    })
+  }, [open, align, options.length])
+
+  useEffect(() => {
+    if (!open) return
+    const close = (event: Event) => {
+      if (
+        event.type === 'mousedown' &&
+        (trigger.current?.contains(event.target as Node) || list.current?.contains(event.target as Node))
+      ) {
+        return
+      }
+      if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return
+      setOpen(false)
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', close)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [open])
+
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        title={title}
+        onClick={() => setOpen((was) => !was)}
+        className={className}
+      >
+        {children}
+      </button>
+      {open && createPortal(
+        <div
+          ref={list}
+          className="fixed z-50 max-h-[min(320px,calc(100vh-16px))] min-w-[200px] max-w-[min(340px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
+          style={place}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {options.map((item) => (
+            <div key={item.value}>
+              {item.separatorBefore && <div className="my-1 border-t border-line-soft" />}
+              <button
+                type="button"
+                title={item.title ?? item.label}
+                disabled={item.disabled}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={() => {
+                  onToggle(item.value)
+                  if (single) setOpen(false)
+                }}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  item.checked
+                    ? 'bg-accent/15 text-ink'
+                    : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
+                }`}
+              >
+                {single ? (
+                  <span className="w-3 shrink-0 text-accent-soft">
+                    {item.checked && <Check size={12} />}
+                  </span>
+                ) : (
+                  <span
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                      item.checked
+                        ? 'border-accent bg-accent text-[#0d1413]'
+                        : 'border-line bg-surface text-transparent'
+                    }`}
+                  >
+                    <Check size={10} strokeWidth={3} />
+                  </span>
+                )}
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              </button>
+            </div>
+          ))}
+          {footerAction && (
+            <>
+              {options.length > 0 && <div className="my-1 border-t border-line-soft" />}
+              <button
+                type="button"
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={() => {
+                  setOpen(false)
+                  footerAction.onClick()
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-accent-soft transition-colors hover:bg-surface-3"
+              >
+                {footerAction.icon && <span className="shrink-0">{footerAction.icon}</span>}
+                <span className="min-w-0 flex-1 truncate">{footerAction.label}</span>
+              </button>
+            </>
+          )}
         </div>,
         document.body,
       )}

@@ -409,6 +409,7 @@ async def audio_waveform(
     buckets: int = waveform.DEFAULT_BUCKETS,
     raw: bool = False,
     stereo: bool = False,
+    track: int = 0,
 ) -> dict[str, Any]:
     """Огибающая звука для таймлайна: список пиков от 0 до 1 (моно или стерео)."""
     try:
@@ -420,7 +421,7 @@ async def audio_waveform(
         raise HTTPException(400, "У этого файла нет звуковой дорожки")
 
     try:
-        return await waveform.peaks(target, max(120, min(buckets, 12000)), raw, stereo)
+        return await waveform.peaks(target, max(120, min(buckets, 12000)), raw, stereo, max(0, min(track, 31)))
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить звуковую волну: {exc}") from exc
 
