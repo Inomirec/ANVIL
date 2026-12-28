@@ -590,7 +590,12 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               st_sb == 200 and st_sf == 200 and "WEBVTT" in sb_txt and "WEBVTT" in sf_txt and "Привет мир" in sf_txt,
               f"built={st_sb}/{len(sb_txt)}, ext={st_sf}/{len(sf_txt)}")
 
-        # Оригинальный ASS + шрифты из папки Fonts.
+        # Потоковая озвучка (0 байт на диск) + оригинальный ASS + шрифты из папки Fonts.
+        st_as, as_bytes = server.call("GET", f"/api/media/audio-stream?path={quote(str(media['tracks']))}&track=1&start=0.5")
+        check("потоковая озвучка в плеере (/api/media/audio-stream) отдаёт MP3",
+              st_as == 200 and isinstance(as_bytes, (bytes, bytearray)) and len(as_bytes) > 500,
+              f"status={st_as}, bytes={len(as_bytes) if isinstance(as_bytes, (bytes, bytearray)) else 0}")
+
         st_ass1, ass1 = server.call("GET", f"/api/media/subtitle-ass?path={quote(str(combo_vid))}&track=0")
         st_ass2, ass2 = server.call("GET", f"/api/media/subtitle-ass?file={quote(str(ext_ass))}")
         ass1_txt = ass1.decode("utf-8", "replace") if isinstance(ass1, (bytes, bytearray)) else ""

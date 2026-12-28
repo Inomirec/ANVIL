@@ -221,6 +221,69 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
     return {"jobs": jobs}
 
 
+@router.get("/audio-stream")
+async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingResponse:
+    """Мгновенный поток выбранной звуковой дорожки с нужной секунды (MP3, 0 байт на диск)."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if track < 0 or track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+
+    offset = max(0.0, float(start))
+    if offset > 1.0:
+        pre_seek = ["-ss", f"{offset - 0.5:.3f}"]
+        post_seek = ["-ss", "0.500"]
+    elif offset > 0.01:
+        pre_seek = []
+        post_seek = ["-ss", f"{offset:.3f}"]
+    else:
+        pre_seek = []
+        post_seek = []
+
+    args = [
+        binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error",
+        *pre_seek,
+        "-i", str(target),
+        *post_seek,
+        "-vn", "-sn", "-map", f"0:a:{track}",
+        "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2",
+        "-write_xing", "0", "-flush_packets", "1",
+        "-f", "mp3", "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+
+    async def stream() -> AsyncIterator[bytes]:
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = await proc.stdout.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+            with contextlib.suppress(OSError):
+                await proc.wait()
+
+    return StreamingResponse(
+        stream(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 _FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
 _FONT_KEY_RE = re.compile(r"^[0-9a-f]{20}$")
 
