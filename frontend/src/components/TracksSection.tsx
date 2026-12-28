@@ -49,9 +49,11 @@ export function initialTracks(
     audioMode: audio.length > 0 ? 'keep' : 'none',
     track: audio.find((item) => item.default)?.index ?? 0,
     audioExternal: null,
-    subMode: 'none',
+    // Если в файле уже есть встроенные субтитры — сохраняем их по умолчанию
+    // («Вшить» + «Все встроенные»), чтобы не терялись при обычной обработке.
+    subMode: subs.length > 0 ? 'embed' : 'none',
     burn: false,
-    subtitle: subs.find((item) => item.default)?.index ?? 0,
+    subtitle: subs.length > 1 ? -1 : (subs[0]?.index ?? 0),
     // Если встроенных субтитров нет, а рядом в папке лежит файл с тем же именем —
     // сразу подставляем его: человеку достаточно переключить на «Вшить».
     external: subs.length === 0 && nearby?.length ? nearby[0].path : null,
@@ -345,8 +347,11 @@ export function TracksSection({
                 {audio.length > 1 ? (
                   <Choice
                     label="Какую"
-                    value={String(effectiveAudioTrack < 0 ? 0 : effectiveAudioTrack)}
-                    options={audio.map((track) => ({ value: String(track.index), label: audioLabel(track) }))}
+                    value={String(effectiveAudioTrack === AUDIO_NONE ? -1 : effectiveAudioTrack)}
+                    options={[
+                      ...audio.map((track) => ({ value: String(track.index), label: audioLabel(track) })),
+                      { value: '-1', label: 'Все' },
+                    ]}
                     onChange={(track) => set({ track: Number(track), audioExternal: null })}
                   />
                 ) : (
@@ -381,6 +386,7 @@ export function TracksSection({
           <div className="space-y-1.5">
             <span className="label">Субтитры</span>
             <Segmented
+              fit
               columns={subs.length > 0 ? 3 : 2}
               value={mode}
               options={[
@@ -410,6 +416,14 @@ export function TracksSection({
               ]}
               onChange={(next) => {
                 const subMode = next as SubMode
+                if (subMode === 'embed' && subs.length > 0) {
+                  set({
+                    subMode,
+                    external: null,
+                    subtitle: subs.length > 1 && !value.burn ? -1 : value.subtitle,
+                  })
+                  return
+                }
                 const autoFile =
                   subMode === 'embed' && subs.length === 0 && !value.external && nearby.length > 0
                     ? nearby[0].path

@@ -399,13 +399,17 @@ export function ExportPanel({
   }
 
   const targetKind = file ? file.kind : 'video'
+  const total = file?.media?.duration ?? 0
+  const cutting =
+    (trim.in !== null && trim.in > 0.05) ||
+    (trim.out !== null && total > 0 && trim.out < total - 0.05)
   const buildRequest = (source: string, withTrim: boolean) => ({
     source,
     kind: gif ? (toWebp ? ('image' as const) : ('video' as const)) : targetKind,
     ...(toWebp ? { image: { ...GIF_WEBP.options.image, boxes: [], box_color: 'black', crop: null } } : {}),
     // Без подпапки результат кладём прямо в папку исходника.
     output_dir: intoSubfolder ? null : parentDir(source),
-    trim: withTrim ? { start: trim.in, end: trim.out } : { start: null, end: null },
+    trim: withTrim && cutting ? { start: trim.in, end: trim.out } : { start: null, end: null },
     // Затухания нарисованы на дорожках открытого файла — в пакет их не тащим.
     video: {
       ...video,
@@ -536,10 +540,6 @@ export function ExportPanel({
   }
 
   const sourceHeight = file?.media?.height ?? 0
-  const total = file?.media?.duration ?? 0
-  const cutting =
-    (trim.in !== null && trim.in > 0.05) ||
-    (trim.out !== null && total > 0 && trim.out < total - 0.05)
 
   // Подсказка у каждого варианта своя: сравнивает исходник именно с ним.
   // Общая подсказка раздела описывала выбранный вариант, и над 720p при

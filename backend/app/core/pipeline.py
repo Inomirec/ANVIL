@@ -196,38 +196,53 @@ def submit_export(request: ExportRequest) -> Job:
                     qualityUsed=result.quality_used,
                 )
             elif encode.audio_extract_only(request):
-                # Достаём выбранную звуковую дорожку видео отдельным аудиофайлом.
+                # Достаём выбранную (или все) звуковую дорожку отдельными файлами.
+                # Если одновременно выбрано «Достать» у субтитров — вытаскиваем и их.
                 info = await probe(source)
                 if not info.has_audio:
                     raise RuntimeError("В этом видео нет звуковой дорожки")
-                extension = encode.audio_extract_extension(request, info)
-                output = resolve_output(request, extension, reserve=True)
-                ctx.job.output = str(output)
-                output.parent.mkdir(parents=True, exist_ok=True)
+                place = resolve_output(request, ".m4a")
+                place.parent.mkdir(parents=True, exist_ok=True)
+                targets = encode.audio_extract_outputs(request, info, place.with_name(source.stem))
                 duration = encode.clip_duration(request.trim, info) or 0.0
-                args = encode.audio_extract_command(request, output, info)
-                await run_ffmpeg(
-                    ctx, args, total_duration=duration or None,
-                    label="Извлечение звука", stall_timeout=90.0, stall_mode="copy",
-                )
+                written: list[Path] = []
+                for idx, raw_target in targets:
+                    target = fsutil.unique_path(raw_target, reserve=True)
+                    try:
+                        args = encode.audio_extract_command(request, target, info, track=idx)
+                        await run_ffmpeg(
+                            ctx, args, total_duration=duration or None,
+                            label="Извлечение звука", stall_timeout=90.0, stall_mode="copy",
+                        )
+                        written.append(target)
+                    finally:
+                        fsutil.release_path(target)
+                sub_written: list[Path] = []
+                if request.subtitles.extract and request.subtitles.tracks:
+                    sub_written = await _write_subtitles(ctx, request, info, place.with_name(source.stem))
+                all_files = written + sub_written
+                ctx.job.output = str(all_files[0]) if all_files else None
                 ctx.meta(
-                    sizeAfter=output.stat().st_size if output.exists() else 0,
+                    sizeAfter=sum(path.stat().st_size for path in all_files if path.exists()),
                     audioExtract=True,
-                )
-            elif encode.subtitles_only(request):
-                # Видео осталось бы прежним — пишем одни субтитры, рядом с
-                # тем местом, куда легла бы копия, и под именем исходника.
-                info = await probe(source)
-                place = resolve_output(request, ".mks")
-                outputs = await _write_subtitles(ctx, request, info, place.with_name(source.stem))
-                if not outputs:
-                    raise RuntimeError("В файле нет выбранных субтитров")
-                ctx.job.output = str(outputs[0])
-                ctx.meta(
-                    subtitlesOnly=True,
-                    sizeAfter=sum(path.stat().st_size for path in outputs if path.exists()),
+                    **({"subtitlesExtracted": len(sub_written)} if sub_written else {}),
                 )
             else:
+                info = await probe(source)
+                if encode.subtitles_only(request, info):
+                    # Видео осталось бы прежним — пишем одни субтитры, рядом с
+                    # тем местом, куда легла бы копия, и под именем исходника.
+                    place = resolve_output(request, ".mks")
+                    outputs = await _write_subtitles(ctx, request, info, place.with_name(source.stem))
+                    if not outputs:
+                        raise RuntimeError("В файле нет выбранных субтитров")
+                    ctx.job.output = str(outputs[0])
+                    ctx.meta(
+                        subtitlesOnly=True,
+                        sizeAfter=sum(path.stat().st_size for path in outputs if path.exists()),
+                    )
+                    return
+
                 if request.audio.external:
                     ext_aud = Path(request.audio.external)
                     if not ext_aud.is_file():
@@ -245,7 +260,6 @@ def submit_export(request: ExportRequest) -> Job:
                             f"Неподдерживаемый формат субтитров: {ext_sub.suffix or 'без расширения'}"
                         )
 
-                info = await probe(source)
                 extension = encode.container_extension(request, info)
                 output = resolve_output(request, extension, reserve=True)
                 ctx.job.output = str(output)

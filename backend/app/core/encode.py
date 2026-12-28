@@ -716,25 +716,65 @@ _SUBTITLE_FILE = {
 }
 
 
+def _is_trimmed(trim: Trim, info: MediaInfo | None) -> bool:
+    """Действительно ли обрезается отрезок, а не переданы края всего файла."""
+    if not trim.is_set:
+        return False
+    total = info.duration if info else None
+    if not total:
+        return True
+    if (trim.start or 0.0) > 0.05:
+        return True
+    if trim.end is not None and trim.end < total - 0.05:
+        return True
+    return False
+
+
 def audio_extract_only(request: ExportRequest) -> bool:
-    """Достать выбранную звуковую дорожку видео отдельным аудиофайлом."""
+    """Достать выбранную (или все) звуковую дорожку видео отдельными файлами."""
     return request.kind == "video" and request.audio.extract
 
 
-def audio_extract_extension(request: ExportRequest, info: MediaInfo | None) -> str:
+def audio_extract_extension(
+    request: ExportRequest, info: MediaInfo | None, track: int | None = None
+) -> str:
     """Расширение файла при извлечении звуковой дорожки из видео."""
     stream_copy = request.stream_copy or request.audio.codec == "copy"
     if stream_copy:
-        tracks = chosen_audio(request, info)
+        tracks = [track] if track is not None else chosen_audio(request, info)
         streams = info.audio_tracks if info else []
-        first = streams[tracks[0]] if tracks and tracks[0] < len(streams) else None
+        first = streams[tracks[0]] if tracks and 0 <= tracks[0] < len(streams) else None
         codec = (first.codec or "").lower() if first else ""
         return _AUDIO_EXTRACT_EXT.get(codec, ".m4a")
     return _AUDIO_EXT.get(request.audio.codec, ".m4a")
 
 
+def audio_extract_outputs(
+    request: ExportRequest, info: MediaInfo | None, stem: Path
+) -> list[tuple[int, Path]]:
+    """Файлы для извлечения одной или всех звуковых дорожек видео."""
+    tracks = chosen_audio(request, info)
+    streams = info.audio_tracks if info else []
+    if len(tracks) <= 1:
+        idx = tracks[0] if tracks else 0
+        ext = audio_extract_extension(request, info, idx)
+        return [(idx, stem.with_name(f"{stem.name}{ext}"))]
+    languages = [(streams[n].language if n < len(streams) else None) or "und" for n in tracks]
+    result: list[tuple[int, Path]] = []
+    for idx in tracks:
+        ext = audio_extract_extension(request, info, idx)
+        lang = (streams[idx].language if idx < len(streams) else None) or "und"
+        label = f"{idx + 1}.{lang}" if languages.count(lang) > 1 or lang == "und" else lang
+        result.append((idx, stem.with_name(f"{stem.name}.{label}{ext}")))
+    return result
+
+
 def audio_extract_command(
-    request: ExportRequest, output: Path, info: MediaInfo | None
+    request: ExportRequest,
+    output: Path,
+    info: MediaInfo | None,
+    *,
+    track: int | None = None,
 ) -> list[str]:
     """Команда ffmpeg для извлечения звуковой дорожки из видео отдельным файлом."""
     from . import binaries
@@ -748,8 +788,9 @@ def audio_extract_command(
         "-y",
     ]
     args += input_args(request.trim, request.source, accurate=not stream_copy)
-    tracks = chosen_audio(request, info)
-    track = tracks[0] if tracks else 0
+    if track is None:
+        tracks = chosen_audio(request, info)
+        track = tracks[0] if tracks else 0
     args += ["-vn", "-sn", "-map", f"0:a:{track}?"]
     if stream_copy:
         args += ["-c:a", "copy"]
@@ -770,7 +811,7 @@ def audio_extract_command(
     return args
 
 
-def subtitles_only(request: ExportRequest) -> bool:
+def subtitles_only(request: ExportRequest, info: MediaInfo | None = None) -> bool:
     """Нужны одни субтитры: видео осталось бы прежним, и копия его ни к чему.
 
     Так бывает, когда субтитры достают пресетом «Без сжатия»: без отрезка,
@@ -784,7 +825,7 @@ def subtitles_only(request: ExportRequest) -> bool:
         and not request.audio.external
         and bool(request.subtitles.tracks)
         and request.stream_copy
-        and not request.trim.is_set
+        and not _is_trimmed(request.trim, info)
         and request.audio.codec != "none"
         and request.audio.volume > 0
     )

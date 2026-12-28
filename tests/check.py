@@ -445,6 +445,46 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
         st_trk, _ = server.call("GET", f"/api/media/audio-track?path={quote(str(media['tracks']))}&track=1")
         check("предпросмотр второй звуковой дорожки (/api/media/audio-track)", st_trk == 200, f"код {st_trk}")
 
+        # Совместное извлечение всех аудиодорожек + субтитров без копии видео.
+        combo_vid = MEDIA / "серия-комбо.mkv"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(media["tracks"]), "-i", str(sub_file),
+             "-map", "0:v", "-map", "0:a", "-map", "1:0",
+             "-c", "copy", "-metadata:s:s:0", "language=rus", str(combo_vid)])
+        out_dir = WORK / "extract-combo"
+        job = server.export({
+            "source": str(combo_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "output_dir": str(out_dir),
+            "trim": {"start": 0.0, "end": 3.0},
+            "audio": {"tracks": [-1], "extract": True},
+            "subtitles": {"tracks": [-1], "extract": True},
+        })
+        check("достать все озвучки и субтитры разом — без копии видео",
+              job.get("status") == "done"
+              and out_dir.exists()
+              and len([p for p in out_dir.iterdir() if p.suffix == ".m4a"]) == 2
+              and len([p for p in out_dir.iterdir() if p.suffix == ".srt"]) == 1
+              and not any(p.suffix in {".mkv", ".mp4"} for p in out_dir.iterdir()),
+              job.get("error") or str([p.name for p in out_dir.iterdir()] if out_dir.exists() else []))
+
+        out_sub_only = WORK / "extract-sub-only"
+        job = server.export({
+            "source": str(combo_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "output_dir": str(out_sub_only),
+            "trim": {"start": 0.0, "end": 3.0},
+            "subtitles": {"tracks": [-1], "extract": True},
+        })
+        check("достать одни субтитры в «Без сжатия» даже с полным trim — без копии видео",
+              job.get("status") == "done"
+              and out_sub_only.exists()
+              and len([p for p in out_sub_only.iterdir() if p.suffix == ".srt"]) == 1
+              and not any(p.suffix in {".mkv", ".mp4"} for p in out_sub_only.iterdir()),
+              job.get("error") or str([p.name for p in out_sub_only.iterdir()] if out_sub_only.exists() else []))
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)
