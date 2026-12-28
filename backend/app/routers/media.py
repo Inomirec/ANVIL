@@ -221,9 +221,75 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
     return {"jobs": jobs}
 
 
-@router.get("/audio-track")
-async def audio_track(path: str, track: int, request: Request) -> Response:
-    """Отдаёт выбранную звуковую дорожку видео в AAC для прослушивания в плеере."""
+_audio_track_tasks: dict[str, asyncio.Task[Path]] = {}
+
+
+async def _ensure_audio_track(target: Path, track: int) -> Path:
+    """Готовит и кэширует перематываемый файл звуковой дорожки (AAC copy или быстрый MP3)."""
+    stat = target.stat()
+    # Если дорожка уже AAC (<= 2 кан.) — копируем без перекодирования за ~0.15 с в .m4a.
+    # Иначе (E-AC-3, AC-3, 5.1 и т.д.) кодируем в MP3 (~3–4 с вместо 18 с у AAC).
+    can_copy = False
+    try:
+        info = await probe(target)
+        if track < len(info.audio_tracks):
+            stream = info.audio_tracks[track]
+            can_copy = (stream.codec or "").lower() == "aac" and (stream.channels or 2) <= 2
+    except Exception:
+        can_copy = False
+
+    ext = ".m4a" if can_copy else ".mp3"
+    key = hashlib.sha1(
+        f"trk3|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}|{ext}".encode("utf-8")
+    ).hexdigest()[:20]
+    cached = _preview_dir() / f"trk_{key}{ext}"
+    if cached.exists():
+        return cached
+
+    existing = _audio_track_tasks.get(key)
+    if existing is not None:
+        return await asyncio.shield(existing)
+
+    async def _build() -> Path:
+        if cached.exists():
+            return cached
+        audio_args = (
+            ["-c:a", "copy", "-movflags", "+faststart"]
+            if can_copy
+            else ["-c:a", "libmp3lame", "-q:a", "5", "-ac", "2"]
+        )
+        tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp{ext}")
+        proc = await asyncio.create_subprocess_exec(
+            binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+            "-i", str(target), "-vn", "-sn", "-map", f"0:a:{track}",
+            *audio_args,
+            str(tmp),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        _, err = await proc.communicate()
+        if proc.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            detail = err.decode("utf-8", "replace").strip().splitlines()
+            raise HTTPException(422, detail[-1] if detail else "Не удалось достать звуковую дорожку")
+        os.replace(tmp, cached)
+        _prune_previews(cached.parent)
+        return cached
+
+    task = asyncio.create_task(_build())
+    _audio_track_tasks[key] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _audio_track_tasks.get(key) is task and task.done():
+            _audio_track_tasks.pop(key, None)
+
+
+@router.get("/audio-track/prepare")
+async def audio_track_prepare(path: str, track: int) -> dict[str, object]:
+    """Готовит перематываемый файл дорожки в фоне, чтобы перемотка по таймлайну была мгновенной."""
     try:
         target = fsutil.safe_path(path)
     except (PermissionError, FileNotFoundError, ValueError) as exc:
@@ -232,43 +298,22 @@ async def audio_track(path: str, track: int, request: Request) -> Response:
         raise HTTPException(404, "Это не файл")
     if track < 0 or track > 31:
         raise HTTPException(400, "Неверный номер дорожки")
+    await _ensure_audio_track(target, track)
+    return {"ready": True}
 
-    stat = target.stat()
-    key = hashlib.sha1(f"trk2|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
-    cached = _preview_dir() / f"trk_{key}.m4a"
-    if not cached.exists():
-        async with _preview_lock:
-            if not cached.exists():
-                # Если дорожка уже в стерео/моно AAC — копируем поток без перекодирования
-                # (занимает ~50 мс вместо нескольких секунд). Иначе (E-AC-3, 5.1 и т.д.)
-                # переводим в AAC стерео, чтобы WebView2 точно её воспроизвёл.
-                can_copy = False
-                try:
-                    info = await probe(target)
-                    if track < len(info.audio_tracks):
-                        stream = info.audio_tracks[track]
-                        can_copy = (stream.codec or "").lower() == "aac" and (stream.channels or 2) <= 2
-                except Exception:
-                    can_copy = False
-                audio_args = ["-c:a", "copy"] if can_copy else ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
-                tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp.m4a")
-                proc = await asyncio.create_subprocess_exec(
-                    binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-                    "-i", str(target), "-vn", "-sn", "-map", f"0:a:{track}",
-                    *audio_args, "-movflags", "+faststart",
-                    str(tmp),
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
-                    creationflags=binaries.CREATE_NO_WINDOW,
-                    env=binaries.subprocess_env(),
-                )
-                _, err = await proc.communicate()
-                if proc.returncode != 0 or not tmp.exists():
-                    tmp.unlink(missing_ok=True)
-                    detail = err.decode("utf-8", "replace").strip().splitlines()
-                    raise HTTPException(422, detail[-1] if detail else "Не удалось достать звуковую дорожку")
-                os.replace(tmp, cached)
-                _prune_previews(cached.parent)
+
+@router.get("/audio-track")
+async def audio_track(path: str, track: int, request: Request) -> Response:
+    """Отдаёт перематываемый файл выбранной звуковой дорожки для плеера."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if track < 0 or track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+    cached = await _ensure_audio_track(target, track)
     return ranged_file(cached, request)
 
 

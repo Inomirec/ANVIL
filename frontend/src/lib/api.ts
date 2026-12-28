@@ -209,6 +209,12 @@ export const api = {
     request<{ fonts: string[] }>(
       `/api/media/subtitle-fonts?path=${encodeURIComponent(path)}${file ? `&file=${encodeURIComponent(file)}` : ''}`,
     ),
+  /** Готовит перематываемый кэш звуковой дорожки в фоне (для мгновенной перемотки по таймлайну). */
+  prepareAudioTrack: (path: string, track: number, signal?: AbortSignal) =>
+    request<{ ready: boolean }>(
+      `/api/media/audio-track/prepare?path=${encodeURIComponent(path)}&track=${track}`,
+      { signal },
+    ),
 
   /** Запускает подбор числа одновременных задач. Возвращает задачу очереди. */
   benchmark: () => post<Job>('/api/benchmark'),
