@@ -230,16 +230,28 @@ async def audio_track(path: str, track: int, request: Request) -> Response:
         raise HTTPException(400, "Неверный номер дорожки")
 
     stat = target.stat()
-    key = hashlib.sha1(f"trk|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
+    key = hashlib.sha1(f"trk2|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
     cached = _preview_dir() / f"trk_{key}.m4a"
     if not cached.exists():
         async with _preview_lock:
             if not cached.exists():
+                # Если дорожка уже в стерео/моно AAC — копируем поток без перекодирования
+                # (занимает ~50 мс вместо нескольких секунд). Иначе (E-AC-3, 5.1 и т.д.)
+                # переводим в AAC стерео, чтобы WebView2 точно её воспроизвёл.
+                can_copy = False
+                try:
+                    info = await probe(target)
+                    if track < len(info.audio_tracks):
+                        stream = info.audio_tracks[track]
+                        can_copy = (stream.codec or "").lower() == "aac" and (stream.channels or 2) <= 2
+                except Exception:
+                    can_copy = False
+                audio_args = ["-c:a", "copy"] if can_copy else ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
                 tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp.m4a")
                 proc = await asyncio.create_subprocess_exec(
                     binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
                     "-i", str(target), "-vn", "-sn", "-map", f"0:a:{track}",
-                    "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
+                    *audio_args, "-movflags", "+faststart",
                     str(tmp),
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,

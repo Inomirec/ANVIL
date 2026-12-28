@@ -290,15 +290,17 @@ export function ExportPanel({
     !isAudio && !gif && tracksChoice.audioMode === 'embed' ? tracksChoice.audioExternals : []
   const audioCut =
     !isAudio && !gif && keptBuiltInAudio.length === 0 && audioExternals.length === 0
-  const hasAnyAudio = Boolean(
-    isAudio ||
-      (!audioCut && (allBuiltInAudio.length > 0 || file?.media?.hasAudio || audioExternals.length > 0)),
+  // Есть ли звук у самого файла (или добавляется внешний): при «Вырезать» блок
+  // настроек звука не исчезает, а затемняется и блокируется, чтобы панель не прыгала.
+  const fileHasAudio = Boolean(
+    isAudio || allBuiltInAudio.length > 0 || file?.media?.hasAudio || audioExternals.length > 0,
   )
-  const hasMultichannel = Boolean(
-    !audioCut &&
-      ((file?.media?.audioChannels ?? 0) > 2 ||
-        file?.media?.audioTracks?.some((item) => (item.channels ?? 0) > 2)),
+  const hasAnyAudio = Boolean(isAudio || (!audioCut && fileHasAudio))
+  const fileHasMultichannel = Boolean(
+    (file?.media?.audioChannels ?? 0) > 2 ||
+      file?.media?.audioTracks?.some((item) => (item.channels ?? 0) > 2),
   )
+  const hasMultichannel = Boolean(!audioCut && fileHasMultichannel)
 
   // WebM держит только VP8/VP9/AV1 и Opus/Vorbis: если кодеки не подходят,
   // WebM недоступен и собираем в MP4. В режиме «Без сжатия» смотрим на кодеки
@@ -821,7 +823,8 @@ export function ExportPanel({
             video={video}
             audio={audio}
             frame={outputFrame}
-            hasAudio={hasAnyAudio}
+            hasAudio={fileHasAudio}
+            audioDisabled={audioCut}
             disabled={streamCopy}
             // Тронули кодек или вес — пресет погас: это уже свои настройки.
             // Подгонку качества под разрешение выключаем: число значит ровно
@@ -931,7 +934,7 @@ export function ExportPanel({
                 hint="У ролика нестандартный полный диапазон цвета (PC) — браузеры и часть плееров показывают его темнее и контрастнее, чем он есть. С галочкой ANVIL переведёт его в стандарт TV (BT.709), чтобы цвета везде были одинаковыми."
               />
             )}
-            {!gif && hasAnyAudio && (
+            {!gif && fileHasAudio && (
               <>
             <Toggle
               checked={audio.loudnorm}
@@ -939,7 +942,7 @@ export function ExportPanel({
                 setAudio({ ...audio, loudnorm: value })
                 savePrefs({ loudnorm: value })
               }}
-              disabled={streamCopy}
+              disabled={streamCopy || audioCut}
               label="Выравнивание звука"
               hint="У всех источников с этой настройкой будет одинаковый предел громкости."
             />
@@ -949,18 +952,18 @@ export function ExportPanel({
                 setAudio({ ...audio, mono: value })
                 savePrefs({ mono: value })
               }}
-              disabled={streamCopy}
+              disabled={streamCopy || audioCut}
               label="Звук в моно"
               hint="Делает звук более плоским, но и понижает вес файла примерно на треть."
             />
-            {hasMultichannel && (
+            {fileHasMultichannel && (
               <Toggle
                 checked={audio.stereo ?? false}
                 onChange={(value) => {
                   setAudio({ ...audio, stereo: value })
                   savePrefs({ stereo: value })
                 }}
-                disabled={streamCopy || audio.mono}
+                disabled={streamCopy || audioCut || audio.mono}
                 label="Звук в стерео"
                 hint="Объёмный звук 5.1 и 7.1 сводится в обычные два канала. Монтажные программы кладут 5.1 несколькими дорожками, а стерео — одной."
               />
@@ -1106,6 +1109,7 @@ function ManualSection({
   audio,
   frame,
   hasAudio = true,
+  audioDisabled = false,
   disabled = false,
   onChange,
 }: {
@@ -1113,6 +1117,7 @@ function ManualSection({
   audio: AudioOptions
   frame: Frame
   hasAudio?: boolean
+  audioDisabled?: boolean
   disabled?: boolean
   onChange: (video: VideoOptions, audio: AudioOptions) => void
 }) {
@@ -1204,8 +1209,8 @@ function ManualSection({
       )}
 
       {hasAudio && (
-        <>
-          <span className="label pt-1">Звук</span>
+        <div className={`space-y-3 pt-1 ${audioDisabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
+          <span className="label">Звук</span>
           <Segmented
             columns={5}
             value={sound.value}
@@ -1230,7 +1235,7 @@ function ManualSection({
               onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
             />
           )}
-        </>
+        </div>
       )}
       </div>
     </Section>

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  AudioLines,
   ChevronDown,
   Contrast,
-  Headphones,
   Maximize2,
   Pause,
   Play,
@@ -22,7 +22,7 @@ import { useZoomPan } from '../lib/zoomPan'
 import { Timeline, type Fades, type LaneFade } from './Timeline'
 import { fadeInGain, fadeOutGain } from '../lib/fades'
 import { VolumeControl } from './VolumeControl'
-import { Dropdown, IconButton } from './ui'
+import { Dropdown, IconButton, Spinner } from './ui'
 import { ComposeGrid } from './ComposeFrameBox'
 import { PreviewBar, useGridChoice } from './PreviewBar'
 import { audioLabel, subtitleLabel } from './TracksSection'
@@ -143,9 +143,11 @@ export function MediaEditor({
   const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
   // Озвучка и субтитры самого плеера (не влияют на настройки экспорта справа).
   const [playerAudioTrack, setPlayerAudioTrack] = useState(0)
+  const [altAudioLoading, setAltAudioLoading] = useState(false)
   const [playerSub, setPlayerSub] = useState<string | null>(null)
   const [lastPlayerSub, setLastPlayerSub] = useState<string | null>(null)
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([])
+  const lastAltSyncRef = useRef(0)
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
 
   const toast = useStore((state) => state.toast)
@@ -323,8 +325,9 @@ export function MediaEditor({
     [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
   )
 
-  // Пока играет — затухание пересчитываем на каждом кадре и держим
-  // синхронизацию альтернативной звуковой дорожки.
+  // Пока играет — затухание пересчитываем на каждом кадре, а рассинхрон
+  // альтернативной звуковой дорожки поправляем редко и только когда она не
+  // в процессе перемотки/буферизации (иначе частый сброс currentTime даёт треск).
   useEffect(() => {
     if (!playing) return
     const timer = setInterval(() => {
@@ -332,9 +335,11 @@ export function MediaEditor({
       if (!media) return
       applyFades(media, media.currentTime)
       const alt = altAudioRef.current
-      if (useAltAudio && alt) {
-        if (alt.paused && alt.readyState >= 2) void alt.play().catch(() => {})
-        if (Math.abs(alt.currentTime - media.currentTime) > 0.18) {
+      if (useAltAudio && alt && alt.readyState >= 3 && !alt.seeking) {
+        if (alt.paused) void alt.play().catch(() => {})
+        const now = performance.now()
+        if (Math.abs(alt.currentTime - media.currentTime) > 0.35 && now - lastAltSyncRef.current > 600) {
+          lastAltSyncRef.current = now
           alt.currentTime = media.currentTime
         }
       }
@@ -342,21 +347,25 @@ export function MediaEditor({
     return () => clearInterval(timer)
   }, [playing, applyFades, useAltAudio])
 
+  // Переключение на альтернативную дорожку: помечаем загрузку (спиннер на кнопке).
+  // Сама подгонка времени идёт один раз в onLoadedMetadata.
+  useEffect(() => {
+    setAltAudioLoading(useAltAudio)
+    if (!useAltAudio && altAudioRef.current) {
+      altAudioRef.current.pause()
+    }
+  }, [file.path, audioTrack, useAltAudio])
+
+  // Изменение громкости/мута/затуханий не должно дёргать currentTime аудио.
   useEffect(() => {
     const media = mediaRef.current
     if (!media) return
     media.muted = useAltAudio ? true : muted
-    const alt = altAudioRef.current
-    if (useAltAudio && alt) {
-      alt.muted = muted
-      alt.currentTime = media.currentTime
-      if (!media.paused) void alt.play().catch(() => {})
-      else alt.pause()
-    } else if (alt) {
-      alt.pause()
+    if (useAltAudio && altAudioRef.current) {
+      altAudioRef.current.muted = muted
     }
     applyFades(media, media.currentTime)
-  }, [volume, muted, file.path, audioTrack, useAltAudio, applyFades])
+  }, [volume, muted, useAltAudio, applyFades])
 
   // Игла стоит на кадре, а не между кадрами: так можно попасть ровно в
   // последний кадр сцены. Плееру отдаём чуть позже начала кадра — ровно на
@@ -371,7 +380,8 @@ export function MediaEditor({
       const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
       const at = Math.min(target + 0.25 / fps, end)
       media.currentTime = at
-      if (useAltAudio && altAudioRef.current) {
+      if (useAltAudio && altAudioRef.current && altAudioRef.current.readyState >= 1) {
+        lastAltSyncRef.current = performance.now()
         altAudioRef.current.currentTime = at
       }
       setTime(target)
@@ -720,7 +730,7 @@ export function MediaEditor({
             {builtInAudioTracks.length >= 2 && (
               <Dropdown
                 value={String(audioTrack)}
-                title="Озвучка в плеере и на волне таймлайна (на настройки обработки не влияет)"
+                title="Звуковая дорожка в плеере и на волне таймлайна (на настройки обработки не влияет)"
                 options={builtInAudioTracks.map((item) => ({
                   value: String(item.index),
                   label: audioLabel(item),
@@ -732,7 +742,7 @@ export function MediaEditor({
                     : 'text-ink-faint hover:bg-surface-3/70 hover:text-ink'
                 }`}
               >
-                <Headphones size={13} />
+                {altAudioLoading ? <Spinner size={12} /> : <AudioLines size={13} />}
                 <ChevronDown size={11} />
               </Dropdown>
             )}
@@ -816,9 +826,14 @@ export function MediaEditor({
             onTimeUpdate={onTimeUpdate}
             onPlay={() => {
               setPlaying(true)
-              if (useAltAudio && altAudioRef.current && mediaRef.current) {
-                altAudioRef.current.currentTime = mediaRef.current.currentTime
-                void altAudioRef.current.play().catch(() => {})
+              const alt = altAudioRef.current
+              const videoEl = mediaRef.current
+              if (useAltAudio && alt && videoEl && alt.readyState >= 1) {
+                if (!alt.seeking && Math.abs(alt.currentTime - videoEl.currentTime) > 0.25) {
+                  lastAltSyncRef.current = performance.now()
+                  alt.currentTime = videoEl.currentTime
+                }
+                void alt.play().catch(() => {})
               }
             }}
             onPause={() => {
@@ -835,13 +850,32 @@ export function MediaEditor({
               ref={altAudioRef}
               src={audioTrackUrl(file.path, audioTrack, stamp)}
               preload="auto"
-              onCanPlay={(event) => {
+              onLoadedMetadata={(event) => {
                 const videoEl = mediaRef.current
                 if (!videoEl) return
-                event.currentTarget.currentTime = videoEl.currentTime
+                const alt = event.currentTarget
+                lastAltSyncRef.current = performance.now()
+                alt.currentTime = videoEl.currentTime
                 applyFades(videoEl, videoEl.currentTime)
-                if (!videoEl.paused) void event.currentTarget.play().catch(() => {})
               }}
+              onSeeked={(event) => {
+                const videoEl = mediaRef.current
+                const alt = event.currentTarget
+                if (videoEl && !videoEl.paused && alt.paused) {
+                  void alt.play().catch(() => {})
+                }
+              }}
+              onCanPlay={(event) => {
+                setAltAudioLoading(false)
+                const videoEl = mediaRef.current
+                const alt = event.currentTarget
+                if (!videoEl) return
+                applyFades(videoEl, videoEl.currentTime)
+                if (!videoEl.paused && alt.paused && !alt.seeking) {
+                  void alt.play().catch(() => {})
+                }
+              }}
+              onError={() => setAltAudioLoading(false)}
             />
           )}
           </>
