@@ -140,15 +140,16 @@ async def moving(request: PathsRequest) -> dict[str, list[str]]:
     return {"moving": await asyncio.to_thread(check)}
 
 
-#: Расширения внешних файлов субтитров, которые подхватываются рядом с видео.
+#: Расширения внешних файлов субтитров и звука, которые подхватываются рядом с видео.
 _SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
+_AUDIO_EXTS = {".mp3", ".wav", ".aac", ".m4a", ".opus", ".ogg", ".flac"}
 
 
-def _nearby_subtitles(video: Path) -> list[dict[str, str]]:
-    """Ищет рядом с видео файлы субтитров с тем же началом имени.
+def _nearby_files(video: Path, exts: set[str]) -> list[dict[str, str]]:
+    """Ищет рядом с видео внешние файлы (субтитры или звук) с тем же началом имени.
 
     Например, для ``Серия.mkv`` найдёт ``Серия.srt``, ``Серия.rus.ass``,
-    ``Серия_ru.vtt``. Читает только текущую папку (без обхода подпапок).
+    ``Серия.rus.m4a``. Читает только текущую папку (без обхода подпапок).
     """
     stem = video.stem.lower()
     if not stem:
@@ -162,7 +163,7 @@ def _nearby_subtitles(video: Path) -> list[dict[str, str]]:
         if entry == video or not entry.is_file():
             continue
         suffix = entry.suffix.lower()
-        if suffix not in _SUBTITLE_EXTS:
+        if suffix not in exts:
             continue
         other = entry.stem.lower()
         if other == stem:
@@ -210,7 +211,8 @@ async def file_info(path: str) -> dict[str, Any]:
         payload["media"] = None
         payload["probeError"] = str(exc)
     if kind == "video":
-        payload["nearbySubtitles"] = await asyncio.to_thread(_nearby_subtitles, target)
+        payload["nearbySubtitles"] = await asyncio.to_thread(_nearby_files, target, _SUBTITLE_EXTS)
+        payload["nearbyAudio"] = await asyncio.to_thread(_nearby_files, target, _AUDIO_EXTS)
     return payload
 
 

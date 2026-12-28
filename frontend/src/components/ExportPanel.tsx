@@ -24,7 +24,7 @@ import { useStore } from '../store'
 import type { TrimState } from './MediaEditor'
 import type { Fades } from './Timeline'
 import { SliderNumber } from './ComposeTextPanel'
-import { AUDIO_NONE, initialTracks, TracksSection, type TrackChoice } from './TracksSection'
+import { initialTracks, TracksSection, type TrackChoice } from './TracksSection'
 import { Button, ColumnTabs, Dropdown, MarkIcons, QuietHints, Section, Segmented, Toggle, useColumnTab } from './ui'
 
 /** Частоты кадров на выбор: как в монтаже и ниже — меньше кадров, легче файл. */
@@ -198,14 +198,15 @@ export function ExportPanel({
   // Дорожки и субтитры — свои у каждого файла, поэтому не запоминаются и
   // пресет их не трогает.
   const [tracksChoice, setTracksChoice] = useState<TrackChoice>(() =>
-    initialTracks(file?.media, file?.nearbySubtitles),
+    initialTracks(file?.media, file?.nearbySubtitles, file?.nearbyAudio),
   )
   const trackCount =
     (file?.media?.audioTracks?.length ?? 0) +
     (file?.media?.subtitleTracks?.length ?? 0) +
-    (file?.nearbySubtitles?.length ?? 0)
+    (file?.nearbySubtitles?.length ?? 0) +
+    (file?.nearbyAudio?.length ?? 0)
   useEffect(() => {
-    setTracksChoice(initialTracks(file?.media, file?.nearbySubtitles))
+    setTracksChoice(initialTracks(file?.media, file?.nearbySubtitles, file?.nearbyAudio))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file?.path, trackCount])
 
@@ -282,10 +283,11 @@ export function ExportPanel({
     onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
   }, [streamCopy, gif, isAudio, onStreamCopyChange])
 
-  // Выбранная встроенная дорожка (если «Все» или внешний файл — первая, 0).
+  // Выбранная встроенная дорожка (если «Все встроенные» или внешний файл — первая, 0).
   const selectedPreviewTrack =
     !isAudio &&
     !gif &&
+    tracksChoice.audioMode !== 'none' &&
     !tracksChoice.audioExternal &&
     tracksChoice.track >= 0
       ? tracksChoice.track
@@ -294,20 +296,21 @@ export function ExportPanel({
     onAudioTrackChange?.(selectedPreviewTrack)
   }, [selectedPreviewTrack, onAudioTrackChange])
 
+  const audioCut = !isAudio && !gif && tracksChoice.audioMode === 'none'
   const hasAnyAudio = Boolean(
     isAudio ||
-      file?.media?.hasAudio ||
-      (tracksChoice.audioExternal && tracksChoice.audioMode !== 'none'),
+      (!audioCut && (file?.media?.hasAudio || (tracksChoice.audioExternal && tracksChoice.audioMode === 'embed'))),
   )
   const hasMultichannel = Boolean(
-    (file?.media?.audioChannels ?? 0) > 2 ||
-      file?.media?.audioTracks?.some((item) => (item.channels ?? 0) > 2),
+    !audioCut &&
+      ((file?.media?.audioChannels ?? 0) > 2 ||
+        file?.media?.audioTracks?.some((item) => (item.channels ?? 0) > 2)),
   )
 
   // WebM держит только VP8/VP9/AV1 и Opus/Vorbis: если кодеки не подходят,
   // WebM недоступен и собираем в MP4. В режиме «Без сжатия» смотрим на кодеки
   // самого исходника.
-  const audioRemoved = !isAudio && ((streamCopy && tracksChoice.track === AUDIO_NONE) || trackVolume <= 0)
+  const audioRemoved = !isAudio && (audioCut || trackVolume <= 0)
   const sourceVideoCodec = (file?.media?.videoCodec ?? '').toLowerCase()
   const sourceAudioCodec = (file?.media?.audioCodec ?? '').toLowerCase()
   const webmFits = streamCopy
@@ -337,7 +340,7 @@ export function ExportPanel({
   // Выбор дорожек идёт всей пачке: у других серий дорожка ищется по языку
   // и названию — номер у них может значить другое.
   function audioTracks() {
-    if (tracksChoice.track === AUDIO_NONE) {
+    if (audioCut) {
       return { track: 0, tracks: [], track_language: null, track_title: null }
     }
     if (tracksChoice.track < 0) return { track: 0, tracks: [-1] }
@@ -426,9 +429,9 @@ export function ExportPanel({
     },
     audio: {
       ...audio,
-      ...(streamCopy && tracksChoice.track === AUDIO_NONE ? { codec: 'none' } : {}),
+      ...(audioCut ? { codec: 'none' } : {}),
       external:
-        !isAudio && !gif && tracksChoice.audioMode !== 'extract' && tracksChoice.audioMode !== 'none'
+        !isAudio && !gif && tracksChoice.audioMode === 'embed'
           ? tracksChoice.audioExternal
           : null,
       extract: !isAudio && !gif && Boolean(file?.media?.hasAudio) && tracksChoice.audioMode === 'extract',
@@ -759,12 +762,12 @@ export function ExportPanel({
 
 
         {!isAudio && !gif && (
-          <div className={streamCopy ? 'pointer-events-none select-none opacity-45' : ''}>
           <ManualSection
             video={video}
             audio={audio}
             frame={outputFrame}
             hasAudio={hasAnyAudio}
+            disabled={streamCopy}
             // Тронули кодек или вес — пресет погас: это уже свои настройки.
             // Подгонку качества под разрешение выключаем: число значит ровно
             // то, что выставлено.
@@ -774,7 +777,6 @@ export function ExportPanel({
               setPresetId('')
             }}
           />
-          </div>
         )}
 
         {isAudio && (
@@ -794,6 +796,7 @@ export function ExportPanel({
           <TracksSection
             media={isAudio && file.media ? { ...file.media, subtitleTracks: [] } : file.media}
             nearby={isAudio ? [] : file.nearbySubtitles}
+            nearbyAudio={isAudio ? [] : file.nearbyAudio}
             folder={file.folder}
             isAudio={isAudio}
             streamCopy={streamCopy}
@@ -1048,12 +1051,14 @@ function ManualSection({
   audio,
   frame,
   hasAudio = true,
+  disabled = false,
   onChange,
 }: {
   video: VideoOptions
   audio: AudioOptions
   frame: Frame
   hasAudio?: boolean
+  disabled?: boolean
   onChange: (video: VideoOptions, audio: AudioOptions) => void
 }) {
   const known = VIDEO_CODECS.find((item) => item.value === video.codec)
@@ -1101,6 +1106,7 @@ function ManualSection({
   // пресете, а настраивая вручную, раздел и так держат открытым.
   return (
     <Section title="Ручные настройки" id="export.manual" defaultFolded>
+      <div className={`space-y-3 ${disabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
       <span className="label">Видео</span>
       <Segmented
         columns={3}
@@ -1174,6 +1180,7 @@ function ManualSection({
           )}
         </>
       )}
+      </div>
     </Section>
   )
 }
