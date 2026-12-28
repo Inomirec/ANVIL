@@ -78,6 +78,12 @@ export interface MediaInfo {
   tags: Record<string, string>
 }
 
+export interface NearbySubtitle {
+  path: string
+  name: string
+  ext: string
+}
+
 export interface FileInfo {
   path: string
   name: string
@@ -88,6 +94,7 @@ export interface FileInfo {
   playable: boolean
   folder: string
   media: MediaInfo | null
+  nearbySubtitles?: NearbySubtitle[]
   probeError?: string
 }
 

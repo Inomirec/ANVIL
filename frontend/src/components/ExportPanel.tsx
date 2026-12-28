@@ -24,7 +24,7 @@ import { useStore } from '../store'
 import type { TrimState } from './MediaEditor'
 import type { Fades } from './Timeline'
 import { SliderNumber } from './ComposeTextPanel'
-import { initialTracks, TracksSection, type TrackChoice } from './TracksSection'
+import { AUDIO_NONE, initialTracks, TracksSection, type TrackChoice } from './TracksSection'
 import { Button, ColumnTabs, Dropdown, MarkIcons, QuietHints, Section, Segmented, Toggle, useColumnTab } from './ui'
 
 /** Частоты кадров на выбор: как в монтаже и ниже — меньше кадров, легче файл. */
@@ -195,10 +195,15 @@ export function ExportPanel({
   const [deleteOriginal, setDeleteOriginal] = useState(() => loadPrefs().mediaReplace ?? false)
   // Дорожки и субтитры — свои у каждого файла, поэтому не запоминаются и
   // пресет их не трогает.
-  const [tracksChoice, setTracksChoice] = useState<TrackChoice>(() => initialTracks(file?.media))
-  const trackCount = (file?.media?.audioTracks?.length ?? 0) + (file?.media?.subtitleTracks?.length ?? 0)
+  const [tracksChoice, setTracksChoice] = useState<TrackChoice>(() =>
+    initialTracks(file?.media, file?.nearbySubtitles),
+  )
+  const trackCount =
+    (file?.media?.audioTracks?.length ?? 0) +
+    (file?.media?.subtitleTracks?.length ?? 0) +
+    (file?.nearbySubtitles?.length ?? 0)
   useEffect(() => {
-    setTracksChoice(initialTracks(file?.media))
+    setTracksChoice(initialTracks(file?.media, file?.nearbySubtitles))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file?.path, trackCount])
 
@@ -268,9 +273,16 @@ export function ExportPanel({
     onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
   }, [streamCopy, gif, isAudio, onStreamCopyChange])
 
-  // WebM держит только AV1 и Opus: у пресетов на H.264 или с AAC он
-  // недоступен, и тогда собираем в MP4.
-  const webmFits = video.codec.startsWith('av1') && (audio.codec === 'opus' || audio.codec === 'none')
+  // WebM держит только VP8/VP9/AV1 и Opus/Vorbis: если кодеки не подходят,
+  // WebM недоступен и собираем в MP4. В режиме «Без сжатия» смотрим на кодеки
+  // самого исходника.
+  const audioRemoved = !isAudio && (tracksChoice.track === AUDIO_NONE || trackVolume <= 0)
+  const sourceVideoCodec = (file?.media?.videoCodec ?? '').toLowerCase()
+  const sourceAudioCodec = (file?.media?.audioCodec ?? '').toLowerCase()
+  const webmFits = streamCopy
+    ? ['av1', 'vp9', 'vp8'].includes(sourceVideoCodec) &&
+      (!file?.media?.hasAudio || audioRemoved || ['opus', 'vorbis'].includes(sourceAudioCodec))
+    : video.codec.startsWith('av1') && (audioRemoved || audio.codec === 'opus' || audio.codec === 'none')
 
   // Кадр результата — по нему считается шкала битрейта у ручных настроек.
   const sourceWidth = file?.media?.width ?? 0
@@ -282,9 +294,21 @@ export function ExportPanel({
   }
   const shownContainer = container === 'webm' && !webmFits ? 'mp4' : container
 
+  // В режиме «Без сжатия» проверяем, примет ли выбранный MP4 кодек звука исходника.
+  const mp4UnsafeAudio =
+    streamCopy &&
+    shownContainer === 'mp4' &&
+    Boolean(file?.media?.hasAudio) &&
+    !audioRemoved &&
+    Boolean(sourceAudioCodec) &&
+    !['aac', 'mp3', 'opus', 'ac3', 'eac3', 'flac', 'alac'].includes(sourceAudioCodec)
+
   // Выбор дорожек идёт всей пачке: у других серий дорожка ищется по языку
   // и названию — номер у них может значить другое.
   function audioTracks() {
+    if (tracksChoice.track === AUDIO_NONE) {
+      return { track: 0, tracks: [], track_language: null, track_title: null }
+    }
     if (tracksChoice.track < 0) return { track: 0, tracks: [-1] }
     const chosen = file?.media?.audioTracks?.find((item) => item.index === tracksChoice.track)
     return {
@@ -296,10 +320,34 @@ export function ExportPanel({
   }
 
   function subtitleRequest() {
-    const { embed, extract, subtitle } = tracksChoice
-    if (!embed && !extract) return { tracks: [], embed: false, extract: false }
+    const { embed, burn, extract, subtitle, external } = tracksChoice
+    const hasEmbeddedSubs = (file?.media?.subtitleTracks?.length ?? 0) > 0
+    const activeExtract = Boolean(extract && hasEmbeddedSubs && !external)
+    const activeEmbed = Boolean(embed && (external || hasEmbeddedSubs))
+    if (!activeEmbed && !activeExtract) {
+      return { tracks: [], embed: false, burn: false, extract: false, external: null }
+    }
+    if (external) {
+      return {
+        tracks: [],
+        embed: activeEmbed,
+        burn: activeEmbed && !streamCopy && burn,
+        extract: false,
+        external,
+        language: null,
+        title: null,
+      }
+    }
     const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
-    return { tracks: [subtitle], embed, extract, language: chosen?.language ?? null, title: chosen?.title ?? null }
+    return {
+      tracks: [subtitle],
+      embed: activeEmbed,
+      burn: activeEmbed && !streamCopy && burn,
+      extract: activeExtract,
+      external: null,
+      language: chosen?.language ?? null,
+      title: chosen?.title ?? null,
+    }
   }
 
   const targetKind = file ? file.kind : 'video'
@@ -313,8 +361,9 @@ export function ExportPanel({
     // Затухания нарисованы на дорожках открытого файла — в пакет их не тащим.
     video: {
       ...video,
-      // Без пересжатия скорость и контейнер не нужны: файл копируется как есть.
-      ...(streamCopy ? {} : { speed_preset: speedOptions(video.codec)[speed].value, container: shownContainer }),
+      container: shownContainer,
+      // Без пересжатия скорость не нужна: видео и звук копируются как есть.
+      ...(streamCopy ? {} : { speed_preset: speedOptions(video.codec)[speed].value }),
       max_fps: fpsCap,
       tonemap: hdrToSdr,
       normalize_range: normalizeRange,
@@ -325,6 +374,7 @@ export function ExportPanel({
     },
     audio: {
       ...audio,
+      ...(tracksChoice.track === AUDIO_NONE ? { codec: 'none' } : {}),
       fade_in: withTrim ? fades.audio.in : 0,
       fade_out: withTrim ? fades.audio.out : 0,
       fade_in_curve: fades.audio.inCurve ?? '',
@@ -609,33 +659,44 @@ export function ExportPanel({
             ))}
           </div>
           {!isAudio && !toWebp && (
-            <div className={`flex gap-2 ${streamCopy ? 'pointer-events-none select-none opacity-45' : ''}`}>
-              <Choice
-                label="Скорость"
-                hint="Сколько кодировщик старается. На само видео не влияет: медленнее — дольше ждать, но файл чуть лучше"
-                value={speedOptions(video.codec)[speed].value}
-                options={speedOptions(video.codec)}
-                onChange={(value) => {
-                  const level = speedOptions(video.codec).findIndex((item) => item.value === value)
-                  setSpeed(level)
-                  savePrefs({ videoSpeed: level })
-                }}
-              />
-              <Choice
-                label="Контейнер"
-                hint="Формат файла — «коробка», в которую кладутся видео и звук. Если не знаете, что выбрать, — MP4"
-                value={shownContainer}
-                options={CONTAINERS.map((item) => ({
-                  ...item,
-                  // В WebM кладутся только AV1 и Opus.
-                  disabled: item.value === 'webm' && !webmFits,
-                }))}
-                onChange={(value) => {
-                  setContainer(value)
-                  savePrefs({ videoContainer: value })
-                }}
-              />
-            </div>
+            <>
+              <div className="flex gap-2">
+                <div className={`min-w-0 flex-1 ${streamCopy ? 'pointer-events-none select-none opacity-45' : ''}`}>
+                  <Choice
+                    label="Скорость"
+                    hint="Сколько кодировщик старается. На само видео не влияет: медленнее — дольше ждать, но файл чуть лучше"
+                    value={speedOptions(video.codec)[speed].value}
+                    options={speedOptions(video.codec)}
+                    onChange={(value) => {
+                      const level = speedOptions(video.codec).findIndex((item) => item.value === value)
+                      setSpeed(level)
+                      savePrefs({ videoSpeed: level })
+                    }}
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <Choice
+                    label="Контейнер"
+                    hint="Формат файла — «коробка», в которую кладутся видео и звук. В режиме «Без сжатия» можно быстро перепаковать видео без перекодирования."
+                    value={shownContainer}
+                    options={CONTAINERS.map((item) => ({
+                      ...item,
+                      // В WebM кладутся только VP8/VP9/AV1 и Opus/Vorbis.
+                      disabled: item.value === 'webm' && !webmFits,
+                    }))}
+                    onChange={(value) => {
+                      setContainer(value)
+                      savePrefs({ videoContainer: value })
+                    }}
+                  />
+                </div>
+              </div>
+              {mp4UnsafeAudio && (
+                <p className="px-1 text-[11px] leading-snug text-warn">
+                  Звук {sourceAudioCodec.toUpperCase()} не кладётся в MP4 без перекодирования — выберите MKV, уберите звук или смените пресет.
+                </p>
+              )}
+            </>
           )}
         </Section>
 
@@ -674,9 +735,13 @@ export function ExportPanel({
         {!gif && file && (
           <TracksSection
             media={isAudio && file.media ? { ...file.media, subtitleTracks: [] } : file.media}
+            nearby={isAudio ? [] : file.nearbySubtitles}
+            folder={file.folder}
+            isAudio={isAudio}
+            streamCopy={streamCopy}
             value={tracksChoice}
             onChange={setTracksChoice}
-            container={streamCopy ? video.container : shownContainer}
+            container={shownContainer}
           />
         )}
 
@@ -871,7 +936,9 @@ export function ExportPanel({
                 ? 'Сжать в WebP'
                 : 'Перевести в видео'
               : streamCopy
-              ? 'Обрезать без сжатия'
+              ? cutting
+                ? 'Обрезать без сжатия'
+                : 'Обработать без сжатия'
               : 'Обработать'}
         </Button>
 

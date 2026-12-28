@@ -140,6 +140,45 @@ async def moving(request: PathsRequest) -> dict[str, list[str]]:
     return {"moving": await asyncio.to_thread(check)}
 
 
+#: Расширения внешних файлов субтитров, которые подхватываются рядом с видео.
+_SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
+
+
+def _nearby_subtitles(video: Path) -> list[dict[str, str]]:
+    """Ищет рядом с видео файлы субтитров с тем же началом имени.
+
+    Например, для ``Серия.mkv`` найдёт ``Серия.srt``, ``Серия.rus.ass``,
+    ``Серия_ru.vtt``. Читает только текущую папку (без обхода подпапок).
+    """
+    stem = video.stem.lower()
+    if not stem:
+        return []
+    found: list[tuple[int, str, Path]] = []
+    try:
+        entries = list(video.parent.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if entry == video or not entry.is_file():
+            continue
+        suffix = entry.suffix.lower()
+        if suffix not in _SUBTITLE_EXTS:
+            continue
+        other = entry.stem.lower()
+        if other == stem:
+            rank = 0
+        elif other.startswith(stem) and other[len(stem)] in {".", "_", "-", " ", "("}:
+            rank = 1
+        else:
+            continue
+        found.append((rank, entry.name.lower(), entry))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [
+        {"path": str(item), "name": item.name, "ext": item.suffix.lstrip(".").lower()}
+        for _, _, item in found
+    ]
+
+
 @router.get("/info")
 async def file_info(path: str) -> dict[str, Any]:
     """Технические характеристики одного файла."""
@@ -170,6 +209,8 @@ async def file_info(path: str) -> dict[str, Any]:
     except (RuntimeError, OSError) as exc:
         payload["media"] = None
         payload["probeError"] = str(exc)
+    if kind == "video":
+        payload["nearbySubtitles"] = await asyncio.to_thread(_nearby_subtitles, target)
     return payload
 
 

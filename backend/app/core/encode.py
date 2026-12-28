@@ -70,15 +70,57 @@ def steady_fps(info: MediaInfo | None) -> float | None:
     return near if abs(near - fps) <= fps * 0.005 else round(fps, 3)
 
 
+#: Расширения внешних текстовых субтитров, которые понимает ffmpeg / libass.
+EXTERNAL_SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
+
+
+def _subtitle_filter_path(path: str) -> str:
+    """Путь к файлу субтитров для фильтра ``subtitles=`` в ffmpeg.
+
+    На Windows путь содержит ``\\`` и ``C:`` — разворачиваем слэши в прямые и
+    экранируем служебные знаки, чтобы не ломались пробелы, кириллица и скобки.
+    """
+    escaped = path.replace("\\", "/")
+    for char in (":", "'", "[", "]", ",", ";"):
+        escaped = escaped.replace(char, "\\" + char)
+    return escaped
+
+
+def _burn_subtitle_filter(
+    request: ExportRequest, info: MediaInfo | None
+) -> str | None:
+    """Фильтр вжигания субтитров (hardsub через libass), если он запрошен."""
+    subs = request.subtitles
+    if not subs.embed or not subs.burn:
+        return None
+    if subs.external:
+        base = f"subtitles=filename='{_subtitle_filter_path(subs.external)}'"
+    else:
+        streams = info.subtitle_tracks if info else []
+        chosen = [
+            n for n in chosen_subtitles(request, info)
+            if (streams[n].codec or "") not in BITMAP_SUBTITLES
+        ]
+        if not chosen:
+            return None
+        base = f"subtitles=filename='{_subtitle_filter_path(request.source)}':si={chosen[0]}"
+    if request.trim.start:
+        shift = _fmt_time(request.trim.start)
+        return f"setpts=PTS+{shift}/TB,{base},setpts=PTS-{shift}/TB"
+    return base
+
+
 def build_video_filters(
     options: VideoOptions,
     info: MediaInfo | None,
     duration: float | None = None,
+    *,
+    burn_filter: str | None = None,
 ) -> list[str]:
-    """Цепочка видеофильтров: даунскейл, ограничение fps, темп, затухания."""
+    """Цепочка видеофильтров: даунскейл, цвет, вжигание субтитров, темп, fps, затухания."""
     filters: list[str] = []
 
-    if options.tempo and abs(options.tempo - 1.0) > 1e-6:
+    if options.tempo and abs(options.tempo - 1.0) > 1e-6 and not burn_filter:
         # setpts делит длительность кадров: PTS/1.06 = ускорение на 6%.
         filters.append(f"setpts=PTS/{options.tempo:.6g}")
 
@@ -104,6 +146,13 @@ def build_video_filters(
         # Полный диапазон (PC, 0–255) в стандартный (TV, 16–235, BT.709)
         # переводим после уменьшения кадра, но до затуханий.
         filters.append(FULL_RANGE_TO_TV)
+
+    if burn_filter:
+        # Вжигаем субтитры в целевом разрешении по исходным таймингам — до
+        # ускорения и до затуханий.
+        filters.append(burn_filter)
+        if options.tempo and abs(options.tempo - 1.0) > 1e-6:
+            filters.append(f"setpts=PTS/{options.tempo:.6g}")
 
     if options.max_fps > 0:
         from .compose import rate
@@ -654,15 +703,18 @@ _SUBTITLE_FILE = {
 def subtitles_only(request: ExportRequest) -> bool:
     """Нужны одни субтитры: видео осталось бы прежним, и копия его ни к чему.
 
-    Так бывает, когда субтитры достают пресетом «Без сжатия»: без отрезка
-    картинка и звук копируются как есть, и рядом появилась бы вторая такая же
-    серия.
+    Так бывает, когда субтитры достают пресетом «Без сжатия»: без отрезка,
+    вшивки и вырезки звука картинка и звук копируются как есть, и рядом
+    появилась бы вторая такая же серия.
     """
     return (
         request.subtitles.extract
+        and not request.subtitles.embed
         and bool(request.subtitles.tracks)
         and request.stream_copy
         and not request.trim.is_set
+        and request.audio.codec != "none"
+        and request.audio.volume > 0
     )
 
 
@@ -757,10 +809,19 @@ def build_command(
     ]
     args += input_args(request.trim, request.source, accurate=not stream_copy)
 
-    # Нулевая громкость — это «без звука»: дорожку не берём вовсе. Записывать
-    # тишину незачем, она занимает место и выглядит в других программах как
-    # рабочий звук, который почему-то не слышно.
-    muted = not audio_only and request.audio.volume <= 0
+    # Внешний файл субтитров для мягкой вшивки отдельной дорожкой. При обрезке
+    # смещаем его тем же -ss/-t, чтобы тайминги сошлись с отрезанным куском.
+    soft_external = (
+        not audio_only
+        and request.subtitles.embed
+        and bool(request.subtitles.external)
+        and (stream_copy or not request.subtitles.burn)
+    )
+    if soft_external and request.subtitles.external:
+        args += input_args(request.trim, request.subtitles.external, accurate=True)
+
+    # Нулевая громкость или «Без звука» (codec='none') — дорожку не берём вовсе.
+    muted = not audio_only and (request.audio.volume <= 0 or request.audio.codec == "none")
 
     # Дорожки выбирает человек, если их в файле несколько: у аниме это
     # обычно оригинал и озвучка, и первая — не всегда нужная.
@@ -787,17 +848,22 @@ def build_command(
         for number in tracks:
             args += ["-map", f"0:a:{number}?"]
 
-    # Субтитры внутрь видео. Картинками (PGS) их можно положить только в MKV.
+    # Субтитры внутрь видео отдельной дорожкой (при вжигании в картинку дорожку
+    # не дублируем). Картинками (PGS) их можно положить только в MKV.
     extension = output.suffix.lower()
     subtitle_codec = _SUBTITLE_CODEC.get(extension, "mov_text")
-    embedded: list[int] = []
-    if request.subtitles.embed and not audio_only:
+    burn_filter = None if (audio_only or stream_copy) else _burn_subtitle_filter(request, info)
+    embedded_soft = False
+    if soft_external:
+        args += ["-map", "1:0"]
+        embedded_soft = True
+    elif request.subtitles.embed and not audio_only and not burn_filter:
         streams = info.subtitle_tracks if info else []
         for number in chosen_subtitles(request, info):
             if (streams[number].codec or "") in BITMAP_SUBTITLES and subtitle_codec:
                 continue
             args += ["-map", f"0:s:{number}"]
-            embedded.append(number)
+            embedded_soft = True
 
     if stream_copy:
         args += ["-c", "copy"]
@@ -814,7 +880,9 @@ def build_command(
             # Длительность результата с поправкой на темп — по ней ставится затухание.
             tempo = request.video.tempo or 1.0
             visible = (duration / tempo) if duration else None
-            video_filters = build_video_filters(request.video, info, visible)
+            video_filters = build_video_filters(
+                request.video, info, visible, burn_filter=burn_filter
+            )
             rgb = rgb_source(info)
             if rgb:
                 # Картинки и GIF хранят цвет в RGB. ffmpeg переводил их в видео
@@ -844,7 +912,7 @@ def build_command(
         else:
             args += ["-an"]
 
-    if embedded:
+    if embedded_soft:
         args += ["-c:s", subtitle_codec or "copy"]
     else:
         args += ["-sn"]

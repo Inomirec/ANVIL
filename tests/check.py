@@ -366,6 +366,56 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               bool(out) and ((v_pc or {}).get("color_range") == "pc" or (v_pc or {}).get("pix_fmt") == "yuvj420p"),
               f"stream={v_pc}")
 
+        # Соседние субтитры, перепаковка контейнера «Без сжатия», вырезка звука,
+        # мягкая вшивка и вжигание в картинку (hardsub).
+        sub_file = MEDIA / "ролик.rus.srt"
+        sub_file.write_text(
+            "1\n00:00:00,000 --> 00:00:03,000\nHELLO SUBTITLES\n",
+            encoding="utf-8",
+        )
+        _, info_vid = server.call("GET", f"/api/library/info?path={quote(str(media['video']))}")
+        nearby = (info_vid or {}).get("nearbySubtitles") or []
+        check("info находит соседний файл субтитров рядом с видео",
+              any(item.get("name") == "ролик.rus.srt" for item in nearby), str(nearby))
+
+        job = server.export({
+            "source": str(media["video"]),
+            "kind": "video",
+            "stream_copy": True,
+            "video": {"container": "mkv"},
+            "audio": {"codec": "none"},
+            "subtitles": {"embed": True, "external": str(sub_file)},
+        })
+        out = done_file(job)
+        remux_info = probe(out) if out else {}
+        check("«Без сжатия»: смена контейнера на MKV + без звука + вшитый .srt",
+              bool(out)
+              and out.suffix == ".mkv"
+              and stream(remux_info, "audio") is None
+              and stream(remux_info, "subtitle") is not None,
+              job.get("error") or str(remux_info.get("streams")))
+
+        black_vid = MEDIA / "чёрный.mp4"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=2",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(black_vid)])
+        job = server.export({
+            "source": str(black_vid),
+            "kind": "video",
+            "video": {"codec": "h264", "crf": 20, "max_height": 0},
+            "subtitles": {"embed": True, "burn": True, "external": str(sub_file)},
+        })
+        out = done_file(job)
+        burn_info = probe(out) if out else {}
+        bright = 0
+        if out:
+            raw = run([FFMPEG, "-v", "error", "-ss", "0.5", "-i", str(out), "-frames:v", "1",
+                       "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+            bright = sum(1 for i in range(0, len(raw), 3) if raw[i] > 180 and raw[i + 1] > 180 and raw[i + 2] > 180)
+        check("вжигание субтитров в картинку (hardsub) рисует текст в кадре",
+              bool(out) and stream(burn_info, "subtitle") is None and bright > 20,
+              job.get("error") or f"bright={bright} sub={stream(burn_info, 'subtitle')}")
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)

@@ -209,6 +209,15 @@ def submit_export(request: ExportRequest) -> Job:
                     sizeAfter=sum(path.stat().st_size for path in outputs if path.exists()),
                 )
             else:
+                if request.subtitles.embed and request.subtitles.external:
+                    ext_sub = Path(request.subtitles.external)
+                    if not ext_sub.is_file():
+                        raise RuntimeError(f"Файл субтитров не найден: {ext_sub.name}")
+                    if ext_sub.suffix.lower() not in encode.EXTERNAL_SUBTITLE_EXTS:
+                        raise RuntimeError(
+                            f"Неподдерживаемый формат субтитров: {ext_sub.suffix or 'без расширения'}"
+                        )
+
                 info = await probe(source)
                 extension = encode.container_extension(request, info)
                 output = resolve_output(request, extension, reserve=True)
@@ -221,7 +230,13 @@ def submit_export(request: ExportRequest) -> Job:
                 effective = duration / tempo if tempo else duration
 
                 options = request
-                if request.audio.loudnorm and info.has_audio and not request.stream_copy:
+                if (
+                    request.audio.loudnorm
+                    and info.has_audio
+                    and not request.stream_copy
+                    and request.audio.codec != "none"
+                    and request.audio.volume > 0
+                ):
                     level = await _loudness(source, request)
                     if level is not None and level <= QUIET_LUFS:
                         # Тишина, шум комнаты, фон без речи: выравнивание
