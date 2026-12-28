@@ -77,9 +77,12 @@ class AudioOptions(BaseModel):
     #: именно «выбросить дорожку», а не записать тишину: пустая дорожка всё
     #: равно занимает место и сбивает с толку в других программах.
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
-    #: Внешний файл звука (.mp3, .wav, .aac, .m4a, .opus, .ogg, .flac) для
-    #: подстановки вместо (или при отсутствии) звука исходного видео.
+    #: Внешний файл звука (.mp3, .wav, .aac, .m4a, .opus, .ogg, .flac, .eac3, .ac3, .dts, .mka, .wma).
     external: str | None = None
+    #: Несколько внешних аудиофайлов сразу (если выбраны «Все из папки» или несколько файлов).
+    externals: list[str] = Field(default_factory=list, max_length=32)
+    #: Сохранить встроенные звуковые дорожки вместе с внешними.
+    keep_builtin: bool = False
     #: Достать выбранную звуковую дорожку видео отдельным файлом.
     extract: bool = False
 
@@ -140,6 +143,8 @@ class SubtitleOptions(BaseModel):
     title: str | None = None
     #: Внешний файл субтитров (.srt, .ass, .ssa, .vtt) для вшивки или вжигания.
     external: str | None = None
+    #: Несколько внешних файлов субтитров сразу (вшиваются отдельными дорожками).
+    externals: list[str] = Field(default_factory=list, max_length=32)
     #: Положить выбранные субтитры в сам файл (дорожкой или в картинку).
     embed: bool = False
     #: Вжечь субтитры прямо в кадр (hardsub через libass) вместо дорожки.
@@ -409,6 +414,8 @@ class PickFileRequest(BaseModel):
     #: Какие файлы показывать, как их понимает окно Windows: «LUT (*.cube)».
     #: Пусто — все.
     file_types: list[str] = Field(default_factory=list, max_length=8)
+    #: Разрешить выбор сразу нескольких файлов.
+    allow_multiple: bool = False
 
 
 class PathsRequest(BaseModel):

@@ -2,14 +2,20 @@ import { FileAudio, FileText } from 'lucide-react'
 import { api } from '../lib/api'
 import type { MediaInfo, NearbyFile } from '../lib/types'
 import { Choice } from './ComposeRender'
-import { Button, Section, Segmented } from './ui'
+import { Button, Section, Segmented, Toggle } from './ui'
 
 type AudioTrack = NonNullable<MediaInfo['audioTracks']>[number]
 type SubtitleTrack = NonNullable<MediaInfo['subtitleTracks']>[number]
 
 const PICK_SENTINEL = '__pick__'
+const FOLDER_MATCHED = '__folder_matched__'
+const FOLDER_ALL = '__folder_all__'
+const CUSTOM_MULTI = '__custom_multi__'
+
 const SUBTITLE_FILTER = ['Субтитры (*.srt;*.ass;*.ssa;*.vtt)']
-const AUDIO_FILTER = ['Звук (*.mp3;*.wav;*.aac;*.m4a;*.opus;*.ogg;*.flac)']
+const AUDIO_FILTER = [
+  'Звук (*.mp3;*.wav;*.aac;*.m4a;*.opus;*.ogg;*.flac;*.eac3;*.ac3;*.dts;*.mka;*.wma)',
+]
 
 /** Единый режим для звука и субтитров: вшить в видео, достать файлом или вырезать/нет. */
 export type TrackMode = 'embed' | 'extract' | 'none'
@@ -20,16 +26,32 @@ export interface TrackChoice {
   audioMode: TrackMode
   /** Какая встроенная звуковая дорожка: 0+ — номер, -1 — все встроенные. */
   track: number
-  /** Внешний аудиофайл для подстановки в видео. */
-  audioExternal: string | null
+  /** Внешние аудиофайлы для добавления в видео (один или несколько). */
+  audioExternals: string[]
+  /** Оставить встроенные звуковые дорожки при добавлении внешних файлов. */
+  keepBuiltinAudio: boolean
   /** Режим субтитров: вшить в видео / достать файлом / вырезать (нет). */
   subMode: TrackMode
   /** Вжечь субтитры в картинку (hardsub) вместо отключаемой дорожки. */
   burn: boolean
-  /** Какие встроенные субтитры (0+ или -1 «Все встроенные»), если не выбран внешний файл. */
+  /** Какие встроенные субтитры (0+ или -1 «Все встроенные»), если не выбраны внешние файлы. */
   subtitle: number
-  /** Путь к внешнему файлу субтитров (.srt/.ass/.ssa/.vtt), если выбран он. */
-  external: string | null
+  /** Внешние файлы субтитров (.srt/.ass/.ssa/.vtt) для добавления в видео. */
+  externals: string[]
+  /** Оставить встроенные субтитры при добавлении внешних файлов. */
+  keepBuiltinSubs: boolean
+}
+
+function defaultExternalSelection(nearby?: NearbyFile[]): string[] {
+  if (!nearby?.length) return []
+  const matched = nearby.filter((item) => item.matched)
+  if (matched.length >= 2) return matched.map((item) => item.path)
+  if (matched.length === 1) return [matched[0].path]
+  return [nearby[0].path]
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((value, idx) => value === b[idx])
 }
 
 /**
@@ -47,11 +69,13 @@ export function initialTracks(
   return {
     audioMode: audio.length > 0 ? 'embed' : 'none',
     track: audio.length > 1 ? -1 : (audio[0]?.index ?? 0),
-    audioExternal: audio.length === 0 && nearbyAudio?.length ? nearbyAudio[0].path : null,
+    audioExternals: audio.length === 0 ? defaultExternalSelection(nearbyAudio) : [],
+    keepBuiltinAudio: true,
     subMode: subs.length > 0 ? 'embed' : 'none',
     burn: false,
     subtitle: subs.length > 1 ? -1 : (subs[0]?.index ?? 0),
-    external: subs.length === 0 && nearbySubs?.length ? nearbySubs[0].path : null,
+    externals: subs.length === 0 ? defaultExternalSelection(nearbySubs) : [],
+    keepBuiltinSubs: true,
   }
 }
 
@@ -121,6 +145,54 @@ export function subtitleLabel(track: SubtitleTrack): string {
   return `${track.index + 1}. ${parts.join(' · ') || 'Субтитры'}`
 }
 
+function buildExternalOptions({
+  nearby,
+  selected,
+  allowMulti,
+}: {
+  nearby: NearbyFile[]
+  selected: string[]
+  allowMulti: boolean
+}): { options: { value: string; label: string }[]; currentValue: string | null; matchedPaths: string[]; allPaths: string[] } {
+  const matched = nearby.filter((item) => item.matched)
+  const matchedPaths = matched.map((item) => item.path)
+  const allPaths = nearby.map((item) => item.path)
+  const options: { value: string; label: string }[] = []
+
+  const hasDistinctMatched = allowMulti && matchedPaths.length >= 2 && matchedPaths.length < allPaths.length
+  if (hasDistinctMatched) {
+    options.push({ value: FOLDER_MATCHED, label: `Все подходящие (${matchedPaths.length})` })
+  }
+  if (allowMulti && allPaths.length >= 2) {
+    options.push({ value: FOLDER_ALL, label: `Все из папки (${allPaths.length})` })
+  }
+
+  for (const item of nearby) {
+    options.push({ value: `file:${item.path}`, label: item.name })
+  }
+
+  let currentValue: string | null = null
+  if (selected.length > 0) {
+    if (hasDistinctMatched && sameList(selected, matchedPaths)) {
+      currentValue = FOLDER_MATCHED
+    } else if (allowMulti && allPaths.length >= 2 && sameList(selected, allPaths)) {
+      currentValue = FOLDER_ALL
+    } else if (selected.length === 1) {
+      const only = selected[0]
+      if (!nearby.some((item) => item.path === only)) {
+        options.push({ value: `file:${only}`, label: fileName(only) })
+      }
+      currentValue = `file:${only}`
+    } else {
+      options.push({ value: CUSTOM_MULTI, label: `Выбрано файлов: ${selected.length}` })
+      currentValue = CUSTOM_MULTI
+    }
+  }
+
+  options.push({ value: PICK_SENTINEL, label: 'Свой файл…' })
+  return { options, currentValue, matchedPaths, allPaths }
+}
+
 /**
  * Раздел «Звук и субтитры»: симметричные переключатели «Вшить / Достать / Вырезать»
  * (или «Нет / Вшить», если встроенных дорожек нет). По умолчанию свёрнут,
@@ -162,98 +234,123 @@ export function TracksSection({
       ? 'none'
       : value.audioMode
 
-  const pickAudioFile = async () => {
-    const picked = await api.pickFile(folder, AUDIO_FILTER)
-    if (picked.path) {
-      set({ audioMode: 'embed', audioExternal: picked.path })
+  const pickAudioFiles = async () => {
+    const picked = await api.pickFile(folder, AUDIO_FILTER, true)
+    const paths = picked.paths?.length ? picked.paths : picked.path ? [picked.path] : []
+    if (paths.length > 0) {
+      set({ audioMode: 'embed', audioExternals: paths })
     }
   }
 
-  // Порядок в «Источник»: встроенные → Все встроенные → соседние из папки → выбранный файл → Свой файл…
+  const audioExt = buildExternalOptions({
+    nearby: nearbyAudio,
+    selected: value.audioExternals,
+    allowMulti: true,
+  })
+  // Порядок в «Источник»: встроенные → Все встроенные → Все из папки → файлы из папки → Свой файл…
   const audioEmbedOptions: { value: string; label: string }[] = [
     ...audio.map((track) => ({ value: `track:${track.index}`, label: audioLabel(track) })),
     ...(audio.length > 1 ? [{ value: 'track:-1', label: 'Все встроенные' }] : []),
-    ...nearbyAudio.map((item) => ({ value: `file:${item.path}`, label: `${item.name} · рядом` })),
-    ...(value.audioExternal && !nearbyAudio.some((item) => item.path === value.audioExternal)
-      ? [{ value: `file:${value.audioExternal}`, label: fileName(value.audioExternal) }]
-      : []),
-    { value: PICK_SENTINEL, label: 'Свой файл…' },
+    ...audioExt.options,
   ]
-  const currentAudioValue = value.audioExternal ? `file:${value.audioExternal}` : `track:${value.track}`
+  const currentAudioValue = audioExt.currentValue ?? `track:${value.track}`
 
   const onAudioEmbedSelect = (picked: string) => {
     if (picked === PICK_SENTINEL) {
-      void pickAudioFile()
+      void pickAudioFiles()
       return
     }
+    if (picked === FOLDER_MATCHED) {
+      set({ audioExternals: audioExt.matchedPaths })
+      return
+    }
+    if (picked === FOLDER_ALL) {
+      set({ audioExternals: audioExt.allPaths })
+      return
+    }
+    if (picked === CUSTOM_MULTI) return
     if (picked.startsWith('file:')) {
-      set({ audioExternal: picked.slice(5) })
+      set({ audioExternals: [picked.slice(5)] })
       return
     }
     if (picked.startsWith('track:')) {
-      set({ audioExternal: null, track: Number(picked.slice(6)) })
+      set({ audioExternals: [], track: Number(picked.slice(6)) })
     }
   }
 
-  const needsAudioFilePick = !isAudio && audioMode === 'embed' && !hasBuiltInAudio && !value.audioExternal
+  const needsAudioFilePick =
+    !isAudio && audioMode === 'embed' && !hasBuiltInAudio && nearbyAudio.length === 0 && value.audioExternals.length === 0
 
   // --- Субтитры ---
   const hasBuiltInSubs = subs.length > 0
   const subMode: TrackMode = !hasBuiltInSubs && value.subMode === 'extract' ? 'none' : value.subMode
 
-  const selectedBuiltInSubs = value.external
+  const hasExternalSubs = value.externals.length > 0
+  const selectedBuiltInSubs = hasExternalSubs
     ? []
     : value.subtitle < 0
       ? subs
       : subs.filter((item) => item.index === value.subtitle)
-  const bitmapSelected = !value.external && selectedBuiltInSubs.some((item) => item.bitmap)
+  const bitmapSelected = !hasExternalSubs && selectedBuiltInSubs.some((item) => item.bitmap)
   const effectiveBurn = subMode === 'embed' && value.burn && !streamCopy && !bitmapSelected
 
   const lostSubs = subMode === 'embed' && !effectiveBurn && container !== 'mkv' && bitmapSelected
-  const isAss = value.external
-    ? /\.(ass|ssa)$/i.test(value.external)
+  const isAss = hasExternalSubs
+    ? value.externals.some((path) => /\.(ass|ssa)$/i.test(path))
     : selectedBuiltInSubs.some((item) => item.codec === 'ass' || item.codec === 'ssa')
   const assInMp4 = subMode === 'embed' && !effectiveBurn && container === 'mp4' && isAss
 
-  const pickSubFile = async () => {
-    const picked = await api.pickFile(folder, SUBTITLE_FILTER)
-    if (picked.path) {
-      set({ subMode: 'embed', external: picked.path })
+  const pickSubFiles = async () => {
+    const picked = await api.pickFile(folder, SUBTITLE_FILTER, !effectiveBurn)
+    const paths = picked.paths?.length ? picked.paths : picked.path ? [picked.path] : []
+    if (paths.length > 0) {
+      set({ subMode: 'embed', externals: effectiveBurn ? [paths[0]] : paths })
     }
   }
 
-  // Порядок в «Источник»: встроенные → Все встроенные → соседние из папки → выбранный файл → Свой файл…
+  const subExt = buildExternalOptions({
+    nearby,
+    selected: value.externals,
+    allowMulti: !effectiveBurn,
+  })
+  // Порядок в «Источник»: встроенные → Все встроенные → Все из папки → файлы из папки → Свой файл…
   const subEmbedOptions: { value: string; label: string }[] = [
     ...subs.map((track) => ({ value: `track:${track.index}`, label: subtitleLabel(track) })),
     ...(subs.length > 1 && !effectiveBurn ? [{ value: 'track:-1', label: 'Все встроенные' }] : []),
-    ...nearby.map((item) => ({ value: `file:${item.path}`, label: `${item.name} · рядом` })),
-    ...(value.external && !nearby.some((item) => item.path === value.external)
-      ? [{ value: `file:${value.external}`, label: fileName(value.external) }]
-      : []),
-    { value: PICK_SENTINEL, label: 'Свой файл…' },
+    ...subExt.options,
   ]
-  const currentSubValue = value.external ? `file:${value.external}` : `track:${value.subtitle}`
+  const currentSubValue = subExt.currentValue ?? `track:${value.subtitle}`
 
   const onSubEmbedSelect = (picked: string) => {
     if (picked === PICK_SENTINEL) {
-      void pickSubFile()
+      void pickSubFiles()
       return
     }
+    if (picked === FOLDER_MATCHED) {
+      set({ externals: subExt.matchedPaths })
+      return
+    }
+    if (picked === FOLDER_ALL) {
+      set({ externals: subExt.allPaths })
+      return
+    }
+    if (picked === CUSTOM_MULTI) return
     if (picked.startsWith('file:')) {
-      set({ external: picked.slice(5) })
+      set({ externals: [picked.slice(5)] })
       return
     }
     if (picked.startsWith('track:')) {
       const index = Number(picked.slice(6))
       set({
-        external: null,
+        externals: [],
         subtitle: index,
         ...(index < 0 && value.burn ? { burn: false } : {}),
       })
     }
   }
 
-  const needsSubFilePick = subMode === 'embed' && !hasBuiltInSubs && !value.external
+  const needsSubFilePick =
+    subMode === 'embed' && !hasBuiltInSubs && nearby.length === 0 && value.externals.length === 0
 
   return (
     <Section title="Звук и субтитры" id="export.tracks" defaultFolded>
@@ -282,7 +379,7 @@ export function TracksSection({
                     {
                       value: 'embed',
                       label: 'Вшить',
-                      title: 'Оставить встроенные дорожки или подставить свой аудиофайл',
+                      title: 'Оставить встроенные дорожки или добавить внешние аудиофайлы',
                     },
                     {
                       value: 'extract',
@@ -300,14 +397,14 @@ export function TracksSection({
                     if (nextMode === 'embed') {
                       set({
                         audioMode: nextMode,
-                        audioExternal: null,
+                        audioExternals: [],
                         track: audio.length > 1 ? -1 : (audio[0]?.index ?? 0),
                       })
                       return
                     }
                     set({
                       audioMode: nextMode,
-                      audioExternal: null,
+                      audioExternals: [],
                     })
                   }}
                 />
@@ -321,16 +418,16 @@ export function TracksSection({
                     {
                       value: 'embed',
                       label: 'Вшить',
-                      title: 'Добавить свой аудиофайл (.mp3, .wav, .aac, .m4a, .opus, .ogg, .flac)',
+                      title: 'Добавить внешние аудиофайлы (.m4a, .eac3, .ac3, .mp3, .opus, .flac, .wav…)',
                     },
                   ]}
                   onChange={(next) => {
                     const nextMode = next as TrackMode
-                    const autoFile =
-                      nextMode === 'embed' && !value.audioExternal && nearbyAudio.length > 0
-                        ? nearbyAudio[0].path
-                        : value.audioExternal
-                    set({ audioMode: nextMode, audioExternal: autoFile })
+                    const autoFiles =
+                      nextMode === 'embed' && value.audioExternals.length === 0
+                        ? defaultExternalSelection(nearbyAudio)
+                        : value.audioExternals
+                    set({ audioMode: nextMode, audioExternals: autoFiles })
                   }}
                 />
               )}
@@ -338,18 +435,28 @@ export function TracksSection({
 
             {audioMode === 'embed' && (
               needsAudioFilePick ? (
-                <Button onClick={() => void pickAudioFile()} className="w-full py-1.5 text-[12px]">
+                <Button onClick={() => void pickAudioFiles()} className="w-full py-1.5 text-[12px]">
                   <FileAudio size={13} />
                   Выбрать файл
                 </Button>
               ) : (
-                <Choice
-                  label="Источник"
-                  hint="Выбранная дорожка проигрывается в предпросмотре и передаётся в распознавание речи (при «Все встроенные» — первая)."
-                  value={currentAudioValue}
-                  options={audioEmbedOptions}
-                  onChange={onAudioEmbedSelect}
-                />
+                <>
+                  <Choice
+                    label="Источник"
+                    hint="Выбранная встроенная дорожка проигрывается в предпросмотре и передаётся в распознавание речи (при «Все встроенные» — первая)."
+                    value={currentAudioValue}
+                    options={audioEmbedOptions}
+                    onChange={onAudioEmbedSelect}
+                  />
+                  {hasBuiltInAudio && value.audioExternals.length > 0 && (
+                    <Toggle
+                      checked={value.keepBuiltinAudio}
+                      onChange={(keepBuiltinAudio) => set({ keepBuiltinAudio })}
+                      label="Оставить встроенные"
+                      hint="Встроенные озвучки исходника сохранятся, а выбранные файлы добавятся к ним. Выключите, чтобы заменить встроенные."
+                    />
+                  )}
+                </>
               )
             )}
 
@@ -361,7 +468,7 @@ export function TracksSection({
                   ...audio.map((track) => ({ value: String(track.index), label: audioLabel(track) })),
                   { value: '-1', label: 'Все встроенные' },
                 ]}
-                onChange={(track) => set({ track: Number(track), audioExternal: null })}
+                onChange={(track) => set({ track: Number(track), audioExternals: [] })}
               />
             )}
           </>
@@ -381,7 +488,7 @@ export function TracksSection({
                   {
                     value: 'embed',
                     label: 'Вшить',
-                    title: 'Сохранить встроенные или добавить внешний файл субтитров (.srt, .ass, .ssa, .vtt)',
+                    title: 'Сохранить встроенные или добавить внешние файлы субтитров (.srt, .ass, .ssa, .vtt)',
                   },
                   {
                     value: 'extract',
@@ -399,12 +506,12 @@ export function TracksSection({
                   if (nextMode === 'embed') {
                     set({
                       subMode: nextMode,
-                      external: null,
+                      externals: [],
                       subtitle: subs.length > 1 && !value.burn ? -1 : (subs[0]?.index ?? 0),
                     })
                     return
                   }
-                  set({ subMode: nextMode, external: null })
+                  set({ subMode: nextMode, externals: [] })
                 }}
               />
             ) : (
@@ -417,16 +524,19 @@ export function TracksSection({
                   {
                     value: 'embed',
                     label: 'Вшить',
-                    title: 'Добавить внешний файл субтитров (.srt, .ass, .ssa, .vtt)',
+                    title: 'Добавить внешние файлы субтитров (.srt, .ass, .ssa, .vtt)',
                   },
                 ]}
                 onChange={(next) => {
                   const nextMode = next as TrackMode
-                  const autoFile =
-                    nextMode === 'embed' && !value.external && nearby.length > 0
-                      ? nearby[0].path
-                      : value.external
-                  set({ subMode: nextMode, external: autoFile })
+                  const autoFiles =
+                    nextMode === 'embed' && value.externals.length === 0
+                      ? defaultExternalSelection(nearby)
+                      : value.externals
+                  set({
+                    subMode: nextMode,
+                    externals: value.burn && autoFiles.length > 1 ? [autoFiles[0]] : autoFiles,
+                  })
                 }}
               />
             )}
@@ -435,18 +545,28 @@ export function TracksSection({
           {subMode === 'embed' && (
             <>
               {needsSubFilePick ? (
-                <Button onClick={() => void pickSubFile()} className="w-full py-1.5 text-[12px]">
+                <Button onClick={() => void pickSubFiles()} className="w-full py-1.5 text-[12px]">
                   <FileText size={13} />
                   Выбрать файл
                 </Button>
               ) : (
-                <Choice
-                  label="Источник"
-                  hint="Встроенная дорожка файла, соседний файл из той же папки или любой .srt / .ass / .ssa / .vtt на диске."
-                  value={currentSubValue}
-                  options={subEmbedOptions}
-                  onChange={onSubEmbedSelect}
-                />
+                <>
+                  <Choice
+                    label="Источник"
+                    hint="Встроенные дорожки, файлы из папки с видео или выбор одного/нескольких .srt / .ass / .ssa / .vtt через проводник."
+                    value={currentSubValue}
+                    options={subEmbedOptions}
+                    onChange={onSubEmbedSelect}
+                  />
+                  {hasBuiltInSubs && hasExternalSubs && !effectiveBurn && (
+                    <Toggle
+                      checked={value.keepBuiltinSubs}
+                      onChange={(keepBuiltinSubs) => set({ keepBuiltinSubs })}
+                      label="Оставить встроенные"
+                      hint="Встроенные субтитры исходника сохранятся, а выбранные файлы добавятся к ним. Выключите, чтобы заменить встроенные."
+                    />
+                  )}
+                </>
               )}
 
               <Segmented
@@ -472,8 +592,9 @@ export function TracksSection({
                 ]}
                 onChange={(kind) => {
                   const burn = kind === 'burn'
-                  const nextSub = burn && !value.external && value.subtitle < 0 ? 0 : value.subtitle
-                  set({ burn, subtitle: nextSub })
+                  const nextSub = burn && !hasExternalSubs && value.subtitle < 0 ? 0 : value.subtitle
+                  const nextExt = burn && value.externals.length > 1 ? [value.externals[0]] : value.externals
+                  set({ burn, subtitle: nextSub, externals: nextExt })
                 }}
               />
 
@@ -498,7 +619,7 @@ export function TracksSection({
                 ...subs.map((track) => ({ value: String(track.index), label: subtitleLabel(track) })),
                 { value: '-1', label: 'Все встроенные' },
               ]}
-              onChange={(subtitle) => set({ subtitle: Number(subtitle), external: null })}
+              onChange={(subtitle) => set({ subtitle: Number(subtitle), externals: [] })}
             />
           )}
         </div>

@@ -127,11 +127,12 @@ export const api = {
   browse: (path?: string | null) =>
     request<BrowseResponse>(`/api/settings/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   pickFolder: () => post<{ supported: boolean; path: string | null }>('/api/settings/pick-folder'),
-  /** Окно Windows для выбора файла — открывается в папке ``directory``. */
-  pickFile: (directory?: string | null, fileTypes?: string[]) =>
-    post<{ supported: boolean; path: string | null }>('/api/settings/pick-file', {
+  /** Окно Windows для выбора файла (или нескольких) — открывается в папке ``directory``. */
+  pickFile: (directory?: string | null, fileTypes?: string[], allowMultiple?: boolean) =>
+    post<{ supported: boolean; path: string | null; paths?: string[] }>('/api/settings/pick-file', {
       directory,
       file_types: fileTypes ?? [],
+      allow_multiple: Boolean(allowMultiple),
     }),
   /** Готова ли ровная копия ролика после стабилизатора; ``start=true`` запускает просчёт. */
   stabilizeStatus: (source: string, params: Record<string, number | string>, start = false) =>

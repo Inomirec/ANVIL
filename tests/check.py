@@ -499,6 +499,82 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               and not any(n.endswith((".mkv", ".mp4")) for n in sub_names),
               job.get("error") or f"preset={job.get('meta', {}).get('preset')} files={sub_names}")
 
+        # .eac3 + .m4a одновременно в «голое» видео (без звука) с авто-подхватом
+        # через _anvil-приписку и с сохранением названий/языков дорожек в метаданных.
+        multi_dir = MEDIA / "multi-embed"
+        multi_dir.mkdir(exist_ok=True)
+        naked_vid = multi_dir / "Uma Musume - 01_anvil_качество (3).mkv"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(black_vid), "-c:v", "copy", "-an", "-sn", str(naked_vid)])
+        ext_m4a = multi_dir / "Uma Musume - 01 - Anilibria.rus.m4a"
+        ext_eac3 = multi_dir / "Uma Musume - 01 - Оригинальная.jpn.eac3"
+        ext_other = multi_dir / "other_track.mp3"
+        ext_ass = multi_dir / "Uma Musume - 01 - Полные (Anilibria).rus.ass"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(media["mono"]), "-c:a", "aac", "-b:a", "96k", str(ext_m4a)])
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(media["mono"]), "-c:a", "eac3", "-b:a", "192k", str(ext_eac3)])
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(media["mono"]), "-c:a", "libmp3lame", "-b:a", "96k", str(ext_other)])
+        ext_ass.write_text(
+            "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Привет мир\n",
+            encoding="utf-8",
+        )
+        st_info, info_data = server.call("GET", f"/api/library/info?path={quote(str(naked_vid))}")
+        na = info_data.get("nearbyAudio", []) if isinstance(info_data, dict) else []
+        ns = info_data.get("nearbySubtitles", []) if isinstance(info_data, dict) else []
+        check("поиск файлов рядом находит .eac3 и .ass даже при приписке _anvil_качество (3)",
+              st_info == 200
+              and any(item["name"] == ext_eac3.name and item.get("matched") for item in na)
+              and any(item["name"] == ext_m4a.name and item.get("matched") for item in na)
+              and any(item["name"] == ext_other.name and not item.get("matched") for item in na)
+              and any(item["name"] == ext_ass.name and item.get("matched") for item in ns),
+              f"audio={na}, subs={ns}")
+
+        job = server.export({
+            "source": str(naked_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "video": {"container": "mkv"},
+            "audio": {"externals": [str(ext_m4a), str(ext_eac3)]},
+            "subtitles": {"embed": True, "externals": [str(ext_ass)]},
+        })
+        out = done_file(job)
+        m_probe = probe(out) if out else {}
+        a_streams = [s for s in m_probe.get("streams", []) if s.get("codec_type") == "audio"]
+        s_streams = [s for s in m_probe.get("streams", []) if s.get("codec_type") == "subtitle"]
+        check("несколько внешних озвучек (.m4a + .eac3) и .ass вшиваются с названиями и языками",
+              bool(out)
+              and len(a_streams) == 2
+              and a_streams[0].get("tags", {}).get("title") == "Anilibria"
+              and a_streams[0].get("tags", {}).get("language") == "rus"
+              and a_streams[1].get("tags", {}).get("title") == "Оригинальная"
+              and a_streams[1].get("tags", {}).get("language") == "jpn"
+              and len(s_streams) == 1
+              and s_streams[0].get("tags", {}).get("title") == "Полные (Anilibria)"
+              and s_streams[0].get("tags", {}).get("language") == "rus",
+              job.get("error") or f"a={[s.get('tags') for s in a_streams]}, s={[s.get('tags') for s in s_streams]}")
+
+        # Вшивка внешнего .ass с сохранением встроенных субтитров исходника.
+        job = server.export({
+            "source": str(combo_vid),
+            "kind": "video",
+            "stream_copy": True,
+            "video": {"container": "mkv"},
+            "subtitles": {"embed": True, "tracks": [-1], "externals": [str(ext_ass)]},
+        })
+        out = done_file(job)
+        keep_probe = probe(out) if out else {}
+        keep_subs = [s for s in keep_probe.get("streams", []) if s.get("codec_type") == "subtitle"]
+        check("добавление внешнего .ass не стирает встроенные субтитры (2 встроенных + 1 внешний)",
+              bool(out) and len(keep_subs) == 3
+              and keep_subs[2].get("tags", {}).get("language") == "rus",
+              job.get("error") or f"subs={len(keep_subs)} tags={[s.get('tags') for s in keep_subs]}")
+
         print("\n== Звук")
         job = server.export({"source": str(media["video"]), "kind": "audio", "audio": {"codec": "mp3", "bitrate_kbps": 128}})
         out = done_file(job)

@@ -172,13 +172,18 @@ async def pick_file(payload: PickFileRequest) -> dict[str, Any]:
         return {"supported": False, "path": None}
 
     start = payload.directory if payload.directory and Path(payload.directory).is_dir() else ""
-    extra = {"file_types": tuple(payload.file_types) + ("Все файлы (*.*)",)} if payload.file_types else {}
+    extra: dict[str, Any] = {}
+    if payload.file_types:
+        extra["file_types"] = tuple(payload.file_types) + ("Все файлы (*.*)",)
+    if payload.allow_multiple:
+        extra["allow_multiple"] = True
     result = await asyncio.to_thread(
         windows[0].create_file_dialog, webview.OPEN_DIALOG, directory=start, **extra
     )
     if not result:
-        return {"supported": True, "path": None}
-    return {"supported": True, "path": str(result[0])}
+        return {"supported": True, "path": None, "paths": []}
+    paths = [str(item) for item in result]
+    return {"supported": True, "path": paths[0], "paths": paths}
 
 
 class WebSearchRequest(BaseModel):

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 from typing import Any
@@ -142,18 +142,29 @@ async def moving(request: PathsRequest) -> dict[str, list[str]]:
 
 #: Расширения внешних файлов субтитров и звука, которые подхватываются рядом с видео.
 _SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
-_AUDIO_EXTS = {".mp3", ".wav", ".aac", ".m4a", ".opus", ".ogg", ".flac"}
+_AUDIO_EXTS = {
+    ".mp3", ".wav", ".aac", ".m4a", ".opus", ".ogg", ".flac",
+    ".eac3", ".ac3", ".dts", ".mka", ".wma",
+}
+
+_COPY_SUFFIX_RE = re.compile(r"(?:_anvil[^\\/]*|_без сжатия|\s*\(\d+\))+$", re.IGNORECASE)
 
 
-def _nearby_files(video: Path, exts: set[str]) -> list[dict[str, str]]:
-    """Ищет рядом с видео внешние файлы (субтитры или звук) с тем же началом имени.
+def _base_stem(stem: str) -> str:
+    """Снимает приписки ANVIL вроде ``_anvil_качество (3)``, чтобы находить файлы исходника."""
+    cleaned = _COPY_SUFFIX_RE.sub("", stem).strip()
+    return cleaned.lower() if cleaned else stem.lower()
 
-    Например, для ``Серия.mkv`` найдёт ``Серия.srt``, ``Серия.rus.ass``,
-    ``Серия.rus.m4a``. Читает только текущую папку (без обхода подпапок).
+
+def _nearby_files(video: Path, exts: set[str], limit: int = 30) -> list[dict[str, Any]]:
+    """Ищет в папке с видео файлы субтитров или звука.
+
+    Сначала идут файлы с тем же началом имени (в том числе если у видео
+    приписано ``_anvil_качество (3)``), ниже — остальные подходящие файлы из
+    той же папки, чтобы можно было выбрать их без открытия проводника.
     """
     stem = video.stem.lower()
-    if not stem:
-        return []
+    base = _base_stem(video.stem)
     found: list[tuple[int, str, Path]] = []
     try:
         entries = list(video.parent.iterdir())
@@ -166,17 +177,25 @@ def _nearby_files(video: Path, exts: set[str]) -> list[dict[str, str]]:
         if suffix not in exts:
             continue
         other = entry.stem.lower()
-        if other == stem:
-            rank = 0
-        elif other.startswith(stem) and other[len(stem)] in {".", "_", "-", " ", "("}:
-            rank = 1
-        else:
-            continue
+        rank = 2
+        for prefix in (stem, base):
+            if not prefix:
+                continue
+            if other == prefix:
+                rank = 0
+                break
+            if other.startswith(prefix) and len(other) > len(prefix) and other[len(prefix)] in {".", "_", "-", " ", "("}:
+                rank = min(rank, 1)
         found.append((rank, entry.name.lower(), entry))
     found.sort(key=lambda item: (item[0], item[1]))
     return [
-        {"path": str(item), "name": item.name, "ext": item.suffix.lstrip(".").lower()}
-        for _, _, item in found
+        {
+            "path": str(item),
+            "name": item.name,
+            "ext": item.suffix.lstrip(".").lower(),
+            "matched": rank < 2,
+        }
+        for rank, _, item in found[:limit]
     ]
 
 

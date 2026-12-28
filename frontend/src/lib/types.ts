@@ -82,6 +82,8 @@ export interface NearbyFile {
   path: string
   name: string
   ext: string
+  /** Файл по имени относится к этому же видео (совпадает начало названия). */
+  matched?: boolean
 }
 
 export type NearbySubtitle = NearbyFile

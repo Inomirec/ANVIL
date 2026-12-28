@@ -483,20 +483,22 @@ export function MediaEditor({
   const sizeText = media?.width ? `${media.width}×${media.height}` : ''
   const leftVariants = isVideo
     ? [
-        [humanSize(file.size), containerText, sizeText, fpsText],
-        [humanSize(file.size), containerText, sizeText],
+        [humanSize(file.size), sizeText, fpsText],
         [humanSize(file.size), sizeText],
         [sizeText],
       ].map((parts) => parts.filter(Boolean).join(' · '))
-    : [[humanSize(file.size), containerText].filter(Boolean).join(' · '), humanSize(file.size)]
+    : [humanSize(file.size)]
   const videoName = media?.videoCodec ? codecName(media.videoCodec) : ''
   const audioName = media?.audioCodec ? codecName(media.audioCodec) : !isVideo ? file.ext.toUpperCase() : ''
   const withRate = (name: string, rate?: number | null) => (name && rate ? `${name} ${kbps(rate)}` : name)
   const noSound = isVideo && !media?.audioCodec ? 'без звука' : ''
+  const rightContainer = isVideo || (containerText && containerText !== audioName.toUpperCase()) ? containerText : ''
   const rightVariants = [
-    [withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), channels, noSound],
+    [rightContainer, withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), channels, noSound],
+    [rightContainer, withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), noSound],
     [withRate(videoName, media?.videoBitRate), withRate(audioName, audioRate), noSound],
-    [videoName, audioName, channels, noSound],
+    [rightContainer, videoName, audioName, channels, noSound],
+    [rightContainer, videoName, audioName, noSound],
     [videoName, audioName, noSound],
   ].map((parts) => parts.filter(Boolean).join(' · '))
 

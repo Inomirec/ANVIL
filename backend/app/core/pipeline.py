@@ -245,22 +245,23 @@ def submit_export(request: ExportRequest) -> Job:
                     )
                     return
 
-                if request.audio.external:
-                    ext_aud = Path(request.audio.external)
+                for raw_aud in encode.external_audio_files(request):
+                    ext_aud = Path(raw_aud)
                     if not ext_aud.is_file():
                         raise RuntimeError(f"Файл звука не найден: {ext_aud.name}")
                     if ext_aud.suffix.lower() not in encode.EXTERNAL_AUDIO_EXTS:
                         raise RuntimeError(
                             f"Неподдерживаемый формат звука: {ext_aud.suffix or 'без расширения'}"
                         )
-                if request.subtitles.embed and request.subtitles.external:
-                    ext_sub = Path(request.subtitles.external)
-                    if not ext_sub.is_file():
-                        raise RuntimeError(f"Файл субтитров не найден: {ext_sub.name}")
-                    if ext_sub.suffix.lower() not in encode.EXTERNAL_SUBTITLE_EXTS:
-                        raise RuntimeError(
-                            f"Неподдерживаемый формат субтитров: {ext_sub.suffix or 'без расширения'}"
-                        )
+                if request.subtitles.embed:
+                    for raw_sub in encode.external_subtitle_files(request):
+                        ext_sub = Path(raw_sub)
+                        if not ext_sub.is_file():
+                            raise RuntimeError(f"Файл субтитров не найден: {ext_sub.name}")
+                        if ext_sub.suffix.lower() not in encode.EXTERNAL_SUBTITLE_EXTS:
+                            raise RuntimeError(
+                                f"Неподдерживаемый формат субтитров: {ext_sub.suffix or 'без расширения'}"
+                            )
 
                 extension = encode.container_extension(request, info)
                 output = resolve_output(request, extension, reserve=True)

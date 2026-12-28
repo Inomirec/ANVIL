@@ -14,7 +14,6 @@ import {
   Choice,
   CONTAINERS,
   qualityScale,
-  qualityWord,
   speedOptions,
   type Frame,
 } from './ComposeRender'
@@ -283,12 +282,12 @@ export function ExportPanel({
     onStreamCopyChange?.(Boolean(streamCopy && !gif && !isAudio))
   }, [streamCopy, gif, isAudio, onStreamCopyChange])
 
-  // Выбранная встроенная дорожка (если «Все встроенные» или внешний файл — первая, 0).
+  // Выбранная встроенная дорожка (если «Все встроенные» или внешние файлы — первая, 0).
   const selectedPreviewTrack =
     !isAudio &&
     !gif &&
     tracksChoice.audioMode !== 'none' &&
-    !tracksChoice.audioExternal &&
+    tracksChoice.audioExternals.length === 0 &&
     tracksChoice.track >= 0
       ? tracksChoice.track
       : 0
@@ -299,7 +298,8 @@ export function ExportPanel({
   const audioCut = !isAudio && !gif && tracksChoice.audioMode === 'none'
   const hasAnyAudio = Boolean(
     isAudio ||
-      (!audioCut && (file?.media?.hasAudio || (tracksChoice.audioExternal && tracksChoice.audioMode === 'embed'))),
+      (!audioCut &&
+        (file?.media?.hasAudio || (tracksChoice.audioExternals.length > 0 && tracksChoice.audioMode === 'embed'))),
   )
   const hasMultichannel = Boolean(
     !audioCut &&
@@ -343,6 +343,11 @@ export function ExportPanel({
     if (audioCut) {
       return { track: 0, tracks: [], track_language: null, track_title: null }
     }
+    const hasExt = !isAudio && !gif && tracksChoice.audioMode === 'embed' && tracksChoice.audioExternals.length > 0
+    if (hasExt) {
+      const keep = tracksChoice.keepBuiltinAudio && (file?.media?.audioTracks?.length ?? 0) > 0
+      return { track: 0, tracks: keep ? [-1] : [], track_language: null, track_title: null }
+    }
     if (tracksChoice.track < 0) return { track: 0, tracks: [-1] }
     const chosen = file?.media?.audioTracks?.find((item) => item.index === tracksChoice.track)
     return {
@@ -354,14 +359,14 @@ export function ExportPanel({
   }
 
   function subtitleRequest() {
-    const { subMode, burn, subtitle, external } = tracksChoice
+    const { subMode, burn, subtitle, externals, keepBuiltinSubs } = tracksChoice
     const hasEmbeddedSubs = (file?.media?.subtitleTracks?.length ?? 0) > 0
     if (subMode === 'none') {
-      return { tracks: [], embed: false, burn: false, extract: false, external: null }
+      return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
     }
     if (subMode === 'extract') {
       if (!hasEmbeddedSubs) {
-        return { tracks: [], embed: false, burn: false, extract: false, external: null }
+        return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
       }
       const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
       return {
@@ -370,24 +375,27 @@ export function ExportPanel({
         burn: false,
         extract: true,
         external: null,
+        externals: [],
         language: chosen?.language ?? null,
         title: chosen?.title ?? null,
       }
     }
     // subMode === 'embed'
-    if (external) {
+    if (externals.length > 0) {
+      const burning = !streamCopy && burn
       return {
-        tracks: [],
+        tracks: hasEmbeddedSubs && keepBuiltinSubs && !burning ? [-1] : [],
         embed: true,
-        burn: !streamCopy && burn,
+        burn: burning,
         extract: false,
-        external,
+        external: null,
+        externals: burning ? [externals[0]] : externals,
         language: null,
         title: null,
       }
     }
     if (!hasEmbeddedSubs) {
-      return { tracks: [], embed: false, burn: false, extract: false, external: null }
+      return { tracks: [], embed: false, burn: false, extract: false, external: null, externals: [] }
     }
     const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
     return {
@@ -396,6 +404,7 @@ export function ExportPanel({
       burn: !streamCopy && burn,
       extract: false,
       external: null,
+      externals: [],
       language: chosen?.language ?? null,
       title: chosen?.title ?? null,
     }
@@ -430,10 +439,15 @@ export function ExportPanel({
     audio: {
       ...audio,
       ...(audioCut ? { codec: 'none' } : {}),
-      external:
+      external: null,
+      externals:
         !isAudio && !gif && tracksChoice.audioMode === 'embed'
-          ? tracksChoice.audioExternal
-          : null,
+          ? tracksChoice.audioExternals
+          : [],
+      keep_builtin:
+        !isAudio && !gif && tracksChoice.audioMode === 'embed' && tracksChoice.audioExternals.length > 0
+          ? tracksChoice.keepBuiltinAudio
+          : false,
       extract: !isAudio && !gif && Boolean(file?.media?.hasAudio) && tracksChoice.audioMode === 'extract',
       fade_in: withTrim ? fades.audio.in : 0,
       fade_out: withTrim ? fades.audio.out : 0,
@@ -1136,12 +1150,9 @@ function ManualSection({
         <SliderNumber
           stacked
           label={modeButton}
-          unit=""
-          readout={
-            <span className="shrink-0 text-[12px] text-ink" title={`crf ${video.crf}: меньше число — лучше картинка`}>
-              {qualityWord(codec, video.crf)}
-            </span>
-          }
+          unit="crf"
+          shown={{ to: flip, from: flip }}
+          entryLimits={[flip(codec === 'av1_svt' ? 63 : 51), flip(0)]}
           value={flip(video.crf)}
           min={scale.best}
           max={scale.worst}
