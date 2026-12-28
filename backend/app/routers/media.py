@@ -290,12 +290,26 @@ async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingRe
         raise HTTPException(400, "Неверный номер дорожки")
 
     offset = max(0.0, float(start))
+    # Гибридный seek: быстрый прыжок за 0.5 с до цели + точный срез до миллисекунды,
+    # чтобы даже в MKV с редкими кластерами звук начинался ровно с нужной секунды.
+    if offset > 1.0:
+        pre_seek = ["-ss", f"{offset - 0.5:.3f}"]
+        post_seek = ["-ss", "0.500"]
+    elif offset > 0.01:
+        pre_seek = []
+        post_seek = ["-ss", f"{offset:.3f}"]
+    else:
+        pre_seek = []
+        post_seek = []
+
     args = [
         binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error",
-        *(["-ss", f"{offset:.3f}"] if offset > 0.01 else []),
+        *pre_seek,
         "-i", str(target),
+        *post_seek,
         "-vn", "-sn", "-map", f"0:a:{track}",
-        "-c:a", "libmp3lame", "-b:a", "160k", "-ac", "2",
+        "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2",
+        "-write_xing", "0", "-flush_packets", "1",
         "-f", "mp3", "pipe:1",
     ]
     proc = await asyncio.create_subprocess_exec(

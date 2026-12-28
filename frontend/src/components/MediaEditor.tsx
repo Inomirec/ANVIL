@@ -109,6 +109,7 @@ export function MediaEditor({
   const altStreamStartRef = useRef(0)
   const altSeekTimerRef = useRef<number | null>(null)
   const lastAltSyncRef = useRef(0)
+  const resumeAfterAltRef = useRef(false)
   const jassubRef = useRef<JASSUB | null>(null)
   const zoomTransformRef = useRef('')
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
@@ -196,14 +197,23 @@ export function MediaEditor({
   const ensureTrimRef = useRef(ensureTrim)
   ensureTrimRef.current = ensureTrim
 
-  const startAltStream = useCallback((at: number, immediate = false) => {
+  const startAltStream = useCallback((at: number, immediate = false, holdVideo = false) => {
     if (altSeekTimerRef.current !== null) {
       window.clearTimeout(altSeekTimerRef.current)
       altSeekTimerRef.current = null
     }
     const launch = () => {
       altSeekTimerRef.current = null
+      const videoEl = mediaRef.current
       const start = Math.max(0, at)
+      // Пока поток буферизует первые ~50–150 мс, ставим видео на микропаузу
+      // ровно в точке start, чтобы видео не убежало вперёд звука. Как только
+      // сработает onCanPlay, оба стартуют вместе в один тик с рассинхроном 0.
+      if (holdVideo && videoEl) {
+        resumeAfterAltRef.current = true
+        if (!videoEl.paused) videoEl.pause()
+        videoEl.currentTime = start
+      }
       altStreamStartRef.current = start
       lastAltSyncRef.current = performance.now()
       setAltAudioLoading(true)
@@ -218,6 +228,7 @@ export function MediaEditor({
       window.clearTimeout(altSeekTimerRef.current)
       altSeekTimerRef.current = null
     }
+    resumeAfterAltRef.current = false
     setAltStream(null)
     setAltAudioLoading(false)
   }, [])
@@ -361,21 +372,25 @@ export function MediaEditor({
     [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
   )
 
-  // Пока играет — затухание пересчитываем на каждом кадре. Потоковая озвучка
-  // идёт синхронно с нужной секунды без дёрганья currentTime; перезапускаем
-  // поток только при заметном рассинхроне (> 0.65 с), не чаще раза в 2 с.
+  // Пока играет — затухание пересчитываем на каждом кадре, а мелкий рассинхрон
+  // альтернативной озвучки плавно гасим микро-подстройкой playbackRate (±8%),
+  // не перезапуская поток и не создавая провалов тишины.
   useEffect(() => {
     if (!playing) return
     const timer = setInterval(() => {
       const media = mediaRef.current
-      if (!media) return
+      if (!media || media.paused) return
       applyFades(media, media.currentTime)
       const alt = altAudioRef.current
       if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
-        const expected = altStreamStartRef.current + alt.currentTime
-        const now = performance.now()
-        if (Math.abs(expected - media.currentTime) > 0.65 && now - lastAltSyncRef.current > 2000) {
-          startAltStream(media.currentTime, true)
+        const audioPos = altStreamStartRef.current + alt.currentTime
+        const drift = media.currentTime - audioPos
+        if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
+          startAltStream(media.currentTime, true, true)
+        } else if (Math.abs(drift) > 0.06) {
+          alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
+        } else if (alt.playbackRate !== 1) {
+          alt.playbackRate = 1
         }
       }
     }, 16)
@@ -383,17 +398,21 @@ export function MediaEditor({
   }, [playing, applyFades, useAltAudio, startAltStream])
 
   // Переключение звуковой дорожки в плеере: если видео сейчас играет —
-  // мгновенно открываем поток с текущей секунды (~40 мс); на паузе поток
-  // откроется в момент нажатия Play.
+  // мгновенно открываем поток с текущей секунды и синхронно стартуем; на паузе
+  // поток откроется в момент нажатия Play.
   useEffect(() => {
     if (!useAltAudio) {
+      const shouldResume = resumeAfterAltRef.current
       stopAltStream()
       if (altAudioRef.current) altAudioRef.current.pause()
+      if (shouldResume && mediaRef.current?.paused) {
+        void mediaRef.current.play().catch(() => {})
+      }
       return
     }
     const media = mediaRef.current
-    if (media && !media.paused) {
-      startAltStream(media.currentTime, true)
+    if (media && (!media.paused || resumeAfterAltRef.current)) {
+      startAltStream(media.currentTime, true, true)
     } else {
       stopAltStream()
     }
@@ -431,7 +450,7 @@ export function MediaEditor({
       const at = Math.min(target + 0.25 / fps, end)
       media.currentTime = at
       if (useAltAudio) {
-        if (!media.paused) startAltStream(at, false)
+        if (!media.paused || resumeAfterAltRef.current) startAltStream(at, false, true)
         else stopAltStream()
       }
       if (media instanceof HTMLVideoElement && media.paused && jassubRef.current && media.videoWidth > 0) {
@@ -456,10 +475,29 @@ export function MediaEditor({
   const togglePlay = useCallback(() => {
     const media = mediaRef.current
     if (!media) return
+    if (resumeAfterAltRef.current) {
+      resumeAfterAltRef.current = false
+      stopAltStream()
+      setPlaying(false)
+      return
+    }
     if (media.paused) {
       // Зацикленный предпросмотр всегда стартует с точки In.
       if (loopSelection && trim.in !== null && (media.currentTime < trim.in || (trim.out !== null && media.currentTime >= trim.out))) {
         media.currentTime = trim.in
+      }
+      if (useAltAudio) {
+        const alt = altAudioRef.current
+        const synced =
+          altStream &&
+          alt &&
+          alt.readyState >= 2 &&
+          Math.abs(altStreamStartRef.current + alt.currentTime - media.currentTime) < 0.25
+        if (!synced) {
+          setPlaying(true)
+          startAltStream(media.currentTime, true, true)
+          return
+        }
       }
       void media.play().catch((err) => {
         // AbortError — не поломка: так плеер отвечает, когда воспроизведение
@@ -471,7 +509,7 @@ export function MediaEditor({
     } else {
       media.pause()
     }
-  }, [loopSelection, trim.in, trim.out])
+  }, [loopSelection, trim.in, trim.out, useAltAudio, altStream, startAltStream, stopAltStream])
 
   const nudge = useCallback(
     (delta: number) => {
@@ -621,7 +659,7 @@ export function MediaEditor({
     if (loopSelection && trim.out !== null && media.currentTime >= trim.out) {
       const back = trim.in ?? 0
       media.currentTime = back
-      if (useAltAudio) startAltStream(back, true)
+      if (useAltAudio) startAltStream(back, true, true)
       return
     }
     setTime(frameOf(media.currentTime))
@@ -899,16 +937,20 @@ export function MediaEditor({
                 altStream &&
                 alt &&
                 alt.readyState >= 2 &&
-                Math.abs(altStreamStartRef.current + alt.currentTime - videoEl.currentTime) < 0.35
+                Math.abs(altStreamStartRef.current + alt.currentTime - videoEl.currentTime) < 0.25
               ) {
+                alt.playbackRate = 1
                 applyFades(videoEl, videoEl.currentTime)
                 void alt.play().catch(() => {})
               } else {
-                startAltStream(videoEl.currentTime, true)
+                startAltStream(videoEl.currentTime, true, true)
               }
             }}
             onPause={() => {
-              setPlaying(false)
+              // Микропауза на ~100 мс пока буферизуется аудиопоток — не гасим кнопку Play.
+              if (!resumeAfterAltRef.current) {
+                setPlaying(false)
+              }
               altAudioRef.current?.pause()
             }}
             onError={() => setError(UNPLAYABLE)}
@@ -926,12 +968,24 @@ export function MediaEditor({
                 const videoEl = mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
+                alt.playbackRate = 1
                 applyFades(videoEl, videoEl.currentTime)
-                if (!videoEl.paused && alt.paused) {
+                if (resumeAfterAltRef.current) {
+                  resumeAfterAltRef.current = false
+                  videoEl.currentTime = altStreamStartRef.current
+                  void alt.play().catch(() => {})
+                  void videoEl.play().catch(() => {})
+                } else if (!videoEl.paused && alt.paused) {
                   void alt.play().catch(() => {})
                 }
               }}
-              onError={() => setAltAudioLoading(false)}
+              onError={() => {
+                setAltAudioLoading(false)
+                if (resumeAfterAltRef.current) {
+                  resumeAfterAltRef.current = false
+                  void mediaRef.current?.play().catch(() => {})
+                }
+              }}
             />
           )}
           </>
