@@ -223,6 +223,7 @@ def submit_export(request: ExportRequest) -> Job:
                 all_files = written + sub_written
                 ctx.job.output = str(all_files[0]) if all_files else None
                 ctx.meta(
+                    preset="Звук и субтитры" if sub_written else "Звук",
                     sizeAfter=sum(path.stat().st_size for path in all_files if path.exists()),
                     audioExtract=True,
                     **({"subtitlesExtracted": len(sub_written)} if sub_written else {}),
@@ -238,6 +239,7 @@ def submit_export(request: ExportRequest) -> Job:
                         raise RuntimeError("В файле нет выбранных субтитров")
                     ctx.job.output = str(outputs[0])
                     ctx.meta(
+                        preset="Субтитры",
                         subtitlesOnly=True,
                         sizeAfter=sum(path.stat().st_size for path in outputs if path.exists()),
                     )
@@ -352,7 +354,7 @@ def submit_export(request: ExportRequest) -> Job:
                         )
                 ctx.meta(sizeAfter=output.stat().st_size if output.exists() else 0)
                 if request.subtitles.extract and request.kind == "video":
-                    await _write_subtitles(ctx, request, info, output.with_suffix(""))
+                    await _write_subtitles(ctx, request, info, output.with_name(source.stem))
 
             # Исходник убираем только после того, как результат оказался на диске
             # и весит больше нуля: иначе неудачная задача унесла бы оригинал.
@@ -386,7 +388,7 @@ def submit_export(request: ExportRequest) -> Job:
                     # занятого исходника всю задачу незачем.
                     ctx.log(f"Исходник не удалось убрать в корзину: {exc}")
 
-            if size_before and size_after and not ctx.job.meta.get("subtitlesOnly"):
+            if size_before and size_after and not ctx.job.meta.get("subtitlesOnly") and not ctx.job.meta.get("audioExtract"):
                 ctx.meta(
                     ratio=round(size_after / size_before, 4),
                     saved=size_before - size_after,
@@ -402,7 +404,12 @@ def submit_export(request: ExportRequest) -> Job:
             if output is not None:
                 fsutil.release_path(output)
 
-    label = request.preset_label or encode.describe(request)["summary"]
+    if encode.audio_extract_only(request):
+        label = "Звук и субтитры" if (request.subtitles.extract and request.subtitles.tracks) else "Звук"
+    elif encode.subtitles_only(request):
+        label = "Субтитры"
+    else:
+        label = request.preset_label or encode.describe(request)["summary"]
     return manager.submit(
         kind="image" if request.kind == "image" else "encode",
         title=source.name,

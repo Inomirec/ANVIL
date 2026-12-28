@@ -749,23 +749,81 @@ def audio_extract_extension(
     return _AUDIO_EXT.get(request.audio.codec, ".m4a")
 
 
+#: Названия дорожек, которые просто повторяют язык и не добавляют смысла в имени файла.
+_SAME_AS_LANG_TITLES = {
+    "russian", "русский", "english", "английский", "japanese", "японский",
+    "ukrainian", "украинский", "korean", "корейский", "chinese", "китайский",
+    "german", "немецкий", "french", "французский", "spanish", "испанский",
+}
+
+
+def _clean_track_title(title: str | None) -> str:
+    """Безопасное для имени файла название дорожки (например, «Надписи (Anilibria)»)."""
+    if not title:
+        return ""
+    from . import fsutil
+
+    cleaned = fsutil.sanitize_name(title, fallback="").strip(" .-")
+    if not cleaned or cleaned.lower() in _SAME_AS_LANG_TITLES:
+        return ""
+    return cleaned[:60].rstrip(" .-")
+
+
+def _named_track_path(
+    stem: Path,
+    extension: str,
+    *,
+    index: int,
+    language: str | None,
+    title: str | None,
+    duplicates: bool,
+    multi: bool,
+) -> Path:
+    """Собирает понятное имя извлечённой дорожки: ``Серия - Полные (Anilibria).rus.ass``."""
+    lang = (language or "").strip().lower()
+    if lang == "und":
+        lang = ""
+    clean_title = _clean_track_title(title)
+    base = f"{stem.name} - {clean_title}" if clean_title else stem.name
+    if duplicates:
+        suffix = f".{index + 1}.{lang}" if lang else f".{index + 1}"
+    elif lang:
+        suffix = f".{lang}"
+    elif multi and not clean_title:
+        suffix = f".{index + 1}"
+    else:
+        suffix = ""
+    return stem.with_name(f"{base}{suffix}{extension}")
+
+
 def audio_extract_outputs(
     request: ExportRequest, info: MediaInfo | None, stem: Path
 ) -> list[tuple[int, Path]]:
     """Файлы для извлечения одной или всех звуковых дорожек видео."""
     tracks = chosen_audio(request, info)
     streams = info.audio_tracks if info else []
-    if len(tracks) <= 1:
-        idx = tracks[0] if tracks else 0
-        ext = audio_extract_extension(request, info, idx)
-        return [(idx, stem.with_name(f"{stem.name}{ext}"))]
-    languages = [(streams[n].language if n < len(streams) else None) or "und" for n in tracks]
+    multi = len(tracks) > 1
+    keys = [
+        (
+            _clean_track_title(streams[n].title if n < len(streams) else None).lower(),
+            ((streams[n].language if n < len(streams) else None) or "").strip().lower(),
+        )
+        for n in tracks
+    ]
     result: list[tuple[int, Path]] = []
-    for idx in tracks:
+    for idx, key in zip(tracks, keys):
+        stream = streams[idx] if idx < len(streams) else None
         ext = audio_extract_extension(request, info, idx)
-        lang = (streams[idx].language if idx < len(streams) else None) or "und"
-        label = f"{idx + 1}.{lang}" if languages.count(lang) > 1 or lang == "und" else lang
-        result.append((idx, stem.with_name(f"{stem.name}.{label}{ext}")))
+        path = _named_track_path(
+            stem,
+            ext,
+            index=idx,
+            language=stream.language if stream else None,
+            title=stream.title if stream else None,
+            duplicates=keys.count(key) > 1,
+            multi=multi,
+        )
+        result.append((idx, path))
     return result
 
 
@@ -836,19 +894,34 @@ def subtitle_outputs(
 ) -> list[tuple[int, Path, str | None]]:
     """Отдельные файлы субтитров: номер дорожки, путь и кодек.
 
-    Имя — как у видео плюс язык: «Серия.rus.srt». Так плееры сами находят
-    субтитры рядом с роликом. Язык повторяется — добавляем номер дорожки.
+    Имя — как у видео плюс название дорожки (если есть) и язык:
+    «Серия - Полные (Anilibria).rus.ass». Так и человеку сразу видно, какие
+    субтитры полные/надписи и от кого, и плеер подхватывает язык по ``.rus``.
     """
     tracks = info.subtitle_tracks if info else []
     chosen = chosen_subtitles(request, info)
-    languages = [tracks[n].language or "und" for n in chosen]
+    multi = len(chosen) > 1
+    keys = [
+        (
+            _clean_track_title(tracks[n].title).lower(),
+            (tracks[n].language or "").strip().lower(),
+        )
+        for n in chosen
+    ]
     result: list[tuple[int, Path, str | None]] = []
-    for number in chosen:
+    for number, key in zip(chosen, keys):
         stream = tracks[number]
         extension, codec = _SUBTITLE_FILE.get(stream.codec or "", (".mks", None))
-        language = stream.language or "und"
-        label = f"{number + 1}.{language}" if languages.count(language) > 1 else language
-        result.append((number, stem.with_name(f"{stem.name}.{label}{extension}"), codec))
+        path = _named_track_path(
+            stem,
+            extension,
+            index=number,
+            language=stream.language,
+            title=stream.title,
+            duplicates=keys.count(key) > 1,
+            multi=multi,
+        )
+        result.append((number, path, codec))
     return result
 
 
