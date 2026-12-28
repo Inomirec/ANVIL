@@ -276,7 +276,7 @@ export function ExportPanel({
   // WebM держит только VP8/VP9/AV1 и Opus/Vorbis: если кодеки не подходят,
   // WebM недоступен и собираем в MP4. В режиме «Без сжатия» смотрим на кодеки
   // самого исходника.
-  const audioRemoved = !isAudio && (tracksChoice.track === AUDIO_NONE || trackVolume <= 0)
+  const audioRemoved = !isAudio && ((streamCopy && tracksChoice.track === AUDIO_NONE) || trackVolume <= 0)
   const sourceVideoCodec = (file?.media?.videoCodec ?? '').toLowerCase()
   const sourceAudioCodec = (file?.media?.audioCodec ?? '').toLowerCase()
   const webmFits = streamCopy
@@ -320,30 +320,47 @@ export function ExportPanel({
   }
 
   function subtitleRequest() {
-    const { embed, burn, extract, subtitle, external } = tracksChoice
+    const { subMode, burn, subtitle, external } = tracksChoice
     const hasEmbeddedSubs = (file?.media?.subtitleTracks?.length ?? 0) > 0
-    const activeExtract = Boolean(extract && hasEmbeddedSubs && !external)
-    const activeEmbed = Boolean(embed && (external || hasEmbeddedSubs))
-    if (!activeEmbed && !activeExtract) {
+    if (subMode === 'none') {
       return { tracks: [], embed: false, burn: false, extract: false, external: null }
     }
+    if (subMode === 'extract') {
+      if (!hasEmbeddedSubs) {
+        return { tracks: [], embed: false, burn: false, extract: false, external: null }
+      }
+      const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
+      return {
+        tracks: [subtitle],
+        embed: false,
+        burn: false,
+        extract: true,
+        external: null,
+        language: chosen?.language ?? null,
+        title: chosen?.title ?? null,
+      }
+    }
+    // subMode === 'embed'
     if (external) {
       return {
         tracks: [],
-        embed: activeEmbed,
-        burn: activeEmbed && !streamCopy && burn,
+        embed: true,
+        burn: !streamCopy && burn,
         extract: false,
         external,
         language: null,
         title: null,
       }
     }
+    if (!hasEmbeddedSubs) {
+      return { tracks: [], embed: false, burn: false, extract: false, external: null }
+    }
     const chosen = file?.media?.subtitleTracks?.find((item) => item.index === subtitle)
     return {
       tracks: [subtitle],
-      embed: activeEmbed,
-      burn: activeEmbed && !streamCopy && burn,
-      extract: activeExtract,
+      embed: true,
+      burn: !streamCopy && burn,
+      extract: false,
       external: null,
       language: chosen?.language ?? null,
       title: chosen?.title ?? null,
@@ -374,7 +391,7 @@ export function ExportPanel({
     },
     audio: {
       ...audio,
-      ...(tracksChoice.track === AUDIO_NONE ? { codec: 'none' } : {}),
+      ...(streamCopy && tracksChoice.track === AUDIO_NONE ? { codec: 'none' } : {}),
       fade_in: withTrim ? fades.audio.in : 0,
       fade_out: withTrim ? fades.audio.out : 0,
       fade_in_curve: fades.audio.inCurve ?? '',
@@ -1103,7 +1120,8 @@ function ManualSection({
           step={8}
           reset={sound.normal}
           marks={sound.marks}
-          onChange={(bitrate_kbps) => setAudio({ bitrate_kbps })}
+          entryLimits={[1, sound.max]}
+          onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
         />
       )}
     </Section>
@@ -1145,7 +1163,8 @@ function AudioCodecSection({
           step={8}
           reset={current.normal}
           marks={current.marks}
-          onChange={(value) => onChange({ ...audio, bitrate_kbps: value })}
+          entryLimits={[1, current.max]}
+          onChange={(value) => onChange({ ...audio, bitrate_kbps: Math.max(1, Math.round(value)) })}
         />
       )}
     </Section>

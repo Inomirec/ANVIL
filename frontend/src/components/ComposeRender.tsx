@@ -613,7 +613,8 @@ export function ComposeRenderPanel({
           step={8}
           reset={sound.normal}
           marks={sound.marks}
-          onChange={(audioBitrateKbps) => set({ audioBitrateKbps })}
+          entryLimits={[1, sound.max]}
+          onChange={(audioBitrateKbps) => set({ audioBitrateKbps: Math.max(1, Math.round(audioBitrateKbps)) })}
         />
       )}
     </Section>

@@ -44,7 +44,7 @@ class Trim(BaseModel):
 class AudioOptions(BaseModel):
     codec: AudioCodec = "opus"
     #: Битрейт в кбит/с. Для ``flac``/``copy`` игнорируется.
-    bitrate_kbps: int = Field(default=96, ge=16, le=512)
+    bitrate_kbps: int = Field(default=96, ge=1, le=512)
     #: Приводить громкость к единому уровню (EBU R128).
     loudnorm: bool = True
     #: Целевая интегральная громкость, LUFS.
@@ -886,7 +886,7 @@ class ComposeRender(ComposeModel):
     #: Кодировать на видеокарте. Подходящий кодировщик подбирается сам.
     use_gpu: bool = False
     audio_codec: AudioCodec = "opus"
-    audio_bitrate_kbps: int = Field(default=192, ge=16, le=512)
+    audio_bitrate_kbps: int = Field(default=192, ge=1, le=512)
     container: Container = "mp4"
     #: Собрать только звук — файл MP3, M4A, Opus или FLAC, без картинки.
     audio_only: bool = False
