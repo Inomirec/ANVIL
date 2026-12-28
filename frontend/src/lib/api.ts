@@ -204,6 +204,12 @@ export const api = {
   renameFile: (path: string, newName: string) =>
     post<{ ok: boolean; path: string }>('/api/library/rename', { path, new_name: newName }),
 
+  /** Встроенные шрифты MKV и внешние шрифты рядом (Fonts / Шрифты) для ASS в плеере. */
+  subtitleFonts: (path: string, file?: string) =>
+    request<{ fonts: string[] }>(
+      `/api/media/subtitle-fonts?path=${encodeURIComponent(path)}${file ? `&file=${encodeURIComponent(file)}` : ''}`,
+    ),
+
   /** Запускает подбор числа одновременных задач. Возвращает задачу очереди. */
   benchmark: () => post<Job>('/api/benchmark'),
 
@@ -443,9 +449,35 @@ export const fileStamp = (file: { modified?: number; size?: number } | null | un
 export const mediaUrl = (path: string, stamp?: string | number) =>
   `/api/media/raw?path=${encodeURIComponent(path)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
-/** URL отдельной звуковой дорожки видео для прослушивания в плеере. */
+/** URL отдельной звуковой дорожки видео (кэшируемый файл целиком). */
 export const audioTrackUrl = (path: string, track: number, stamp?: string | number) =>
   `/api/media/audio-track?path=${encodeURIComponent(path)}&track=${track}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL мгновенного потока звуковой дорожки с нужной секунды (MP3, старт ~30–50 мс). */
+export const audioStreamUrl = (
+  path: string,
+  track: number,
+  start: number,
+  nonce: number,
+  stamp?: string | number,
+) =>
+  `/api/media/audio-stream?path=${encodeURIComponent(path)}&track=${track}&start=${Math.max(0, start).toFixed(3)}&n=${nonce}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL оригинальных ASS-субтитров (встроенных или внешнего файла) для рендера через libass. */
+export const subtitleAssUrl = (
+  params: { path?: string; track?: number; file?: string },
+  stamp?: string | number,
+) => {
+  const query = new URLSearchParams()
+  if (params.file) {
+    query.set('file', params.file)
+  } else if (params.path && params.track !== undefined) {
+    query.set('path', params.path)
+    query.set('track', String(params.track))
+  }
+  if (stamp) query.set('v', String(stamp))
+  return `/api/media/subtitle-ass?${query.toString()}`
+}
 
 /** URL дорожки субтитров (встроенной или внешнего файла) в WebVTT для плеера. */
 export const subtitleTrackUrl = (

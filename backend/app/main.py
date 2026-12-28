@@ -5,8 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import mimetypes
 import os
 import sys
+
+# На Windows в реестре часто нет .wasm (или .js бывает text/plain) — явно
+# прописываем типы, чтобы libass (WebAssembly) и воркеры работали на любом ПК.
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/javascript", ".js")
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator

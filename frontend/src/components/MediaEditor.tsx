@@ -13,7 +13,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
-import { api, audioTrackUrl, fileStamp, mediaUrl, subtitleTrackUrl } from '../lib/api'
+import JASSUB from 'jassub'
+import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -26,49 +27,6 @@ import { Dropdown, IconButton, Spinner } from './ui'
 import { ComposeGrid } from './ComposeFrameBox'
 import { PreviewBar, useGridChoice } from './PreviewBar'
 import { audioLabel, subtitleLabel } from './TracksSection'
-
-interface SubtitleCue {
-  start: number
-  end: number
-  text: string
-}
-
-function parseVttTime(raw: string): number {
-  const parts = raw.trim().replace(',', '.').split(':')
-  if (parts.length === 3) {
-    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2])
-  }
-  if (parts.length === 2) {
-    return Number(parts[0]) * 60 + Number(parts[1])
-  }
-  return Number(parts[0]) || 0
-}
-
-function parseVtt(raw: string): SubtitleCue[] {
-  const blocks = raw.replace(/\r\n?/g, '\n').split(/\n{2,}/)
-  const cues: SubtitleCue[] = []
-  for (const block of blocks) {
-    const lines = block.split('\n').map((line) => line.trimEnd())
-    const arrowIdx = lines.findIndex((line) => line.includes('-->'))
-    if (arrowIdx < 0) continue
-    const [left, right] = lines[arrowIdx].split('-->')
-    const start = parseVttTime(left)
-    const end = parseVttTime((right ?? '').trim().split(/\s+/)[0] ?? '')
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
-    const text = lines
-      .slice(arrowIdx + 1)
-      .join('\n')
-      .replace(/\{\\[^}]*\}/g, '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&nbsp;/g, ' ')
-      .trim()
-    if (text) cues.push({ start, end, text })
-  }
-  return cues
-}
 
 export interface TrimState {
   in: number | null
@@ -144,10 +102,15 @@ export function MediaEditor({
   // Озвучка и субтитры самого плеера (не влияют на настройки экспорта справа).
   const [playerAudioTrack, setPlayerAudioTrack] = useState(0)
   const [altAudioLoading, setAltAudioLoading] = useState(false)
+  const [altStream, setAltStream] = useState<{ start: number; nonce: number } | null>(null)
   const [playerSub, setPlayerSub] = useState<string | null>(null)
   const [lastPlayerSub, setLastPlayerSub] = useState<string | null>(null)
-  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([])
+  const altNonceRef = useRef(0)
+  const altStreamStartRef = useRef(0)
+  const altSeekTimerRef = useRef<number | null>(null)
   const lastAltSyncRef = useRef(0)
+  const jassubRef = useRef<JASSUB | null>(null)
+  const zoomTransformRef = useRef('')
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
 
   const toast = useStore((state) => state.toast)
@@ -176,6 +139,13 @@ export function MediaEditor({
   // Колесо над кадром приближает его, зажатое колесо таскает: мелкую надпись
   // или край кадра иначе не разглядеть. На готовый файл не влияет.
   const zoom = useZoomPan(file.path, isVideo ? 8 : 1, isVideo ? 0.4 : 1)
+  zoomTransformRef.current = zoom.transform ?? ''
+  // Синхронизируем масштаб/сдвиг с холстом libass-субтитров.
+  useEffect(() => {
+    if (jassubRef.current?._canvas) {
+      jassubRef.current._canvas.style.transform = zoom.transform ?? ''
+    }
+  }, [zoom.transform])
   // Сетка поверх ролика — как в монтаже, со своим запомненным выбором.
   const grid = useGridChoice('sgh.mediaGrid')
   // Где лежит сам ролик в окне: сетка ложится ровно на него, а не на всё
@@ -226,6 +196,32 @@ export function MediaEditor({
   const ensureTrimRef = useRef(ensureTrim)
   ensureTrimRef.current = ensureTrim
 
+  const startAltStream = useCallback((at: number, immediate = false) => {
+    if (altSeekTimerRef.current !== null) {
+      window.clearTimeout(altSeekTimerRef.current)
+      altSeekTimerRef.current = null
+    }
+    const launch = () => {
+      altSeekTimerRef.current = null
+      const start = Math.max(0, at)
+      altStreamStartRef.current = start
+      lastAltSyncRef.current = performance.now()
+      setAltAudioLoading(true)
+      setAltStream({ start, nonce: ++altNonceRef.current })
+    }
+    if (immediate) launch()
+    else altSeekTimerRef.current = window.setTimeout(launch, 70)
+  }, [])
+
+  const stopAltStream = useCallback(() => {
+    if (altSeekTimerRef.current !== null) {
+      window.clearTimeout(altSeekTimerRef.current)
+      altSeekTimerRef.current = null
+    }
+    setAltStream(null)
+    setAltAudioLoading(false)
+  }, [])
+
   // При смене файла сбрасываем состояние плеера, но не трогаем метки:
   // ими управляет родитель, который сам обнуляет их при выборе другого файла.
   const stamp = fileStamp(file)
@@ -236,7 +232,7 @@ export function MediaEditor({
     setPlayerAudioTrack(0)
     setPlayerSub(null)
     setLastPlayerSub(null)
-    setSubtitleCues([])
+    stopAltStream()
     const media = mediaRef.current
     if (media) {
       media.pause()
@@ -246,28 +242,68 @@ export function MediaEditor({
     const total = file.media?.duration ?? 0
     setDuration(total)
     ensureTrimRef.current(total)
-  }, [file.path, stamp, file.media?.duration])
+  }, [file.path, stamp, file.media?.duration, stopAltStream])
 
-  // Подгружаем выбранную в плеере дорожку субтитров (встроенную или файл из папки).
+  // Рендер субтитров через настоящий libass (JASSUB) с сохранением всех авторских
+  // шрифтов, обводок, цветов и координат + встроенных шрифтов MKV и папки Fonts.
   useEffect(() => {
+    const dispose = () => {
+      const inst = jassubRef.current
+      jassubRef.current = null
+      if (inst) void inst.destroy().catch(() => {})
+    }
     if (!isVideo || !playerSub) {
-      setSubtitleCues([])
+      dispose()
       return
     }
     let cancelled = false
-    const url = playerSub.startsWith('file:')
-      ? subtitleTrackUrl({ file: playerSub.slice(5) }, stamp)
-      : subtitleTrackUrl({ path: file.path, track: Number(playerSub.slice(6)) }, stamp)
-    fetch(url)
-      .then((res) => (res.ok ? res.text() : Promise.reject(new Error('Не удалось загрузить субтитры'))))
-      .then((text) => {
-        if (!cancelled) setSubtitleCues(parseVtt(text))
-      })
-      .catch(() => {
-        if (!cancelled) setSubtitleCues([])
-      })
+    const subFile = playerSub.startsWith('file:') ? playerSub.slice(5) : undefined
+    const subUrl = subFile
+      ? subtitleAssUrl({ file: subFile }, stamp)
+      : subtitleAssUrl({ path: file.path, track: Number(playerSub.slice(6)) }, stamp)
+
+    void (async () => {
+      const { fonts } = await api.subtitleFonts(file.path, subFile).catch(() => ({ fonts: [] }))
+      if (cancelled) return
+      const videoEl = mediaRef.current
+      if (!(videoEl instanceof HTMLVideoElement)) return
+      dispose()
+      try {
+        const instance = new JASSUB({
+          video: videoEl,
+          subUrl,
+          fonts,
+          queryFonts: 'local',
+        })
+        if (instance._canvas) {
+          instance._canvas.style.transform = zoomTransformRef.current
+        }
+        jassubRef.current = instance
+        await instance.ready
+        if (cancelled || jassubRef.current !== instance) {
+          void instance.destroy().catch(() => {})
+          return
+        }
+        await instance.resize(true)
+        if (videoEl.paused && videoEl.videoWidth > 0) {
+          await instance.manualRender(
+            {
+              expectedDisplayTime: performance.now(),
+              mediaTime: videoEl.currentTime,
+              width: videoEl.videoWidth,
+              height: videoEl.videoHeight,
+            },
+            true,
+          )
+        }
+      } catch {
+        /* если libass не завёлся, видео продолжает играть штатно */
+      }
+    })()
+
     return () => {
       cancelled = true
+      dispose()
     }
   }, [isVideo, playerSub, file.path, stamp])
 
@@ -325,9 +361,9 @@ export function MediaEditor({
     [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
   )
 
-  // Пока играет — затухание пересчитываем на каждом кадре, а рассинхрон
-  // альтернативной звуковой дорожки поправляем редко и только когда она не
-  // в процессе перемотки/буферизации (иначе частый сброс currentTime даёт треск).
+  // Пока играет — затухание пересчитываем на каждом кадре. Потоковая озвучка
+  // идёт синхронно с нужной секунды без дёрганья currentTime; перезапускаем
+  // поток только при заметном рассинхроне (> 0.65 с), не чаще раза в 2 с.
   useEffect(() => {
     if (!playing) return
     const timer = setInterval(() => {
@@ -335,28 +371,42 @@ export function MediaEditor({
       if (!media) return
       applyFades(media, media.currentTime)
       const alt = altAudioRef.current
-      if (useAltAudio && alt && alt.readyState >= 3 && !alt.seeking) {
-        if (alt.paused) void alt.play().catch(() => {})
+      if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
+        const expected = altStreamStartRef.current + alt.currentTime
         const now = performance.now()
-        if (Math.abs(alt.currentTime - media.currentTime) > 0.35 && now - lastAltSyncRef.current > 600) {
-          lastAltSyncRef.current = now
-          alt.currentTime = media.currentTime
+        if (Math.abs(expected - media.currentTime) > 0.65 && now - lastAltSyncRef.current > 2000) {
+          startAltStream(media.currentTime, true)
         }
       }
     }, 16)
     return () => clearInterval(timer)
-  }, [playing, applyFades, useAltAudio])
+  }, [playing, applyFades, useAltAudio, startAltStream])
 
-  // Переключение на альтернативную дорожку: помечаем загрузку (спиннер на кнопке).
-  // Сама подгонка времени идёт один раз в onLoadedMetadata.
+  // Переключение звуковой дорожки в плеере: если видео сейчас играет —
+  // мгновенно открываем поток с текущей секунды (~40 мс); на паузе поток
+  // откроется в момент нажатия Play.
   useEffect(() => {
-    setAltAudioLoading(useAltAudio)
-    if (!useAltAudio && altAudioRef.current) {
-      altAudioRef.current.pause()
+    if (!useAltAudio) {
+      stopAltStream()
+      if (altAudioRef.current) altAudioRef.current.pause()
+      return
     }
-  }, [file.path, audioTrack, useAltAudio])
+    const media = mediaRef.current
+    if (media && !media.paused) {
+      startAltStream(media.currentTime, true)
+    } else {
+      stopAltStream()
+    }
+  }, [file.path, audioTrack, useAltAudio, startAltStream, stopAltStream])
 
-  // Изменение громкости/мута/затуханий не должно дёргать currentTime аудио.
+  // Очищаем таймер перемотки при размонтировании.
+  useEffect(() => {
+    return () => {
+      if (altSeekTimerRef.current !== null) window.clearTimeout(altSeekTimerRef.current)
+    }
+  }, [])
+
+  // Изменение громкости/мута/затуханий не трогает поток аудио.
   useEffect(() => {
     const media = mediaRef.current
     if (!media) return
@@ -380,13 +430,27 @@ export function MediaEditor({
       const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
       const at = Math.min(target + 0.25 / fps, end)
       media.currentTime = at
-      if (useAltAudio && altAudioRef.current && altAudioRef.current.readyState >= 1) {
-        lastAltSyncRef.current = performance.now()
-        altAudioRef.current.currentTime = at
+      if (useAltAudio) {
+        if (!media.paused) startAltStream(at, false)
+        else stopAltStream()
+      }
+      if (media instanceof HTMLVideoElement && media.paused && jassubRef.current && media.videoWidth > 0) {
+        const inst = jassubRef.current
+        void inst.ready.then(() =>
+          inst.manualRender(
+            {
+              expectedDisplayTime: performance.now(),
+              mediaTime: at,
+              width: media.videoWidth,
+              height: media.videoHeight,
+            },
+            true,
+          ),
+        ).catch(() => {})
       }
       setTime(target)
     },
-    [fps, useAltAudio],
+    [fps, useAltAudio, startAltStream, stopAltStream],
   )
 
   const togglePlay = useCallback(() => {
@@ -555,7 +619,9 @@ export function MediaEditor({
     if (!media) return
     // Зацикливание выделенного отрезка — предпросмотр будущего среза.
     if (loopSelection && trim.out !== null && media.currentTime >= trim.out) {
-      media.currentTime = trim.in ?? 0
+      const back = trim.in ?? 0
+      media.currentTime = back
+      if (useAltAudio) startAltStream(back, true)
       return
     }
     setTime(frameOf(media.currentTime))
@@ -826,14 +892,19 @@ export function MediaEditor({
             onTimeUpdate={onTimeUpdate}
             onPlay={() => {
               setPlaying(true)
-              const alt = altAudioRef.current
               const videoEl = mediaRef.current
-              if (useAltAudio && alt && videoEl && alt.readyState >= 1) {
-                if (!alt.seeking && Math.abs(alt.currentTime - videoEl.currentTime) > 0.25) {
-                  lastAltSyncRef.current = performance.now()
-                  alt.currentTime = videoEl.currentTime
-                }
+              if (!useAltAudio || !videoEl) return
+              const alt = altAudioRef.current
+              if (
+                altStream &&
+                alt &&
+                alt.readyState >= 2 &&
+                Math.abs(altStreamStartRef.current + alt.currentTime - videoEl.currentTime) < 0.35
+              ) {
+                applyFades(videoEl, videoEl.currentTime)
                 void alt.play().catch(() => {})
+              } else {
+                startAltStream(videoEl.currentTime, true)
               }
             }}
             onPause={() => {
@@ -844,34 +915,19 @@ export function MediaEditor({
             onClick={togglePlay}
             playsInline
           />
-          {useAltAudio && (
+          {useAltAudio && altStream && (
             <audio
-              key={`${file.path}:${audioTrack}`}
+              key={`${file.path}:${audioTrack}:${altStream.nonce}`}
               ref={altAudioRef}
-              src={audioTrackUrl(file.path, audioTrack, stamp)}
+              src={audioStreamUrl(file.path, audioTrack, altStream.start, altStream.nonce, stamp)}
               preload="auto"
-              onLoadedMetadata={(event) => {
-                const videoEl = mediaRef.current
-                if (!videoEl) return
-                const alt = event.currentTarget
-                lastAltSyncRef.current = performance.now()
-                alt.currentTime = videoEl.currentTime
-                applyFades(videoEl, videoEl.currentTime)
-              }}
-              onSeeked={(event) => {
-                const videoEl = mediaRef.current
-                const alt = event.currentTarget
-                if (videoEl && !videoEl.paused && alt.paused) {
-                  void alt.play().catch(() => {})
-                }
-              }}
               onCanPlay={(event) => {
                 setAltAudioLoading(false)
                 const videoEl = mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
                 applyFades(videoEl, videoEl.currentTime)
-                if (!videoEl.paused && alt.paused && !alt.seeking) {
+                if (!videoEl.paused && alt.paused) {
                   void alt.play().catch(() => {})
                 }
               }}
@@ -916,25 +972,6 @@ export function MediaEditor({
             <ComposeGrid kind={grid.shown} />
           </div>
         )}
-
-        {isVideo && playerSub !== null && videoBox && subtitleCues.length > 0 && (() => {
-          const active = subtitleCues.filter((cue) => time >= cue.start && time <= cue.end)
-          if (active.length === 0) return null
-          const fontSize = Math.max(12, Math.min(26, Math.round(videoBox.height * 0.045)))
-          return (
-            <div
-              className="pointer-events-none absolute flex items-end justify-center px-[6%] pb-[4%]"
-              style={{ ...videoBox, transform: zoom.transform }}
-            >
-              <div
-                className="max-w-full whitespace-pre-line rounded-md bg-black/70 px-2.5 py-1 text-center font-medium leading-snug text-white shadow-md"
-                style={{ fontSize, textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
-              >
-                {active.map((cue) => cue.text).join('\n')}
-              </div>
-            </div>
-          )
-        })()}
 
         {/* По бокам от плашки: середина верха — её. */}
         <FitLine

@@ -593,6 +593,31 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               st_sb == 200 and st_sf == 200 and "WEBVTT" in sb_txt and "WEBVTT" in sf_txt and "Привет мир" in sf_txt,
               f"built={st_sb}/{len(sb_txt)}, ext={st_sf}/{len(sf_txt)}")
 
+        # Мгновенный поток звуковой дорожки (/api/media/audio-stream) + оригинальный ASS + шрифты из папки Fonts.
+        st_as, as_bytes = server.call("GET", f"/api/media/audio-stream?path={quote(str(media['tracks']))}&track=1&start=0.5")
+        check("потоковая озвучка в плеере (/api/media/audio-stream) отдаёт MP3",
+              st_as == 200 and isinstance(as_bytes, (bytes, bytearray)) and len(as_bytes) > 500,
+              f"status={st_as}, bytes={len(as_bytes) if isinstance(as_bytes, (bytes, bytearray)) else 0}")
+
+        st_ass1, ass1 = server.call("GET", f"/api/media/subtitle-ass?path={quote(str(combo_vid))}&track=0")
+        st_ass2, ass2 = server.call("GET", f"/api/media/subtitle-ass?file={quote(str(ext_ass))}")
+        ass1_txt = ass1.decode("utf-8", "replace") if isinstance(ass1, (bytes, bytearray)) else ""
+        ass2_txt = ass2.decode("utf-8", "replace") if isinstance(ass2, (bytes, bytearray)) else ""
+        check("оригинальные ASS субтитры (/api/media/subtitle-ass) сохраняют стили для libass",
+              st_ass1 == 200 and st_ass2 == 200 and "[V4+ Styles]" in ass1_txt and "[V4+ Styles]" in ass2_txt and "Привет мир" in ass2_txt,
+              f"built={st_ass1}/{len(ass1_txt)}, ext={st_ass2}/{len(ass2_txt)}")
+
+        fonts_dir = multi_dir / "Fonts"
+        fonts_dir.mkdir(exist_ok=True)
+        fake_ttf = fonts_dir / "TestAnimeFont.ttf"
+        fake_ttf.write_bytes(b"\x00\x01\x00\x00TESTFONT")
+        st_fn, fn_data = server.call("GET", f"/api/media/subtitle-fonts?path={quote(str(naked_vid))}&file={quote(str(ext_ass))}")
+        font_urls = fn_data.get("fonts", []) if isinstance(fn_data, dict) else []
+        st_fp, fp_bytes = server.call("GET", font_urls[0]) if font_urls else (0, b"")
+        check("поиск шрифтов субтитров находит папку Fonts рядом с видео/субтитрами и отдаёт файл",
+              st_fn == 200 and any("TestAnimeFont.ttf" in u for u in font_urls) and st_fp == 200 and fp_bytes == b"\x00\x01\x00\x00TESTFONT",
+              f"st={st_fn}, urls={font_urls}, fetch={st_fp}")
+
         # Выборочное оставление 1 из 2 встроенных дорожек + добавление внешней озвучки.
         job = server.export({
             "source": str(combo_vid),

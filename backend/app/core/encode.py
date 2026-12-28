@@ -177,6 +177,29 @@ def _subtitle_filter_path(path: str) -> str:
     return escaped
 
 
+_FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
+_FONT_DIR_NAMES = ("Fonts", "fonts", "Шрифты", "шрифты")
+
+
+def _find_fonts_dir(sub_path: Path) -> Path | None:
+    """Ищет папку со шрифтами рядом с внешним файлом субтитров (Fonts / Шрифты / та же папка)."""
+    parent = sub_path.parent
+    for name in _FONT_DIR_NAMES:
+        cand = parent / name
+        if cand.is_dir():
+            try:
+                if any(p.is_file() and p.suffix.lower() in _FONT_EXTS for p in cand.iterdir()):
+                    return cand
+            except OSError:
+                pass
+    try:
+        if any(p.is_file() and p.suffix.lower() in _FONT_EXTS for p in parent.iterdir()):
+            return parent
+    except OSError:
+        pass
+    return None
+
+
 def _burn_subtitle_filter(
     request: ExportRequest, info: MediaInfo | None
 ) -> str | None:
@@ -186,7 +209,11 @@ def _burn_subtitle_filter(
         return None
     ext_subs = external_subtitle_files(request)
     if ext_subs:
+        sub_file = Path(ext_subs[0])
         base = f"subtitles=filename='{_subtitle_filter_path(ext_subs[0])}'"
+        fonts_dir = _find_fonts_dir(sub_file)
+        if fonts_dir is not None:
+            base += f":fontsdir='{_subtitle_filter_path(str(fonts_dir))}'"
     else:
         streams = info.subtitle_tracks if info else []
         chosen = [

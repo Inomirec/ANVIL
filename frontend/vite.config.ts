@@ -16,6 +16,9 @@ export default defineConfig({
       },
     },
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     outDir: '../backend/app/static',
     emptyOutDir: true,

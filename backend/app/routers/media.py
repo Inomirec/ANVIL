@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import quote
@@ -176,7 +177,10 @@ def _prune_previews(directory: Path) -> None:
     files = sorted(directory.iterdir(), key=lambda item: item.stat().st_mtime, reverse=True)
     for stale in files[_PREVIEW_KEEP:]:
         with contextlib.suppress(OSError):
-            stale.unlink()
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+            else:
+                stale.unlink()
 
 
 class SubtitlesRequest(BaseModel):
@@ -266,6 +270,261 @@ async def audio_track(path: str, track: int, request: Request) -> Response:
                 os.replace(tmp, cached)
                 _prune_previews(cached.parent)
     return ranged_file(cached, request)
+
+
+@router.get("/audio-stream")
+async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingResponse:
+    """Мгновенный поток выбранной звуковой дорожки с нужной секунды (MP3).
+
+    Вместо того чтобы ждать 15–20 секунд перекодирования всей 24-минутной серии
+    в AAC целиком, ffmpeg перематывает контейнер на ``start`` и отдаёт первый
+    звук за ~30–50 мс. При обрыве соединения процесс гарантированно завершается.
+    """
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if track < 0 or track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+
+    offset = max(0.0, float(start))
+    args = [
+        binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error",
+        *(["-ss", f"{offset:.3f}"] if offset > 0.01 else []),
+        "-i", str(target),
+        "-vn", "-sn", "-map", f"0:a:{track}",
+        "-c:a", "libmp3lame", "-b:a", "160k", "-ac", "2",
+        "-f", "mp3", "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+
+    async def stream() -> AsyncIterator[bytes]:
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = await proc.stdout.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+            with contextlib.suppress(OSError):
+                await proc.wait()
+
+    return StreamingResponse(
+        stream(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+_FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
+_FONT_KEY_RE = re.compile(r"^[0-9a-f]{20}$")
+
+
+@router.get("/subtitle-ass")
+async def subtitle_ass(
+    path: str | None = None,
+    track: int | None = None,
+    file: str | None = None,
+) -> Response:
+    """Отдаёт оригинальный ASS (со всеми авторскими стилями, шрифтами и координатами) для libass."""
+    if file:
+        try:
+            target = fsutil.safe_path(file)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(404, "Файл субтитров не найден")
+        if target.suffix.lower() in {".ass", ".ssa"}:
+            return Response(
+                content=target.read_bytes(),
+                media_type="text/plain; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
+        stat = target.stat()
+        key = hashlib.sha1(f"assf|{target}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:20]
+        ffmpeg_in = ["-i", str(target), "-map", "0:s:0"]
+    else:
+        if not path or track is None:
+            raise HTTPException(400, "Укажите файл видео и номер дорожки субтитров")
+        try:
+            target = fsutil.safe_path(path)
+        except (PermissionError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(404, "Это не файл")
+        if track < 0 or track > 31:
+            raise HTTPException(400, "Неверный номер дорожки субтитров")
+        stat = target.stat()
+        key = hashlib.sha1(f"asst|{target}|{stat.st_mtime_ns}|{stat.st_size}|{track}".encode("utf-8")).hexdigest()[:20]
+        ffmpeg_in = ["-i", str(target), "-map", f"0:s:{track}"]
+
+    cached = _preview_dir() / f"ass_{key}.ass"
+    if not cached.exists():
+        async with _preview_lock:
+            if not cached.exists():
+                tmp = cached.with_name(f".{cached.stem}.{os.getpid()}.tmp.ass")
+                proc = await asyncio.create_subprocess_exec(
+                    binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    *ffmpeg_in, "-c:s", "ass", "-f", "ass", str(tmp),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=binaries.CREATE_NO_WINDOW,
+                    env=binaries.subprocess_env(),
+                )
+                _, err = await proc.communicate()
+                if proc.returncode != 0 or not tmp.exists():
+                    tmp.unlink(missing_ok=True)
+                    detail = err.decode("utf-8", "replace").strip().splitlines()
+                    raise HTTPException(422, detail[-1] if detail else "Не удалось прочитать субтитры")
+                os.replace(tmp, cached)
+                _prune_previews(cached.parent)
+    return Response(
+        content=cached.read_bytes(),
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+_FONT_FOLDER_NAMES = ("Fonts", "fonts", "Шрифты", "шрифты")
+
+
+def _folder_fonts(video: Path, sub_file: Path | None = None, limit: int = 80) -> list[Path]:
+    """Ищет внешние файлы шрифтов рядом с видео/субтитрами и в папках Fonts / Шрифты."""
+    dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    roots = [sub_file.parent] if sub_file else []
+    roots.append(video.parent)
+    for root in roots:
+        for candidate in [*(root / name for name in _FONT_FOLDER_NAMES), root]:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved not in seen_dirs and resolved.is_dir():
+                seen_dirs.add(resolved)
+                dirs.append(resolved)
+    found: list[Path] = []
+    seen_files: set[Path] = set()
+    for directory in dirs:
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for item in entries:
+            if item.is_file() and item.suffix.lower() in _FONT_EXTS and item not in seen_files:
+                seen_files.add(item)
+                found.append(item)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+@router.get("/subtitle-fonts")
+async def subtitle_fonts(path: str, file: str | None = None) -> dict[str, list[str]]:
+    """Достаёт встроенные шрифты из MKV и находит внешние шрифты рядом (Fonts / Шрифты)."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        return {"fonts": []}
+
+    sub_target: Path | None = None
+    if file:
+        with contextlib.suppress(PermissionError, FileNotFoundError, ValueError):
+            cand = fsutil.safe_path(file)
+            if cand.is_file():
+                sub_target = cand
+
+    urls: list[str] = []
+    if target.suffix.lower() in {".mkv", ".mka", ".webm"}:
+        stat = target.stat()
+        key = hashlib.sha1(f"fnt|{target}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:20]
+        folder = _preview_dir() / f"fnt_{key}"
+        done = folder / ".done"
+        if not done.exists():
+            async with _preview_lock:
+                if not done.exists():
+                    tmp = _preview_dir() / f".fnt_{key}.{os.getpid()}.tmp"
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    tmp.mkdir(parents=True, exist_ok=True)
+                    try:
+                        # -dump_attachment:t "" выгружает все вложения контейнера в рабочую папку;
+                        # ffmpeg завершается с кодом 1 (нет выходного файла) — это штатно.
+                        proc = await asyncio.create_subprocess_exec(
+                            binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                            "-dump_attachment:t", "", "-i", str(target),
+                            cwd=str(tmp),
+                            stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.DEVNULL,
+                            creationflags=binaries.CREATE_NO_WINDOW,
+                            env=binaries.subprocess_env(),
+                        )
+                        await proc.wait()
+                        folder.mkdir(parents=True, exist_ok=True)
+                        for item in tmp.iterdir():
+                            if item.is_file() and item.suffix.lower() in _FONT_EXTS:
+                                safe_name = fsutil.sanitize_name(item.name, fallback="font" + item.suffix.lower())
+                                dest = folder / safe_name
+                                with contextlib.suppress(OSError):
+                                    os.replace(item, dest)
+                        done.write_text("ok", encoding="utf-8")
+                        _prune_previews(folder.parent)
+                    finally:
+                        shutil.rmtree(tmp, ignore_errors=True)
+
+        urls.extend(
+            f"/api/media/subtitle-font/{key}/{quote(item.name)}"
+            for item in sorted(folder.iterdir())
+            if item.is_file() and item.suffix.lower() in _FONT_EXTS
+        )
+
+    for ext_font in await asyncio.to_thread(_folder_fonts, target, sub_target):
+        urls.append(f"/api/media/subtitle-font-path?path={quote(str(ext_font))}")
+    return {"fonts": urls}
+
+
+@router.get("/subtitle-font-path")
+async def subtitle_font_path(path: str) -> Response:
+    """Отдаёт внешний файл шрифта из папки с видео/субтитрами для libass в плеере."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file() or target.suffix.lower() not in _FONT_EXTS:
+        raise HTTPException(404, "Шрифт не найден")
+    return Response(
+        content=target.read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/subtitle-font/{key}/{name}")
+async def subtitle_font_file(key: str, name: str) -> Response:
+    """Отдаёт кэшированный встроенный шрифт MKV для libass в плеере."""
+    if not _FONT_KEY_RE.fullmatch(key) or "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(404, "Нет такого шрифта")
+    target = _preview_dir() / f"fnt_{key}" / name
+    if not target.is_file() or target.suffix.lower() not in _FONT_EXTS:
+        raise HTTPException(404, "Шрифт не найден")
+    return Response(
+        content=target.read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.get("/subtitle-track")
