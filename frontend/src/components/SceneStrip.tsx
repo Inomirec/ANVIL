@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { sampleAt } from '../lib/scenes'
 import type { SceneInfo } from '../lib/types'
 
-/** Больше плиток на одну ленту не рисуем — на сильном приближении их тысячи. */
-const MAX_TILES = 1500
 /** Сцена уже этого в пикселях не начинает свою плитку — была бы щелью. */
 const MIN_SEGMENT = 6
 
@@ -109,8 +107,7 @@ export function SceneStrip({
     ctx.clearRect(0, 0, drawW, height)
 
     const perSecond = width / (to - from)
-    let tile = (height * cur.tileWidth) / cur.tileHeight
-    if (width / tile > MAX_TILES) tile = width / MAX_TILES
+    const tile = Math.max(4, (height * cur.tileWidth) / cur.tileHeight)
     const sourceAt = (x: number) => (reverse ? to - x / perSecond : from + x / perSecond)
 
     // Если кадры ещё подгружаются — строго отрезаем отрисовку по границе
