@@ -294,6 +294,28 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
             last_cut = 0.0
             pending = 0.0
             tail_lines: list[str] = []
+            last_flush = time.monotonic()
+            last_flushed_count = 0
+
+            async def flush_partial() -> None:
+                nonlocal last_flush, last_flushed_count
+                if len(times) <= last_flushed_count:
+                    return
+                # Берём на 1 кадр меньше самого свежего, пока ffmpeg пишет в него,
+                # и проверяем, что файл уже лежит на диске.
+                safe_count = max(1, len(times) - 1) if len(times) > 1 else 1
+                while safe_count > last_flushed_count and not (work / f"f{safe_count:05d}.jpg").exists():
+                    safe_count -= 1
+                if safe_count <= last_flushed_count:
+                    return
+                cols = await _tile_frames(work, safe_count, wide, partial, quality=6)
+                if cols > 0:
+                    inflight.columns = cols
+                    inflight.times = times[:safe_count]
+                    inflight.cuts = [c for c in cuts if c < safe_count]
+                    inflight.version += 1
+                    last_flushed_count = safe_count
+                    last_flush = time.monotonic()
 
             # У длинных роликов (10+ минут) пропускаем промежуточные B-кадры:
             # это чисто процессорная оптимизация (видеокарта не нужна), ускоряет
@@ -346,6 +368,15 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                                 cuts.append(idx)
                                 last_cut = t
                             pending = 0.0
+
+                            now = time.monotonic()
+                            # Первую пачку отдаём сразу, дальше спокойно раз в ~2 с,
+                            # чтобы лента по склейкам плавно наползала поверх черновой.
+                            if (
+                                (last_flushed_count == 0 and len(times) >= 4)
+                                or (now - last_flush >= 2.0 and len(times) - last_flushed_count >= 4)
+                            ):
+                                await flush_partial()
 
                 code = await process.wait()
 

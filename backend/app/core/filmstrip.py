@@ -42,9 +42,9 @@ def cache_dir() -> Path:
 def _cache_path(source: Path, frames: int, height: int = TILE_HEIGHT) -> Path:
     try:
         stat = source.stat()
-        signature = f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{frames}|{height}"
+        signature = f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{frames}|{height}|v2"
     except OSError:
-        signature = f"{source}|{frames}|{height}"
+        signature = f"{source}|{frames}|{height}|v2"
     return cache_dir() / f"{hashlib.sha1(signature.encode('utf-8')).hexdigest()}.jpg"
 
 
@@ -84,10 +84,10 @@ async def build(source: Path, frames: int = DEFAULT_FRAMES, height: int = TILE_H
 
         sprite.parent.mkdir(parents=True, exist_ok=True)
 
-        # Для роликов длиннее 30 с прыгаем прямо к ключевым кадрам через
-        # -noaccurate_seek -ss: на часовом 5 ГБ HEVC это ~1.7 с вместо минуты
-        # последовательного чтения всего файла. Если контейнер не даёт быстро
-        # прыгать — спокойно откатываемся к последовательному проходу ниже.
+        # Для роликов длиннее 30 с прыгаем прямо к точным моментам через -ss
+        # перед -i (без -noaccurate_seek, иначе попадаем в соседнюю сцену за
+        # секунду-две до нужного места): на 5 ГБ HEVC это ~3.4 с с точностью
+        # до кадра. Если контейнер не даёт прыгать — откатываемся ниже.
         built = False
         if info.duration > 30 and frames <= 32:
             max_seek = max(0.0, info.duration - 0.5)
@@ -96,9 +96,9 @@ async def build(source: Path, frames: int = DEFAULT_FRAMES, height: int = TILE_H
             inputs: list[str] = []
             for idx in range(frames):
                 at = min(max_seek, (idx * info.duration) / frames)
-                fast_args += ["-noaccurate_seek", "-ss", f"{at:.3f}", "-i", str(source)]
+                fast_args += ["-ss", f"{at:.3f}", "-i", str(source)]
                 branches.append(
-                    f"[{idx}:v]trim=end_frame=1,"
+                    f"[{idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,"
                     f"scale={tile_width}:{height}:flags=fast_bilinear,setsar=1,format=yuv420p[f{idx}]"
                 )
                 inputs.append(f"[f{idx}]")

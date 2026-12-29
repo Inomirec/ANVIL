@@ -71,6 +71,7 @@ export function Timeline({
   strip,
   stripLoading,
   scenes,
+  draftScenes,
   thumbUrl,
   keyframes,
   fps,
@@ -97,6 +98,8 @@ export function Timeline({
   stripLoading?: boolean
   /** Кадры по сценам: если пришли, лента рисуется по ним. */
   scenes?: SceneInfo | null
+  /** Черновая лента на всю длину — лежит под постепенно подгружаемыми сценами, чтобы справа не было серой пустоты. */
+  draftScenes?: SceneInfo | null
   /** Статичная миниатюра ролика — спокойно заполняет дорожку в первые секунды, пока готова черновая лента. */
   thumbUrl?: string
   /** Опорные кадры видео в режиме «Без сжатия» — рисуются белыми линиями на дорожке видео. */
@@ -539,6 +542,14 @@ export function Timeline({
                   <div className="h-full w-full bg-surface-3/40" />
                 ) : scenes && trackWidth > 0 ? (
                   <div className="relative h-full w-full">
+                    {scenes.partial && draftScenes ? (
+                      <SceneStrip info={draftScenes} from={start} to={end} width={trackWidth} height={STRIP_HEIGHT} />
+                    ) : scenes.partial && thumbUrl ? (
+                      <div
+                        className="absolute inset-0 bg-surface-3/40 bg-repeat-x bg-[length:auto_100%] opacity-50"
+                        style={{ backgroundImage: `url(${thumbUrl})` }}
+                      />
+                    ) : null}
                     <SceneStrip info={scenes} from={start} to={end} width={trackWidth} height={STRIP_HEIGHT} />
                   </div>
                 ) : strip ? (

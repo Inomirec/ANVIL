@@ -1037,7 +1037,7 @@ export function MediaEditor({
 
   // Склейки ролика: Shift со стрелкой шагает к соседней смене сцены.
   // Кадры на дорожке — по настройке «Кадры на таймлайне», общей с монтажом.
-  const { frames: scenes, mode: framesMode } = useFrames(isVideo ? file.path : null, isVideo, false, stamp)
+  const { frames: scenes, draft: draftScenes, mode: framesMode } = useFrames(isVideo ? file.path : null, isVideo, false, stamp)
 
   // В режиме «Без сжатия» запрашиваем времена опорных кадров, чтобы показать
   // белые границы реального реза прямо на видеодорожке.
@@ -1731,6 +1731,7 @@ export function MediaEditor({
         peaksLoading={peaksLoading}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}
+        draftScenes={draftScenes}
         thumbUrl={isVideo ? thumbUrl(file.path, stamp) : undefined}
         keyframes={streamCopy ? keyframes : null}
         fps={isVideo ? fps : undefined}

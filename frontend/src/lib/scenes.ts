@@ -14,6 +14,7 @@ export type FrameSize = 'small' | 'normal' | 'large'
  */
 
 const cache = new Map<string, SceneInfo | null>()
+const partialCache = new Map<string, SceneInfo>()
 const waiting = new Map<string, Promise<SceneInfo | null>>()
 const listeners = new Set<() => void>()
 
@@ -42,12 +43,30 @@ function load(path: string, size: FrameSize = 'normal'): Promise<SceneInfo | nul
             cuts: res.cuts,
           }
         }
+        if ('partial' in res && res.partial && res.times.length > 0) {
+          const prev = partialCache.get(id)
+          if (!prev || prev.url !== res.url) {
+            partialCache.set(id, {
+              url: res.url,
+              tileWidth: res.tileWidth,
+              tileHeight: res.tileHeight,
+              columns: res.columns,
+              fps: res.fps,
+              times: res.times,
+              cuts: res.cuts,
+              partial: true,
+              loadedUntil: res.loadedUntil,
+            })
+            listeners.forEach((listener) => listener())
+          }
+        }
         await delay(750)
       }
     } catch {
       return null
     }
   })().then((data) => {
+    partialCache.delete(id)
     cache.set(id, data)
     waiting.delete(id)
     listeners.forEach((listener) => listener())
@@ -67,6 +86,7 @@ export function invalidateScenes(path: string) {
   for (const size of ['normal', 'small', 'large'] as FrameSize[]) {
     const id = slot(path, size)
     cache.delete(id)
+    partialCache.delete(id)
     waiting.delete(id)
   }
   for (const suffix of ['#strip', '#strip-low']) {
@@ -86,6 +106,8 @@ export function useScenes(
   const resolveNow = () => {
     if (!path) return null
     if (cache.has(id)) return cache.get(id) ?? null
+    const part = partialCache.get(id)
+    if (part) return part
     if (size !== 'normal' && cache.get(path)) return cache.get(path) ?? null
     return null
   }
@@ -210,15 +232,17 @@ export function framePrefs(): { mode: 'scenes' | 'sparse' | 'off'; low: boolean 
  * ``tall`` — растянутая дорожка: в хорошем качестве ей нужны кадры крупнее.
  *
  * В режиме «По склейкам», пока полный поиск сцен идёт в фоне на длинном видео,
- * через ~1.5 с сразу показывается ровная черновая лента на всю длину ролика —
- * без мигания каждую секунду, а по готовности сцен делается одна тихая подмена.
+ * сначала за пару секунд строится черновая лента на всю длину ролика (чтобы
+ * справа не было серой пустоты), а поверх неё слева направо плавно наползают
+ * точные кадры по склейкам.
  */
 export function useFrames(path: string | null | undefined, enabled = true, tall = false, stamp = '') {
   const [prefs, setPrefs] = useState(framePrefs)
   useEffect(() => onPrefs(() => setPrefs(framePrefs())), [])
   const size: FrameSize = prefs.low ? 'small' : tall ? 'large' : 'normal'
   const scenes = useScenes(path, enabled && prefs.mode === 'scenes', size, stamp)
-  const wantDraftStrip = enabled && prefs.mode === 'scenes' && !scenes
+  const scenesDone = Boolean(scenes && !scenes.partial)
+  const wantDraftStrip = enabled && prefs.mode === 'scenes' && !scenesDone
   const strip = useStrip(
     path,
     enabled && (prefs.mode === 'sparse' || wantDraftStrip),
@@ -229,7 +253,9 @@ export function useFrames(path: string | null | undefined, enabled = true, tall 
     wantDraftStrip ? 150 : 0,
   )
   const frames = !enabled ? null : prefs.mode === 'scenes' ? (scenes ?? strip) : prefs.mode === 'sparse' ? strip : null
-  return { frames, mode: prefs.mode }
+  // Подложка черновой ленты нужна, только пока scenes ещё не закончены (partial).
+  const draft = enabled && prefs.mode === 'scenes' && scenes?.partial ? strip : null
+  return { frames, draft, mode: prefs.mode }
 }
 
 /** Подписка на появление новых ответов: шагу по сценам нужны свежие склейки. */

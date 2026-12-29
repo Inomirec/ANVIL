@@ -253,20 +253,39 @@ const VideoClipBg = memo(function VideoClipBg({
   viewFromPx?: number
   viewToPx?: number
 }) {
-  const { frames: scenes } = useFrames(clip.source, true, height > 110)
+  const { frames: scenes, draft: draftScenes } = useFrames(clip.source, true, height > 110)
   const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
   if (scenes) {
     return (
-      <SceneStrip
-        info={scenes}
-        from={clip.sourceIn}
-        to={clip.sourceIn + clip.duration * speedOf(clip)}
-        reverse={Boolean(clip.reverse)}
-        width={box}
-        height={height - 3}
-        viewFromPx={viewFromPx}
-        viewToPx={viewToPx}
-      />
+      <>
+        {scenes.partial && draftScenes ? (
+          <SceneStrip
+            info={draftScenes}
+            from={clip.sourceIn}
+            to={clip.sourceIn + clip.duration * speedOf(clip)}
+            reverse={Boolean(clip.reverse)}
+            width={box}
+            height={height - 3}
+            viewFromPx={viewFromPx}
+            viewToPx={viewToPx}
+          />
+        ) : scenes.partial ? (
+          <div
+            className="absolute inset-0 bg-repeat-x bg-[length:auto_100%] opacity-50"
+            style={{ backgroundImage: `url(${thumb})` }}
+          />
+        ) : null}
+        <SceneStrip
+          info={scenes}
+          from={clip.sourceIn}
+          to={clip.sourceIn + clip.duration * speedOf(clip)}
+          reverse={Boolean(clip.reverse)}
+          width={box}
+          height={height - 3}
+          viewFromPx={viewFromPx}
+          viewToPx={viewToPx}
+        />
+      </>
     )
   }
   return (
