@@ -1043,16 +1043,6 @@ export function ExportPanel({
       {/* Нижняя панель действий — у настроек: у инструментов кнопки свои. */}
       {!tools && (
       <div className="space-y-2 border-t border-line-soft bg-surface px-4 py-3">
-        {/* Отрезок пишем, только когда метки что-то отрезают: «весь файл»
-            и его вес и так видны над плеером. */}
-        {cutting && !gif && (
-          <p className="text-[11px] text-ink-faint">
-            Отрезок:{' '}
-            <span className="tabular-nums text-ink-dim">
-              {timecode(trim.in ?? 0, true)} → {timecode(trim.out ?? total, true)}
-            </span>
-          </p>
-        )}
         {/* Без перекодирования ролик режется только по опорным кадрам: начало
             уходит к ближайшему раньше — у скачанного с YouTube это бывает и
             пять секунд лишнего. Замер: просили 5 с, вышло 6. */}

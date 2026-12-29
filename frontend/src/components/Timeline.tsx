@@ -37,12 +37,26 @@ export interface Fades {
 
 /** Радиус прилипания и радиус захвата метки, в пикселях. */
 const SNAP_PIXELS = 10
+const PLAYHEAD_SNAP = 8
 const GRAB_PIXELS = 14
 
 export const emptyFades: Fades = { video: { in: 0, out: 0 }, audio: { in: 0, out: 0 } }
 
 const STRIP_HEIGHT = 72
 const WAVE_HEIGHT = 56
+const TIMELINE_EXTRA_KEY = 'sgh.mediaTimelineExtra'
+const MAX_EXTRA_HEIGHT = 200
+
+function loadTimelineExtra(): number {
+  try {
+    const raw = localStorage.getItem(TIMELINE_EXTRA_KEY)
+    if (!raw) return 0
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 0 ? Math.min(MAX_EXTRA_HEIGHT, Math.round(value)) : 0
+  } catch {
+    return 0
+  }
+}
 /** Самый мелкий видимый кусок таймлайна. Мельче размечать уже нечего. */
 const MIN_VISIBLE_SECONDS = 0.4
 
@@ -115,11 +129,11 @@ export function Timeline({
   onVolumeChange?: (volume: number) => void
   playing?: boolean
   /**
-   * Панель над таймлайном — тремя частями, как в монтаже: слева метки,
-   * посередине просмотр (держится по центру и не ездит), справа — кадр и
-   * масштаб самого таймлайна. Магнит и масштаб Timeline добавляет сам.
+   * Панель над таймлайном — тремя частями, как в монтаже: слева время и
+   * отрезок, посередине просмотр (держится по центру и не ездит), справа —
+   * флажки I/O, магнит, масштаб и полный экран.
    */
-  toolbar?: { left?: ReactNode; center?: ReactNode; right?: ReactNode }
+  toolbar?: { left?: ReactNode; center?: ReactNode; right?: ReactNode; farRight?: ReactNode }
   /** Кадры на дорожке видео выключены в настройках — дорожка остаётся пустой. */
   framesOff?: boolean
 }) {
@@ -161,9 +175,42 @@ export function Timeline({
   const trimSpan = Math.max(to - from, 0.01)
   const activeFades = fades ?? emptyFades
 
-  // Прилипание меток к игле. Человек ставит иглу на нужный кадр и тянет
-  // границу к ней — попасть точно мышью почти невозможно, поэтому у самой
-  // иглы граница защёлкивается. Кому мешает — выключает магнит.
+  // Высоту таймлайна можно тянуть за верхний край, чтобы лучше видеть волну
+  // или ленту кадров. Двойной клик возвращает обычную высоту.
+  const [extraHeight, setExtraHeight] = useState<number>(loadTimelineExtra)
+  const startTimelineResize = (event: React.MouseEvent) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startY = event.clientY
+    const startExtra = extraHeight
+    const maxExtra = Math.min(MAX_EXTRA_HEIGHT, Math.max(80, Math.floor(window.innerHeight * 0.32)))
+    let latest = startExtra
+    const onMove = (moveEvent: MouseEvent) => {
+      latest = Math.round(clamp(startExtra + (startY - moveEvent.clientY), 0, maxExtra))
+      setExtraHeight(latest)
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      try {
+        localStorage.setItem(TIMELINE_EXTRA_KEY, String(latest))
+      } catch {
+        // Запомнится до перезапуска.
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+  const resetTimelineResize = () => {
+    setExtraHeight(0)
+    try {
+      localStorage.removeItem(TIMELINE_EXTRA_KEY)
+    } catch {
+      // Игнорируем ошибку хранилища.
+    }
+  }
+
+  // Прилипание меток к игле и иглы к меткам. Кому мешает — выключает магнит.
   const [snap, setSnap] = useState(
     () => localStorage.getItem('sgh.snap') !== 'off',
   )
@@ -179,19 +226,43 @@ export function Timeline({
     return rect.width ? span / rect.width : 0
   }, [span])
 
-  // Положение иглы держим в ссылке, а не только в замыкании: обработчик
-  // перетаскивания живёт на window и может остаться с тем значением, какое
-  // было при его создании. Ссылка всегда отдаёт свежее.
+  // Положение иглы и меток держим в ссылках, чтобы обработчики на window
+  // всегда видели свежие значения.
   const currentTimeRef = useRef(currentTime)
   currentTimeRef.current = currentTime
+  const inPointRef = useRef(inPoint)
+  inPointRef.current = inPoint
+  const outPointRef = useRef(outPoint)
+  outPointRef.current = outPoint
 
-  /** Притягивает время к игле, если мышь подошла к ней вплотную. */
+  /** Притягивает время границы I/O к игле, если мышь подошла к ней вплотную. */
   const withSnap = useCallback(
     (time: number) => {
       if (!snap) return time
       const needle = currentTimeRef.current
       const threshold = secondsPerPixel() * SNAP_PIXELS
       return Math.abs(time - needle) <= threshold ? needle : time
+    },
+    [snap, secondsPerPixel],
+  )
+
+  /** Притягивает иглу к границам отрезка I/O при включённом магните. */
+  const withPlayheadSnap = useCallback(
+    (time: number) => {
+      if (!snap) return time
+      const threshold = secondsPerPixel() * PLAYHEAD_SNAP
+      let best = time
+      let bestDist = threshold
+      const points = [inPointRef.current, outPointRef.current]
+      for (const point of points) {
+        if (point === null) continue
+        const dist = Math.abs(time - point)
+        if (dist <= bestDist) {
+          bestDist = dist
+          best = point
+        }
+      }
+      return best
     },
     [snap, secondsPerPixel],
   )
@@ -271,7 +342,7 @@ export function Timeline({
 
       const time = timeAt(event.clientX)
       if (mode.kind === 'playhead') {
-        onSeek(time)
+        onSeek(withPlayheadSnap(time))
       } else if (mode.kind === 'in') {
         // Точка In не должна перепрыгнуть за Out — оставляем зазор в кадр.
         const limit = outPoint !== null ? Math.max(outPoint - 0.04, 0) : safeDuration
@@ -295,7 +366,7 @@ export function Timeline({
     },
     [
       inPoint, outPoint, onChangeIn, onChangeOut, onSeek, safeDuration, span,
-      from, to, trimSpan, activeFades, onFadesChange, timeAt, withSnap,
+      from, to, trimSpan, activeFades, onFadesChange, timeAt, withSnap, withPlayheadSnap,
     ],
   )
 
@@ -334,6 +405,13 @@ export function Timeline({
   // Без кадров дорожка видео всё равно нужна: на ней тянут затухание картинки.
   const showStrip = hasVideo && (framesOff || Boolean(strip || stripLoading || scenes))
   const zoomed = zoom > 1.01
+  // Распределяем добавленную высоту между видимыми дорожками.
+  const stripHeight = showStrip
+    ? STRIP_HEIGHT + (hasAudio ? Math.round(extraHeight * 0.55) : extraHeight)
+    : STRIP_HEIGHT
+  const waveHeight = hasAudio
+    ? WAVE_HEIGHT + (showStrip ? Math.round(extraHeight * 0.45) : extraHeight)
+    : WAVE_HEIGHT
 
   const startDrag = (event: React.PointerEvent, mode: Drag) => {
     event.stopPropagation()
@@ -345,11 +423,18 @@ export function Timeline({
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
     setDrag({ kind: 'playhead' })
-    onSeek(timeAt(event.clientX))
+    onSeek(withPlayheadSnap(timeAt(event.clientX)))
   }
 
   return (
-    <div className="select-none border-t border-line-soft bg-surface">
+    <div className="relative select-none border-t border-line-soft bg-surface">
+      {/* Ручка растягивания таймлайна вверх — как у очереди задач и в монтаже. */}
+      <div
+        onMouseDown={startTimelineResize}
+        onDoubleClick={resetTimelineResize}
+        title="Потяните вверх или вниз, чтобы изменить высоту таймлайна. Двойной клик — обычная высота"
+        className="absolute inset-x-0 -top-1 z-30 h-2 cursor-ns-resize transition-colors hover:bg-accent/45"
+      />
       {/* Панель тремя частями, как в монтаже: середина — просмотр — стоит
           по центру и не ездит, когда по краям что-то появляется. */}
       <div className="@container flex h-9 items-center gap-2 border-b border-line-soft px-3">
@@ -363,8 +448,8 @@ export function Timeline({
             active={snap}
             title={
               snap
-                ? 'Магнит включён: границы прилипают к зелёной игле'
-                : 'Магнит выключен: границы ставятся точно по мыши'
+                ? 'Магнит включён: игла и границы отрезка прилипают друг к другу'
+                : 'Магнит выключен: игла и границы ставятся точно по мыши'
             }
           >
             <Magnet size={14} />
@@ -389,31 +474,59 @@ export function Timeline({
           >
             <Maximize size={14} />
           </IconButton>
+          {toolbar?.farRight && (
+            <>
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-line-soft" />
+              {toolbar.farRight}
+            </>
+          )}
         </div>
       </div>
 
       <div className="px-3 pb-2">
         <div ref={trackRef} className="relative">
-          {/* Линейка со временем: нажатие и протяжка по ней водят иглу. Над
-              дорожками иглу не спутать с метками начала и конца — они
-              кончаются у линейки. */}
+          {/* Линейка со временем: приподнятые подписи с зазором снизу, как в
+              монтаже, чтобы цифры не слипались с дорожками и не перекрывались
+              засечками ключевых кадров в режиме «Без перекодирования». */}
           <div
-            className="relative h-6 cursor-pointer overflow-hidden border-b border-line-soft"
+            className="relative h-7 cursor-pointer overflow-hidden border-b border-line-soft bg-surface"
             onPointerDown={seekFromRuler}
             onPointerMove={(event) => setHover(timeAt(event.clientX))}
             onPointerLeave={() => setHover(null)}
             title="Нажмите или тяните — игла пойдёт сюда"
           >
-            {/* Отрезок между метками — подсветкой, как в монтаже. Только когда
-                метки и правда что-то отрезают: весь файл подсвечивать незачем. */}
+            {/* Отрезок между метками — подсветкой и верхней линией, как в монтаже. */}
             {cutting && (
-              <div
-                className="pointer-events-none absolute top-0 h-full bg-accent/15"
-                style={{
-                  left: `${clamp(selection.from, 0, 1) * 100}%`,
-                  width: `${Math.max(clamp(selection.to, 0, 1) - clamp(selection.from, 0, 1), 0) * 100}%`,
-                }}
-              />
+              <>
+                <div
+                  className="pointer-events-none absolute top-0 h-full bg-accent/14"
+                  style={{
+                    left: `${clamp(selection.from, 0, 1) * 100}%`,
+                    width: `${Math.max(clamp(selection.to, 0, 1) - clamp(selection.from, 0, 1), 0) * 100}%`,
+                    borderTop: '2px solid rgba(90, 166, 158, 0.55)',
+                  }}
+                />
+                {selection.from >= 0 && selection.from <= 1 && (
+                  <div
+                    className="pointer-events-none absolute top-0 h-full w-px bg-accent-soft/80 text-accent-soft"
+                    style={{ left: `${selection.from * 100}%` }}
+                  >
+                    <svg width="8" height="8" viewBox="0 0 8 8" className="absolute left-0 top-0">
+                      <polygon points="0,0 8,0 0,8" fill="currentColor" />
+                    </svg>
+                  </div>
+                )}
+                {selection.to >= 0 && selection.to <= 1 && (
+                  <div
+                    className="pointer-events-none absolute top-0 h-full w-px bg-accent-soft/80 text-accent-soft"
+                    style={{ left: `${selection.to * 100}%` }}
+                  >
+                    <svg width="8" height="8" viewBox="0 0 8 8" className="absolute right-0 top-0">
+                      <polygon points="0,0 8,0 8,8" fill="currentColor" />
+                    </svg>
+                  </div>
+                )}
+              </>
             )}
             {/* Черта на каждом кадре — когда приблизили так, что кадр шире
                 нескольких пикселей. */}
@@ -429,13 +542,13 @@ export function Timeline({
             {ticks.map((tick) => (
               <div key={tick} className="pointer-events-none absolute top-0 h-full" style={{ left: `${toRatio(tick) * 100}%` }}>
                 <div className="h-2 w-px bg-line" />
-                <span className="ml-1 whitespace-nowrap font-mono text-[9.5px] tabular-nums text-ink-faint">
+                <span className="ml-1 block -translate-y-[3px] whitespace-nowrap font-mono text-[9.5px] leading-none tabular-nums text-ink-faint">
                   {tickLabel(tick)}
                 </span>
               </div>
             ))}
-            {/* Засечки ключевых кадров на линейке (режим «Без сжатия»):
-                кадры видео остаются чистыми, а все возможные точки реза видны сверху. */}
+            {/* Засечки ключевых кадров по самому низу линейки (режим «Без перекодирования»):
+                подписи времени приподняты выше, поэтому треугольники их не закрывают. */}
             {keyframes && keyframes.length > 0 && (() => {
               let activeCutKf: number | null = null
               if (cutting && from > 0.05) {
@@ -467,7 +580,7 @@ export function Timeline({
               return marks.map((m) => (
                 <div
                   key={m.t}
-                  className="pointer-events-none absolute bottom-[1px] z-[3] -translate-x-1/2"
+                  className="pointer-events-none absolute bottom-0 z-[3] -translate-x-1/2"
                   style={{
                     left: `${toRatio(m.t) * 100}%`,
                     width: 0,
@@ -499,7 +612,7 @@ export function Timeline({
                 return
               }
               setDrag({ kind: 'playhead' })
-              onSeek(time)
+              onSeek(withPlayheadSnap(time))
             }}
             onPointerMove={(event) => setHover(timeAt(event.clientX))}
             onPointerLeave={() => setHover(null)}
@@ -529,7 +642,7 @@ export function Timeline({
             {/* Дорожка видео */}
             {showStrip && (
               <TrackLane
-                height={STRIP_HEIGHT}
+                height={stripHeight}
                 label="Видео"
                 selection={selection}
                 fade={activeFades.video}
@@ -543,17 +656,17 @@ export function Timeline({
                 ) : scenes && trackWidth > 0 ? (
                   <div className="relative h-full w-full">
                     {scenes.partial && draftScenes ? (
-                      <SceneStrip info={draftScenes} from={start} to={end} width={trackWidth} height={STRIP_HEIGHT} />
+                      <SceneStrip info={draftScenes} from={start} to={end} width={trackWidth} height={stripHeight} />
                     ) : scenes.partial && thumbUrl ? (
                       <div
                         className="absolute inset-0 bg-surface-3/40 bg-repeat-x bg-[length:auto_100%] opacity-50"
                         style={{ backgroundImage: `url(${thumbUrl})` }}
                       />
                     ) : null}
-                    <SceneStrip info={scenes} from={start} to={end} width={trackWidth} height={STRIP_HEIGHT} />
+                    <SceneStrip info={scenes} from={start} to={end} width={trackWidth} height={stripHeight} />
                   </div>
                 ) : strip ? (
-                  <FilmStrip strip={strip} height={STRIP_HEIGHT} view={{ start, span, total: safeDuration }} />
+                  <FilmStrip strip={strip} height={stripHeight} view={{ start, span, total: safeDuration }} />
                 ) : thumbUrl ? (
                   <div
                     className="h-full w-full bg-surface-3/40 bg-repeat-x bg-[length:auto_100%] opacity-50"
@@ -587,7 +700,7 @@ export function Timeline({
             {/* Дорожка звука */}
             {hasAudio && (
               <TrackLane
-                height={WAVE_HEIGHT}
+                height={waveHeight}
                 label="Звук"
                 selection={selection}
                 fade={activeFades.audio}
@@ -611,7 +724,7 @@ export function Timeline({
               </TrackLane>
             )}
 
-            {!showStrip && !hasAudio && <div style={{ height: WAVE_HEIGHT }} />}
+            {!showStrip && !hasAudio && <div style={{ height: waveHeight }} />}
 
             {/* Затемнение областей вне выделения */}
             <div
@@ -644,12 +757,13 @@ export function Timeline({
             />
           )}
 
-          {/* Игла воспроизведения — через линейку и дорожки, ромбик на линейке. */}
+          {/* Игла воспроизведения — красная, как в монтаже: тонкая линия через
+              линейку и дорожки и квадратная головка сверху на линейке. */}
           <div
-            className="pointer-events-none absolute inset-y-0 z-30 w-[2px] -translate-x-1/2 bg-ok"
+            className="pointer-events-none absolute inset-y-0 z-30 w-px -translate-x-1/2 bg-danger"
             style={{ left: `${toRatio(currentTime) * 100}%`, display: currentTime < start || currentTime > end ? 'none' : undefined }}
           >
-            <span className="absolute -top-[3px] left-1/2 h-2.5 w-2.5 -translate-x-1/2 rotate-45 bg-ok" />
+            <span className="absolute top-0 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-b-sm bg-danger" />
           </div>
         </div>
 
@@ -869,7 +983,7 @@ function FadeGrip({
       }}
     >
       <span
-        className={`absolute top-[4px] h-2.5 w-2.5 rotate-45 rounded-[2px] border transition-all group-hover:scale-125 ${
+        className={`absolute top-[3px] h-2 w-2 rotate-45 rounded-[1.5px] border transition-all group-hover:scale-125 ${
           side === 'in' ? 'left-[3px]' : 'right-[3px]'
         } ${
           active

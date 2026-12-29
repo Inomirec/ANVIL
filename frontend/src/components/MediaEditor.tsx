@@ -3,6 +3,8 @@ import {
   AudioLines,
   ChevronDown,
   Contrast,
+  FlagTriangleLeft,
+  FlagTriangleRight,
   Maximize2,
   Pause,
   Play,
@@ -1279,8 +1281,8 @@ export function MediaEditor({
   ].map((parts) => parts.filter(Boolean).join(' · '))
 
   // Панель плеера — над таймлайном и устроена как в монтаже: слева время и
-  // метки, посередине просмотр (стоит по центру и не ездит), справа кадр,
-  // полный экран и масштаб таймлайна. Всё в одну строку на любом окне.
+  // длина отрезка, посередине просмотр (стоит по центру и не ездит), справа —
+  // флажки I/O (с кнопкой сброса), магнит, масштаб и полный экран.
   const cutting =
     (trim.in !== null && trim.in > 0.05) || (trim.out !== null && duration > 0 && trim.out < duration - 0.05)
   const left = (
@@ -1292,28 +1294,28 @@ export function MediaEditor({
         <span className="text-ink-faint"> / {timecode(duration)}</span>
       </span>
 
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-line-soft" />
-
-      <IconButton className="h-7 w-7" onClick={setIn} title={`Метка начала (I)${trim.in !== null ? ` — сейчас ${timecode(trim.in, true)}` : ''}`}>
-        <span className="text-[12px] font-bold text-accent-soft">I</span>
-      </IconButton>
-      <IconButton className="h-7 w-7" onClick={setOut} title={`Метка конца (O)${trim.out !== null ? ` — сейчас ${timecode(trim.out, true)}` : ''}`}>
-        <span className="text-[12px] font-bold text-accent-soft">O</span>
-      </IconButton>
       {selectionLength !== null && (
-        // Длина отрезка видна всегда, а выделена — только когда метки и
-        // правда что-то отрезают.
-        <button
-          type="button"
-          onClick={() => onTrimChange({ in: 0, out: duration })}
-          title={`Отрезок ${timecode(trim.in ?? 0, true)} → ${timecode(trim.out ?? duration, true)}. Нажмите, чтобы вернуть метки на края файла`}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 font-mono text-[11px] tabular-nums ${
-            cutting ? 'bg-accent/15 text-accent-soft hover:bg-accent/25' : 'text-ink-faint hover:bg-surface-3 hover:text-ink-dim'
-          }`}
-        >
-          <Scissors size={11} />
-          {timecode(Math.max(selectionLength, 0), true)}
-        </button>
+        <>
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-line-soft" />
+          {/* Длина отрезка видна всегда, а выделена — только когда метки и
+              правда что-то отрезают. На широкой панели показывает и границы. */}
+          <button
+            type="button"
+            onClick={() => onTrimChange({ in: 0, out: duration })}
+            title={`Отрезок ${timecode(trim.in ?? 0, true)} → ${timecode(trim.out ?? duration, true)}. Нажмите, чтобы вернуть метки на края файла`}
+            className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-mono text-[11px] tabular-nums transition-colors ${
+              cutting ? 'bg-accent/15 text-accent-soft hover:bg-accent/25' : 'text-ink-faint hover:bg-surface-3 hover:text-ink-dim'
+            }`}
+          >
+            <Scissors size={11} className="shrink-0" />
+            {cutting && (
+              <span className="hidden opacity-75 @[780px]:inline">
+                {timecode(trim.in ?? 0, true)}–{timecode(trim.out ?? duration, true)} ·
+              </span>
+            )}
+            <span>{timecode(Math.max(selectionLength, 0), true)}</span>
+          </button>
+        </>
       )}
     </>
   )
@@ -1361,19 +1363,48 @@ export function MediaEditor({
     </>
   )
 
-  const right = isVideo ? (
+  const right = (
     <>
-      <IconButton className="h-7 w-7"
-        onClick={() => {
-          const element = mediaRef.current
-          if (document.fullscreenElement) void document.exitFullscreen()
-          else void element?.requestFullscreen?.()
-        }}
-        title="Полный экран"
+      <IconButton
+        className="h-7 w-7"
+        onClick={setIn}
+        active={cutting}
+        title={`Начало отрезка (I)${trim.in !== null ? ` — сейчас ${timecode(trim.in, true)}` : ''}`}
       >
-        <Maximize2 size={14} />
+        <FlagTriangleRight size={14} />
       </IconButton>
+      <IconButton
+        className="h-7 w-7"
+        onClick={setOut}
+        active={cutting}
+        title={`Конец отрезка (O)${trim.out !== null ? ` — сейчас ${timecode(trim.out, true)}` : ''}`}
+      >
+        <FlagTriangleLeft size={14} />
+      </IconButton>
+      {cutting && (
+        <IconButton
+          className="h-7 w-7"
+          onClick={() => onTrimChange({ in: 0, out: duration })}
+          title="Сбросить отрезок — обработать файл целиком"
+        >
+          <X size={14} />
+        </IconButton>
+      )}
     </>
+  )
+
+  const farRight = isVideo ? (
+    <IconButton
+      className="h-7 w-7"
+      onClick={() => {
+        const element = mediaRef.current
+        if (document.fullscreenElement) void document.exitFullscreen()
+        else void element?.requestFullscreen?.()
+      }}
+      title="Полный экран"
+    >
+      <Maximize2 size={14} />
+    </IconButton>
   ) : null
 
   return (
@@ -1754,7 +1785,7 @@ export function MediaEditor({
       </div>
 
       <Timeline
-        toolbar={{ left, center, right }}
+        toolbar={{ left, center, right, farRight }}
         framesOff={framesMode === 'off'}
         duration={duration}
         currentTime={time}
