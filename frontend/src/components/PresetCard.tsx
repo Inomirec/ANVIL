@@ -2,15 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 
 /**
- * Карточка шаблона в правой колонке (рассчитана на узкую ширину 260 px).
- *
- * - Обычный клик выбирает шаблон.
- * - Двойной клик по названию позволяет переименовать шаблон на месте.
- * - Справа 2 компактные кнопки:
- *   - «Изменить» — записывает текущие ручные настройки в этот шаблон;
- *   - «Сбросить» (у стокового) — возвращает стоковые настройки и название;
- *   - «Удалить» (у пользовательского) — удаляет пользовательский шаблон.
+ * Предельная длина названия шаблона: подбирается так, чтобы любое название
+ * целиком помещалось без обрезки при раскрытой правой колонке до максимума
+ * программы (`340 px`).
  */
+const MAX_PRESET_NAME_LENGTH = 24
 export function PresetCard({
   label,
   tech,
@@ -101,7 +97,7 @@ export function PresetCard({
           <input
             ref={inputRef}
             value={draft}
-            maxLength={48}
+            maxLength={MAX_PRESET_NAME_LENGTH}
             onChange={(event) => setDraft(event.target.value)}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
@@ -111,16 +107,24 @@ export function PresetCard({
               if (event.key === 'Enter') finishRename(true)
               if (event.key === 'Escape') finishRename(false)
             }}
-            className="w-full cursor-text rounded bg-surface px-1 py-0.5 text-[12.5px] font-medium text-ink outline-none ring-1 ring-accent/60"
+            className="w-full cursor-text rounded bg-surface px-1 py-0 text-[12.5px] font-medium leading-tight text-ink outline-none ring-1 ring-accent/60"
           />
         ) : (
           <span
+            data-always-tip=""
+            onMouseEnter={(event) => {
+              const el = event.currentTarget
+              if (el.scrollWidth > el.clientWidth) {
+                el.setAttribute('data-tip', label)
+              } else {
+                el.removeAttribute('data-tip')
+              }
+            }}
             onDoubleClick={(event) => {
               if (!canRename) return
               event.stopPropagation()
               setEditing(true)
             }}
-            title={canRename ? `${hint ? `${hint}\n` : ''}Двойной клик — переименовать` : hint}
             className="block truncate text-[12.5px] font-medium leading-tight text-ink"
           >
             {label}
@@ -128,7 +132,15 @@ export function PresetCard({
         )}
         {tech && !disabled && (
           <span
-            title={tech}
+            data-always-tip=""
+            onMouseEnter={(event) => {
+              const el = event.currentTarget
+              if (el.scrollWidth > el.clientWidth) {
+                el.setAttribute('data-tip', tech)
+              } else {
+                el.removeAttribute('data-tip')
+              }
+            }}
             className="mt-0.5 block truncate font-mono text-[10px] leading-tight text-ink-faint/70"
           >
             {tech}
@@ -138,7 +150,7 @@ export function PresetCard({
 
       {editable && !disabled && (
         <div
-          className="flex shrink-0 flex-col items-center justify-center gap-0.5"
+          className="-my-1 flex shrink-0 flex-col items-center justify-center gap-0.5"
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
         >
@@ -147,7 +159,7 @@ export function PresetCard({
               type="button"
               onClick={onUpdate}
               title="Изменить — записать текущие «Ручные настройки» в этот шаблон"
-              className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-accent-soft"
+              className="flex h-[15px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-accent-soft"
             >
               <Save size={11} />
             </button>
@@ -158,7 +170,7 @@ export function PresetCard({
                 type="button"
                 onClick={onDelete}
                 title="Удалить пользовательский шаблон"
-                className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-danger/15 hover:text-danger"
+                className="flex h-[15px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-danger/15 hover:text-danger"
               >
                 <Trash2 size={11} />
               </button>
@@ -174,7 +186,7 @@ export function PresetCard({
                     ? 'Сбросить шаблон до стоковых настроек и названия'
                     : 'Шаблон уже со стоковыми настройками'
                 }
-                className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-ink-faint"
+                className="flex h-[15px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-ink-faint"
               >
                 <RotateCcw size={11} />
               </button>
@@ -193,9 +205,9 @@ export function AddPresetButton({ onClick, hint }: { onClick: () => void; hint?:
       type="button"
       onClick={onClick}
       title={hint ?? 'Создать свой шаблон из текущих «Ручных настроек»'}
-      className="flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-line-soft bg-surface-2/60 px-3 py-1.5 text-[12px] font-medium text-ink-faint transition-colors hover:border-line hover:bg-surface-3 hover:text-ink"
+      className="flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-line-soft bg-surface-2/60 px-3 py-1 text-[12px] font-medium text-ink-faint transition-colors hover:border-line hover:bg-surface-3 hover:text-ink"
     >
-      <Plus size={14} />
+      <Plus size={13} />
     </button>
   )
 }

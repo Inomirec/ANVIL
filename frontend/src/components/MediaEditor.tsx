@@ -145,9 +145,6 @@ const UNPLAYABLE =
  * предпросмотр совпадает с результатом.
  */
 function fadeGain(time: number, from: number, to: number, fade: LaneFade, sound: boolean): number {
-  // Вне обрезанного отрезка видео и звук показываются как есть — без
-  // потемнения и без тишины, чтобы можно было свободно осматривать весь ролик.
-  if (time < from || time > to) return 1
   let gain = 1
   if (fade.in > 0 && time < from + fade.in) {
     gain = Math.min(gain, fadeInGain(fade.inCurve ?? '', (time - from) / fade.in, sound))
@@ -194,6 +191,7 @@ export function MediaEditor({
   streamCopy?: boolean
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
+  const fadeOverlayRef = useRef<HTMLDivElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
   const pendingSeekRef = useRef<number | null>(null)
   const seekFallbackRef = useRef<number | null>(null)
@@ -534,7 +532,9 @@ export function MediaEditor({
     const media = mediaRef.current
     if (media) {
       media.pause()
-      if (media instanceof HTMLVideoElement) media.style.filter = ''
+    }
+    if (fadeOverlayRef.current) {
+      fadeOverlayRef.current.style.opacity = '0'
     }
     const total = file.media?.duration ?? 0
     setDuration(total)
@@ -788,12 +788,16 @@ export function MediaEditor({
       } else {
         if (Math.abs(media.volume - level) > 0.002) media.volume = level
       }
-      // Затемнение — прямо в разметке, без перерисовки всего окна: во время
-      // воспроизведения оно меняется на каждом кадре.
-      if (media instanceof HTMLVideoElement) {
+      // Затемнение — через прозрачность чёрного слоя поверх видео вместо
+      // CSS filter: brightness() на <video>. Фильтр на аппаратном <video> в
+      // WebView2 сбрасывает аппаратный оверлей и вызывает тормоза на каждом
+      // кадре и перемотке, а opacity на обычном слое крутится на GPU бесплатно.
+      if (media instanceof HTMLVideoElement && fadeOverlayRef.current) {
         const dim = 1 - fadeGain(at, from, to, fades.video, false)
-        const nextFilter = dim > 0.001 ? `brightness(${(1 - dim).toFixed(3)})` : ''
-        if (media.style.filter !== nextFilter) media.style.filter = nextFilter
+        const nextOpacity = dim > 0.001 ? dim.toFixed(3) : '0'
+        if (fadeOverlayRef.current.style.opacity !== nextOpacity) {
+          fadeOverlayRef.current.style.opacity = nextOpacity
+        }
       }
     },
     [trim.in, trim.out, duration, fades, volume, trackVolume, muted, useAltAudio],
@@ -955,7 +959,7 @@ export function MediaEditor({
     }
     const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
     applyFades(media, pos)
-  }, [volume, muted, useAltAudio, applyFades, isStandaloneLive, standaloneLive, standaloneAudioUrl])
+  }, [volume, muted, useAltAudio, applyFades, isStandaloneLive, standaloneLive, standaloneAudioUrl, videoBox])
 
   // Игла стоит на кадре, а не между кадрами: так можно попасть ровно в
   // последний кадр сцены. Плееру отдаём чуть позже начала кадра — ровно на
@@ -981,6 +985,7 @@ export function MediaEditor({
         seekFallbackRef.current = null
       }
       media.currentTime = at
+      applyFades(media, at)
       if (useAltAudio) {
         if (altCachedUrlRef.current) {
           const alt = altAudioRef.current
@@ -1008,7 +1013,7 @@ export function MediaEditor({
         ).catch(() => {})
       }
     },
-    [useAltAudio, startAltStream, stopAltStream],
+    [applyFades, useAltAudio, startAltStream, stopAltStream],
   )
   const flushPendingSeek = useCallback(() => {
     const at = pendingSeekRef.current
@@ -1039,6 +1044,7 @@ export function MediaEditor({
       const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
       const at = Math.min(target + 0.25 / fps, end)
       setTime(target)
+      applyFades(media, at)
       // Пока видеодекодер ещё перематывается на предыдущий кадр — не
       // сбиваем его на каждом пикселе мыши: запоминаем последнюю цель и
       // применяем её, как только текущий seek завершится.
@@ -1054,7 +1060,7 @@ export function MediaEditor({
       }
       commitMediaSeek(media, at)
     },
-    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, commitMediaSeek, flushPendingSeek],
+    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, applyFades, commitMediaSeek, flushPendingSeek],
   )
 
   const togglePlay = useCallback(() => {
@@ -1780,6 +1786,15 @@ export function MediaEditor({
               />
             )}
           </div>
+        )}
+
+        {/* Чёрный слой затухания поверх самого кадра (GPU opacity вместо CSS filter на <video>). */}
+        {isVideo && videoBox && (
+          <div
+            ref={fadeOverlayRef}
+            className="pointer-events-none absolute bg-black will-change-[opacity]"
+            style={{ ...videoBox, transform: zoom.transform, opacity: 0 }}
+          />
         )}
 
         {/* Сведения о файле — мелко по углам над кадром, как у картинок:

@@ -1194,16 +1194,6 @@ export function ExportPanel({
       {/* Нижняя панель действий — у настроек: у инструментов кнопки свои. */}
       {!tools && (
       <div className="space-y-2 border-t border-line-soft bg-surface px-4 py-3">
-        {/* Без перекодирования ролик режется только по опорным кадрам: начало
-            уходит к ближайшему раньше — у скачанного с YouTube это бывает и
-            пять секунд лишнего. Замер: просили 5 с, вышло 6. */}
-        {cutting && streamCopy && !gif && trim.in !== null && trim.in > 0.05 && (
-          <p className="text-[11px] leading-snug text-warn">
-            «Без перекодирования» режет по опорным кадрам: начало может прихватить пару
-            секунд раньше метки. Нужно точно — возьмите другой пресет.
-          </p>
-        )}
-
         <Button
           tone="primary"
           onClick={() => void run()}

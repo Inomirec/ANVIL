@@ -789,9 +789,10 @@ export function Timeline({
           </div>
         </div>
 
-        {/* Полоса прокрутки — место зарезервировано заранее, чтобы интерфейс не прыгал при масштабировании */}
+        {/* Полоса прокрутки — тонкая скруглённая, как в монтаже; место
+            зарезервировано заранее, чтобы интерфейс не прыгал при масштабировании. */}
         <div
-          className={`relative mt-1 h-2 ${zoomed ? 'cursor-grab bg-surface-2' : 'pointer-events-none'}`}
+          className={`relative mt-1 h-[10px] ${zoomed ? 'cursor-pointer' : 'pointer-events-none'}`}
           onPointerDown={(event) => {
             if (!zoomed) return
             // Клик мимо ползунка переносит окно туда, куда ткнули.
@@ -804,7 +805,7 @@ export function Timeline({
         >
           {zoomed && (
             <div
-              className="absolute inset-y-0 bg-line transition-colors hover:bg-surface-3"
+              className="group/bar absolute inset-y-0 cursor-grab active:cursor-grabbing"
               style={{
                 left: `${(start / safeDuration) * 100}%`,
                 width: `${Math.max((span / safeDuration) * 100, 4)}%`,
@@ -814,7 +815,9 @@ export function Timeline({
                 event.currentTarget.setPointerCapture(event.pointerId)
                 setDrag({ kind: 'pan', grabX: event.clientX, startAt: start })
               }}
-            />
+            >
+              <div className="mt-[3px] h-[4px] w-full rounded-full bg-line transition-colors group-hover/bar:bg-surface-3" />
+            </div>
           )}
         </div>
       </div>
