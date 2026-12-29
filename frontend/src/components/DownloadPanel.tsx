@@ -674,8 +674,8 @@ export function DownloadPanel() {
                     }}
                   />
                   <Choice
-                    label="Формат файла"
-                    hint="«Коробка», в которую сложатся видео и звук. Если не знаете, что выбрать, — MP4"
+                    label="Контейнер"
+                    hint="Формат файла — «коробка», в которую сложатся видео и звук. Если не знаете, что выбрать, — MP4"
                     value={shownContainer}
                     options={CONTAINERS.map((item) => ({
                       ...item,
