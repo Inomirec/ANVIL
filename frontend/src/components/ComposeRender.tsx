@@ -303,7 +303,7 @@ const qualityMarks = (low: number, mid: number, high: number) => [
   { crf: high, label: 'H', hint: QUALITY_HINTS.H },
 ]
 const QUALITY_SCALE: Record<string, { best: number; worst: number; marks: { crf: number; label: string; hint: string }[] }> = {
-  av1_svt: { best: 16, worst: 52, marks: qualityMarks(46, 35, 24) },
+  av1_svt: { best: 16, worst: 63, marks: qualityMarks(46, 35, 24) },
   h265: { best: 14, worst: 40, marks: qualityMarks(34, 27, 20) },
   h264: { best: 12, worst: 38, marks: qualityMarks(32, 25, 18) },
 }
@@ -498,123 +498,131 @@ export function ComposeRenderPanel({
       title="Ручные настройки"
       id="compose.codecs"
     >
-      <span className="label">Видео</span>
-      {/* «Нет» — собрать один звук: так же, как «Нет» у звука. */}
-      <Segmented
-        columns={4}
-        value={value.audioOnly ? 'none' : value.videoCodec}
-        options={VIDEO_CODECS.map((item) => ({ ...item, disabled: webm && !webmVideo(item.value) }))}
-        onChange={(codec) =>
-          codec === 'none'
-            ? set({
-                audioOnly: true,
-                ...(value.audioCodec === 'none' ? { audioCodec: 'mp3', audioBitrateKbps: 256 } : {}),
-              })
-            : set({ audioOnly: false, ...videoPatch(codec) })
-        }
-      />
-      {!value.audioOnly &&
-        (byBitrate ? (
-          <SliderNumber
-            stacked
-            label={modeButton}
-            unit="кбит/с"
-            value={value.bitrateKbps}
-            min={range.min}
-            max={range.max}
-            step={range.step}
-            reset={bitrateNormal(value.videoCodec, frame)}
-            marks={bitrateMarks(value.videoCodec, frame)}
-            // Набрать число можно и за пределами шкалы: шкала — подсказка,
-            // а не предел. Ограничение только то, что примет сервер.
-            entryLimits={[1, 200000]}
-            onChange={(bitrate) => {
-              const bitrateKbps = Math.max(1, Math.round(bitrate))
-              setLast((was) => ({ ...was, bitrate: bitrateKbps }))
-              set({ bitrateKbps })
-            }}
-          />
-        ) : (
-          <SliderNumber
-            stacked
-            label={modeButton}
-            // Число качества у кодека — его и показываем, и набирают его же:
-            // меньше число — лучше картинка. Слово («низкое») ничего не
-            // говорило, и вписать нужное было нельзя.
-            unit="crf"
-            shown={{ to: flip, from: flip }}
-            entryLimits={[flip(value.videoCodec === 'av1_svt' ? 63 : 51), flip(0)]}
-            value={flip(value.crf)}
-            min={scale.best}
-            max={scale.worst}
-            reset={flip(scale.marks[2].crf)}
-            marks={scale.marks.map((mark) => ({ value: flip(mark.crf), label: mark.label, hint: mark.hint }))}
-            onChange={(position) => {
-              const crf = Math.round(flip(position))
-              setLast((was) => ({ ...was, crf }))
-              set({ crf })
-            }}
-          />
-        ))}
-      {!value.audioOnly && (
-        <div className="flex gap-2">
-          <Choice
-            label="Скорость"
-            hint="Сколько кодировщик старается. На само видео (длину, скорость воспроизведения) не влияет: медленнее — дольше ждать, но файл чуть лучше"
-            value={value.speedPreset}
-            options={speedOptions(value.videoCodec)}
-            onChange={(speedPreset) => set({ speedPreset })}
-          />
-          <Choice
-            label="Контейнер"
-            hint="Формат файла — «коробка», в которую кладутся видео и звук. Если не знаете, что выбрать, — MP4"
-            value={value.container}
-            options={CONTAINERS}
-            onChange={(container) =>
-              set({
-                container,
-                // В WebM кладутся только AV1 и Opus: чужие кодеки меняем сами,
-                // а кнопки их выключены, пока выбран WebM.
-                ...(container === 'webm' && value.videoCodec !== 'av1_svt' ? videoPatch('av1_svt') : {}),
-                ...(container === 'webm' && !webmAudio(value.audioCodec)
-                  ? { audioCodec: 'opus', audioBitrateKbps: AUDIO_CODECS[0].normal }
-                  : {}),
-              })
+      <div className="space-y-2.5">
+        <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+          <span className="label">Видео</span>
+          {/* «Нет» — собрать один звук: так же, как «Нет» у звука. */}
+          <Segmented
+            fit
+            columns={4}
+            value={value.audioOnly ? 'none' : value.videoCodec}
+            options={VIDEO_CODECS.map((item) => ({ ...item, disabled: webm && !webmVideo(item.value) }))}
+            onChange={(codec) =>
+              codec === 'none'
+                ? set({
+                    audioOnly: true,
+                    ...(value.audioCodec === 'none' ? { audioCodec: 'mp3', audioBitrateKbps: 256 } : {}),
+                  })
+                : set({ audioOnly: false, ...videoPatch(codec) })
             }
           />
+          {!value.audioOnly &&
+            (byBitrate ? (
+              <SliderNumber
+                stacked
+                label={modeButton}
+                unit="кбит/с"
+                value={value.bitrateKbps}
+                min={range.min}
+                max={range.max}
+                step={range.step}
+                reset={bitrateNormal(value.videoCodec, frame)}
+                marks={bitrateMarks(value.videoCodec, frame)}
+                // Набрать число можно и за пределами шкалы: шкала — подсказка,
+                // а не предел. Ограничение только то, что примет сервер.
+                entryLimits={[1, 200000]}
+                onChange={(bitrate) => {
+                  const bitrateKbps = Math.max(1, Math.round(bitrate))
+                  setLast((was) => ({ ...was, bitrate: bitrateKbps }))
+                  set({ bitrateKbps })
+                }}
+              />
+            ) : (
+              <SliderNumber
+                stacked
+                label={modeButton}
+                // Число качества у кодека — его и показываем, и набирают его же:
+                // меньше число — лучше картинка. Слово («низкое») ничего не
+                // говорило, и вписать нужное было нельзя.
+                unit="crf"
+                shown={{ to: flip, from: flip }}
+                entryLimits={[flip(value.videoCodec === 'av1_svt' ? 63 : 51), flip(0)]}
+                value={flip(value.crf)}
+                min={scale.best}
+                max={scale.worst}
+                reset={flip(scale.marks[2].crf)}
+                marks={scale.marks.map((mark) => ({ value: flip(mark.crf), label: mark.label, hint: mark.hint }))}
+                onChange={(position) => {
+                  const crf = Math.round(flip(position))
+                  setLast((was) => ({ ...was, crf }))
+                  set({ crf })
+                }}
+              />
+            ))}
+          {!value.audioOnly && (
+            <div className="flex gap-2">
+              <Choice
+                label="Скорость"
+                hint="Сколько кодировщик старается. На само видео (длину, скорость воспроизведения) не влияет: медленнее — дольше ждать, но файл чуть лучше"
+                value={value.speedPreset}
+                options={speedOptions(value.videoCodec)}
+                onChange={(speedPreset) => set({ speedPreset })}
+              />
+              <Choice
+                label="Контейнер"
+                hint="Формат файла — «коробка», в которую кладутся видео и звук. Если не знаете, что выбрать, — MP4"
+                value={value.container}
+                options={CONTAINERS}
+                onChange={(container) =>
+                  set({
+                    container,
+                    // В WebM кладутся только AV1 и Opus: чужие кодеки меняем сами,
+                    // а кнопки их выключены, пока выбран WebM.
+                    ...(container === 'webm' && value.videoCodec !== 'av1_svt' ? videoPatch('av1_svt') : {}),
+                    ...(container === 'webm' && !webmAudio(value.audioCodec)
+                      ? { audioCodec: 'opus', audioBitrateKbps: AUDIO_CODECS[0].normal }
+                      : {}),
+                  })
+                }
+              />
+            </div>
+          )}
         </div>
-      )}
 
-      <span className="label pt-1">Звук</span>
-      <Segmented
-        columns={value.audioOnly ? 4 : 5}
-        value={sound.value}
-        options={AUDIO_CODECS.filter((item) => !value.audioOnly || item.value !== 'none').map((item) => ({
-          value: item.value,
-          label: item.label,
-          title: item.title,
-          disabled: webm && !webmAudio(item.value),
-        }))}
-        onChange={(audioCodec) => {
-          const next = AUDIO_CODECS.find((item) => item.value === audioCodec)!
-          set({ audioCodec, ...(next.normal ? { audioBitrateKbps: next.normal } : {}) })
-        }}
-      />
-      {sound.max > 0 && (
-        <SliderNumber
-          stacked
-          label="Битрейт звука"
-          unit="кбит/с"
-          value={value.audioBitrateKbps}
-          min={sound.min}
-          max={sound.max}
-          step={8}
-          reset={sound.normal}
-          marks={sound.marks}
-          entryLimits={[1, sound.max]}
-          onChange={(audioBitrateKbps) => set({ audioBitrateKbps: Math.max(1, Math.round(audioBitrateKbps)) })}
-        />
-      )}
+        <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+          <span className="label">Звук</span>
+          <Segmented
+            fit
+            columns={value.audioOnly ? 4 : 5}
+            value={sound.value}
+            options={AUDIO_CODECS.filter((item) => !value.audioOnly || item.value !== 'none').map((item) => ({
+              value: item.value,
+              label: item.label,
+              title: item.title,
+              disabled: webm && !webmAudio(item.value),
+            }))}
+            onChange={(audioCodec) => {
+              const next = AUDIO_CODECS.find((item) => item.value === audioCodec)!
+              set({ audioCodec, ...(next.normal ? { audioBitrateKbps: next.normal } : {}) })
+            }}
+          />
+          {sound.max > 0 && (
+            <SliderNumber
+              stacked
+              label="Битрейт звука"
+              unit="кбит/с"
+              value={value.audioBitrateKbps}
+              min={sound.min}
+              max={sound.max}
+              step={8}
+              reset={sound.normal}
+              marks={sound.marks}
+              entryLimits={[1, sound.max]}
+              onChange={(audioBitrateKbps) => set({ audioBitrateKbps: Math.max(1, Math.round(audioBitrateKbps)) })}
+            />
+          )}
+        </div>
+      </div>
     </Section>
 
     {/* Видеокарта и выравнивание — не про набор, а про сборку вообще: наборы
@@ -632,7 +640,7 @@ export function ComposeRenderPanel({
         />
       }
     >
-      <div className="space-y-1">
+      <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
         {!value.audioOnly && (
           <Toggle
             checked={value.useGpu}

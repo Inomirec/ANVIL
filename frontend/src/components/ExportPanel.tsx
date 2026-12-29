@@ -289,11 +289,12 @@ export function ExportPanel({
   const audioExternals =
     !isAudio && !gif && tracksChoice.audioMode === 'embed' ? tracksChoice.audioExternals : []
   const audioCut =
-    !isAudio && !gif && keptBuiltInAudio.length === 0 && audioExternals.length === 0
-  // Есть ли звук у самого файла (или добавляется внешний): при «Вырезать» блок
-  // настроек звука не исчезает, а затемняется и блокируется, чтобы панель не прыгала.
+    Boolean(file) && !isAudio && !gif && keptBuiltInAudio.length === 0 && audioExternals.length === 0
+  // Есть ли звук у самого файла (или добавляется внешний): когда файл ещё не
+  // выбран, показываем полную панель со звуком, чтобы колонка не казалась пустой;
+  // при «Вырезать» блок настроек звука затемняется, не прыгая по высоте.
   const fileHasAudio = Boolean(
-    isAudio || allBuiltInAudio.length > 0 || file?.media?.hasAudio || audioExternals.length > 0,
+    !file || isAudio || allBuiltInAudio.length > 0 || file?.media?.hasAudio || audioExternals.length > 0,
   )
   const hasAnyAudio = Boolean(isAudio || (!audioCut && fileHasAudio))
   const fileHasMultichannel = Boolean(
@@ -850,12 +851,12 @@ export function ExportPanel({
           </div>
         )}
 
-        {!gif && file && (
+        {!gif && (
           <TracksSection
-            media={isAudio && file.media ? { ...file.media, subtitleTracks: [] } : file.media}
-            nearby={isAudio ? [] : file.nearbySubtitles}
-            nearbyAudio={isAudio ? [] : file.nearbyAudio}
-            folder={file.folder}
+            media={isAudio && file?.media ? { ...file.media, subtitleTracks: [] } : file?.media}
+            nearby={isAudio ? [] : file?.nearbySubtitles}
+            nearbyAudio={isAudio ? [] : file?.nearbyAudio}
+            folder={file?.folder}
             isAudio={isAudio}
             streamCopy={streamCopy}
             value={tracksChoice}
