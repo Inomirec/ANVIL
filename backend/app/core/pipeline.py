@@ -64,7 +64,12 @@ async def _write_subtitles(ctx: JobContext, request: ExportRequest, info, stem: 
     stem.parent.mkdir(parents=True, exist_ok=True)
     args = encode.subtitle_command(request, info, outputs)
     ctx.log("$ " + encode.to_display_string(args))
-    await run_ffmpeg(ctx, args, total_duration=None, label="Субтитры")
+    try:
+        await run_ffmpeg(ctx, args, total_duration=None, label="Субтитры")
+    except BaseException:
+        for _, path, _ in outputs:
+            await _unlink_retry(path)
+        raise
     written = [path for _, path, _ in outputs if path.exists()]
     ctx.meta(subtitleFiles=[str(path) for path in written])
     return written
@@ -208,6 +213,7 @@ def submit_export(request: ExportRequest) -> Job:
                 written: list[Path] = []
                 for idx, raw_target in targets:
                     target = fsutil.unique_path(raw_target, reserve=True)
+                    ctx.job.output = str(target)
                     try:
                         args = encode.audio_extract_command(request, target, info, track=idx)
                         await run_ffmpeg(
@@ -215,6 +221,9 @@ def submit_export(request: ExportRequest) -> Job:
                             label="Извлечение звука", stall_timeout=90.0, stall_mode="copy",
                         )
                         written.append(target)
+                    except BaseException:
+                        await _unlink_retry(target)
+                        raise
                     finally:
                         fsutil.release_path(target)
                 sub_written: list[Path] = []

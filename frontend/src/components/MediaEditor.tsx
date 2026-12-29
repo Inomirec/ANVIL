@@ -198,6 +198,7 @@ export function MediaEditor({
   const altNonceRef = useRef(0)
   const altStreamStartRef = useRef(0)
   const altSeekTimerRef = useRef<number | null>(null)
+  const altResumeGuardRef = useRef<number | null>(null)
   const lastAltSyncRef = useRef(0)
   const resumeAfterAltRef = useRef(false)
   const altCachedUrlRef = useRef<string | null>(null)
@@ -309,6 +310,27 @@ export function MediaEditor({
     el.load()
   }, [])
 
+  const clearAltResumeGuard = useCallback(() => {
+    if (altResumeGuardRef.current !== null) {
+      window.clearTimeout(altResumeGuardRef.current)
+      altResumeGuardRef.current = null
+    }
+  }, [])
+
+  const armAltResumeGuard = useCallback(() => {
+    clearAltResumeGuard()
+    // Страховка: если альтернативный поток не ответил (например, дорожка короче
+    // видео и уже кончилась на этой секунде), снимаем паузу, чтобы видео не висло.
+    altResumeGuardRef.current = window.setTimeout(() => {
+      altResumeGuardRef.current = null
+      setAltAudioLoading(false)
+      if (resumeAfterAltRef.current) {
+        resumeAfterAltRef.current = false
+        void mediaRef.current?.play().catch(() => {})
+      }
+    }, 1500)
+  }, [clearAltResumeGuard])
+
   const startAltStream = useCallback(
     (at: number, immediate = false, holdVideo = false) => {
       if (altSeekTimerRef.current !== null) {
@@ -326,6 +348,7 @@ export function MediaEditor({
           resumeAfterAltRef.current = true
           if (!videoEl.paused) videoEl.pause()
           videoEl.currentTime = start
+          armAltResumeGuard()
         }
         altStreamStartRef.current = start
         lastAltSyncRef.current = performance.now()
@@ -342,7 +365,7 @@ export function MediaEditor({
         altSeekTimerRef.current = window.setTimeout(launch, 220)
       }
     },
-    [abortAltElement],
+    [abortAltElement, armAltResumeGuard],
   )
 
   const stopAltStream = useCallback(() => {
@@ -350,11 +373,12 @@ export function MediaEditor({
       window.clearTimeout(altSeekTimerRef.current)
       altSeekTimerRef.current = null
     }
+    clearAltResumeGuard()
     resumeAfterAltRef.current = false
     abortAltElement()
     setAltStream(null)
     setAltAudioLoading(false)
-  }, [abortAltElement])
+  }, [abortAltElement, clearAltResumeGuard])
 
   // При смене файла сбрасываем состояние плеера, но не трогаем метки:
   // ими управляет родитель, который сам обнуляет их при выборе другого файла.
@@ -658,6 +682,7 @@ export function MediaEditor({
     const sid = playerSidRef.current
     return () => {
       if (altSeekTimerRef.current !== null) window.clearTimeout(altSeekTimerRef.current)
+      if (altResumeGuardRef.current !== null) window.clearTimeout(altResumeGuardRef.current)
       void api.stopAudioStream(sid).catch(() => {})
     }
   }, [])
@@ -1194,11 +1219,14 @@ export function MediaEditor({
               if (altCachedUrlRef.current) {
                 if (alt) {
                   alt.playbackRate = 1
-                  if (alt.readyState >= 1) {
-                    alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                  const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && videoEl.currentTime >= alt.duration - 0.05
+                  if (!pastEnd) {
+                    if (alt.readyState >= 1) {
+                      alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                    }
+                    applyFades(videoEl, videoEl.currentTime)
+                    void alt.play().catch(() => {})
                   }
-                  applyFades(videoEl, videoEl.currentTime)
-                  void alt.play().catch(() => {})
                 }
                 return
               }
@@ -1240,25 +1268,34 @@ export function MediaEditor({
                 applyFades(videoEl, videoEl.currentTime)
               }}
               onCanPlay={(event) => {
+                clearAltResumeGuard()
                 setAltAudioLoading(false)
                 const videoEl = mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
                 alt.playbackRate = 1
                 applyFades(videoEl, videoEl.currentTime)
+                const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && videoEl.currentTime >= alt.duration - 0.05
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
-                  alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
-                  void alt.play().catch(() => {})
+                  if (!pastEnd) {
+                    alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                    void alt.play().catch(() => {})
+                  }
                   void videoEl.play().catch(() => {})
-                } else if (!videoEl.paused && alt.paused) {
+                } else if (!videoEl.paused && alt.paused && !pastEnd) {
                   alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
                   void alt.play().catch(() => {})
                 }
               }}
               onError={() => {
+                clearAltResumeGuard()
                 setAltAudioLoading(false)
                 setAltCachedUrl(null)
+                if (resumeAfterAltRef.current) {
+                  resumeAfterAltRef.current = false
+                  void mediaRef.current?.play().catch(() => {})
+                }
               }}
             />
           )}
@@ -1269,6 +1306,7 @@ export function MediaEditor({
               src={audioStreamUrl(file.path, audioTrack, altStream.start, altStream.nonce, playerSidRef.current, stamp)}
               preload="auto"
               onCanPlay={(event) => {
+                clearAltResumeGuard()
                 setAltAudioLoading(false)
                 const videoEl = mediaRef.current
                 const alt = event.currentTarget
@@ -1284,7 +1322,16 @@ export function MediaEditor({
                   void alt.play().catch(() => {})
                 }
               }}
+              onEnded={() => {
+                clearAltResumeGuard()
+                setAltAudioLoading(false)
+                if (resumeAfterAltRef.current) {
+                  resumeAfterAltRef.current = false
+                  void mediaRef.current?.play().catch(() => {})
+                }
+              }}
               onError={() => {
+                clearAltResumeGuard()
                 setAltAudioLoading(false)
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
