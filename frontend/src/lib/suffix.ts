@@ -18,9 +18,12 @@ const PRESET_WORDS: Record<string, string> = {
   mp3_192_compat: 'баланс',
 }
 
-export function outputSuffix(presetId?: string | null, own = ''): string {
+export function outputSuffix(presetId?: string | null, own = '', cutting = false): string {
   // Подчёркивания по краям человек мог поставить сам — двойных не нужно.
   const tag = own.replace(/^_+|_+$/g, '') || 'anvil'
+  // Для «Без сжатия» приписку «без_сжатия» ставим только при обрезке; при
+  // смене контейнера или вшивке/вырезке дорожек достаточно базового тега.
+  if (presetId === 'stream_copy' && !cutting) return `_${tag}`
   const word = presetId ? PRESET_WORDS[presetId] : undefined
   return word ? `_${tag}_${word}` : `_${tag}`
 }

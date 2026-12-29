@@ -50,6 +50,7 @@ const LAYOUT_TITLE: Record<Layout, string> = {
 function FileName({ name, className }: { name: string; className: string }) {
   return (
     <p
+      data-always-tip=""
       className={`truncate ${className}`}
       onMouseEnter={(event) => {
         const element = event.currentTarget

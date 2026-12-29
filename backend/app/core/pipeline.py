@@ -34,6 +34,33 @@ from .probe import probe
 
 # --- экспорт / сжатие ---------------------------------------------------
 
+def _merge_suffix(source_stem: str, suffix: str) -> str:
+    """Аккуратно добавляет приписку к имени, не плодя ``_anvil_anvil``.
+
+    Если в имени исходника уже есть наша приписка (``_anvil`` или
+    ``_anvil_экономия``):
+    - при простой приписке ``_anvil`` (смена контейнера, вшивка дорожек без
+      обрезки, ручные настройки) дубль не дописывается — остаётся прежнее имя,
+      а при совпадении ``unique_path`` аккуратно добавит `` (2)``;
+    - при новом пресете (``_anvil_баланс``) старый хвост заменяется новым.
+    """
+    if not suffix:
+        return source_stem
+    m_suf = re.fullmatch(r"_([^_]+)(?:_(.+))?", suffix)
+    if not m_suf:
+        return f"{source_stem}{suffix}"
+    tag = m_suf.group(1)
+    new_word = m_suf.group(2) or ""
+    # Снимаем хвост копии вроде « (2)», чтобы не выходило «_anvil (2) (2)».
+    cleaned = re.sub(r"\s*\(\d+\)$", "", source_stem).rstrip()
+    pat = re.compile(rf"_{re.escape(tag)}(?:_[^\\/]+)?$", re.IGNORECASE)
+    if pat.search(cleaned):
+        if not new_word:
+            return cleaned
+        return pat.sub(suffix, cleaned, count=1)
+    return f"{source_stem}{suffix}"
+
+
 def resolve_output(request: ExportRequest, extension: str, *, reserve: bool = False) -> Path:
     """Имя для результата. ``reserve`` занимает его за этой задачей."""
     source = Path(request.source)
@@ -42,10 +69,10 @@ def resolve_output(request: ExportRequest, extension: str, *, reserve: bool = Fa
         if request.output_dir
         else fsutil.default_output_dir(source, request.kind)
     )
-    stem = request.output_name or f"{source.stem}{request.suffix}"
+    stem = request.output_name or _merge_suffix(source.stem, request.suffix)
     stem = fsutil.sanitize_name(stem, fallback=source.stem or "output")
     candidate = directory / f"{stem}{extension}"
-    if candidate.resolve() == source.resolve():
+    if request.overwrite and candidate.resolve() == source.resolve():
         candidate = directory / f"{stem}_1{extension}"
     return fsutil.unique_path(candidate, overwrite=request.overwrite, reserve=reserve)
 

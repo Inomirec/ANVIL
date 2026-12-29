@@ -253,8 +253,15 @@ export function MediaEditor({
   }, [zoom.transform])
   // Сетка поверх ролика — как в монтаже, со своим запомненным выбором.
   const grid = useGridChoice('sgh.mediaGrid')
-  // Где лежит сам ролик в окне: сетка ложится ровно на него, а не на всё
-  // поле вокруг.
+  // Для отдельного аудиофайла редкого формата (.eac3, .ac3, .dts, .mka, .wma)
+  // браузер не умеет играть его напрямую — готовим перематываемый кэш .m4a.
+  const [standaloneFallback, setStandaloneFallback] = useState(false)
+  const [standaloneAudioUrl, setStandaloneAudioUrl] = useState<string | null>(null)
+  const [standaloneAudioLoading, setStandaloneAudioLoading] = useState(false)
+  // Вписанный размер кадра под сцену: мелкие ролики (360p/144p) на 100% масштабе
+  // занимают ту же площадь, что и HD, а не рисуются крошечным квадратиком.
+  const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null)
+  const [naturalAspect, setNaturalAspect] = useState<number | null>(null)
   const [videoBox, setVideoBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const measureVideo = useCallback(() => {
     const element = mediaRef.current
@@ -265,7 +272,40 @@ export function MediaEditor({
       width: element.offsetWidth,
       height: element.offsetHeight,
     })
+    if (jassubRef.current) void jassubRef.current.resize(true).catch(() => {})
   }, [])
+  useEffect(() => {
+    if (!isVideo) {
+      setFitSize(null)
+      return
+    }
+    const shell = zoom.shell.current
+    const aspect =
+      naturalAspect ??
+      (file.media?.width && file.media?.height ? file.media.width / file.media.height : null)
+    if (!shell || !aspect || aspect <= 0) {
+      setFitSize(null)
+      return
+    }
+    const updateFit = () => {
+      // Отступы сцены: p-4 (16px по краям) и pt-11 (44px сверху под плашку).
+      const availW = Math.max(120, shell.clientWidth - 32)
+      const availH = Math.max(100, shell.clientHeight - 60)
+      if (availW / availH > aspect) {
+        setFitSize({ width: Math.round(availH * aspect), height: Math.round(availH) })
+      } else {
+        setFitSize({ width: Math.round(availW), height: Math.round(availW / aspect) })
+      }
+    }
+    updateFit()
+    const watch = new ResizeObserver(updateFit)
+    watch.observe(shell)
+    window.addEventListener('resize', updateFit)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('resize', updateFit)
+    }
+  }, [isVideo, zoom.shell, naturalAspect, file.media?.width, file.media?.height, file.path])
   useEffect(() => {
     const element = mediaRef.current
     if (!isVideo || !element) return
@@ -277,7 +317,7 @@ export function MediaEditor({
       watch.disconnect()
       window.removeEventListener('resize', measureVideo)
     }
-  }, [isVideo, file.path, measureVideo])
+  }, [isVideo, file.path, fitSize, measureVideo])
 
   /**
    * Метки должны существовать сразу, а не появляться после нажатия I/O:
@@ -383,6 +423,12 @@ export function MediaEditor({
   // При смене файла сбрасываем состояние плеера, но не трогаем метки:
   // ими управляет родитель, который сам обнуляет их при выборе другого файла.
   const stamp = fileStamp(file)
+  const needsStandaloneCache =
+    !isVideo &&
+    (standaloneFallback ||
+      ['eac3', 'ac3', 'dts', 'mka', 'wma'].includes((file.ext ?? '').toLowerCase()) ||
+      Boolean(file.media?.audioCodec && !isLikelyNativeAudioCodec(file.media.audioCodec)))
+
   useEffect(() => {
     setTime(0)
     setPlaying(false)
@@ -391,6 +437,10 @@ export function MediaEditor({
     setMetadataReady(false)
     setNativeTrackMap(null)
     setAltCachedUrl(null)
+    setStandaloneFallback(false)
+    setStandaloneAudioUrl(null)
+    setStandaloneAudioLoading(false)
+    setNaturalAspect(null)
     setPlayerSub(null)
     setLastPlayerSub(null)
     stopAltStream()
@@ -404,6 +454,52 @@ export function MediaEditor({
     setDuration(total)
     ensureTrimRef.current(total)
   }, [file.path, stamp, file.media?.duration, stopAltStream])
+
+  // Отдельный аудиофайл редкого формата (.eac3/.ac3/.dts/.mka/.wma):
+  // один раз готовим перематываемый .m4a в кэше, чтобы он играл и перематывался в плеере.
+  useEffect(() => {
+    if (!needsStandaloneCache) {
+      setStandaloneAudioUrl(null)
+      setStandaloneAudioLoading(false)
+      return
+    }
+    let cancelled = false
+    let pollTimer: number | null = null
+    const controller = new AbortController()
+    const sid = playerSidRef.current
+    setError(null)
+    setStandaloneAudioLoading(true)
+
+    const poll = async () => {
+      try {
+        const res = await api.prepareAudioTrack(file.path, 0, sid, controller.signal)
+        if (cancelled) return
+        if (res.state === 'ready' && res.url) {
+          setStandaloneAudioUrl(res.url)
+          setStandaloneAudioLoading(false)
+          return
+        }
+        if (res.state === 'working') {
+          pollTimer = window.setTimeout(() => void poll(), 500)
+          return
+        }
+        setStandaloneAudioLoading(false)
+        setError(UNPLAYABLE)
+      } catch {
+        if (!cancelled) {
+          setStandaloneAudioLoading(false)
+          setError(UNPLAYABLE)
+        }
+      }
+    }
+
+    void poll()
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (pollTimer !== null) window.clearTimeout(pollTimer)
+    }
+  }, [needsStandaloneCache, file.path, stamp])
 
   // Если сведения ffprobe пришли чуть позже onLoadedMetadata — пересчитываем карту дорожек.
   useEffect(() => {
@@ -1200,12 +1296,18 @@ export function MediaEditor({
             className="max-h-full max-w-full bg-black shadow-xl ring-1 ring-line"
             // Затухание картинки — потемнением самого кадра: вуаль поверх
             // всего окна закрасила бы и поле вокруг.
-            style={{ transform: zoom.transform }}
+            style={{
+              ...(fitSize ? { width: fitSize.width, height: fitSize.height } : {}),
+              transform: zoom.transform,
+            }}
             onLoadedMetadata={(event) => {
               const videoEl = event.currentTarget
               const total = videoEl.duration || 0
               setDuration(total)
               ensureTrim(total)
+              if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+                setNaturalAspect(videoEl.videoWidth / videoEl.videoHeight)
+              }
               measureVideo()
               setNativeTrackMap(mapNativeAudioTracks(videoEl, builtInAudioTracks))
               setMetadataReady(true)
@@ -1348,22 +1450,35 @@ export function MediaEditor({
                 playing ? 'animate-pulse-soft' : ''
               }`}
             >
-              <Volume2 size={40} className="text-accent-soft" />
+              {standaloneAudioLoading ? (
+                <Spinner size={32} />
+              ) : (
+                <Volume2 size={40} className="text-accent-soft" />
+              )}
             </div>
             <p className="max-w-full truncate text-center text-[14px] text-ink-dim">{file.name}</p>
-            <audio
-              ref={mediaRef as React.RefObject<HTMLAudioElement>}
-              src={mediaUrl(file.path, stamp)}
-              onLoadedMetadata={(event) => {
-                const total = event.currentTarget.duration || 0
-                setDuration(total)
-                ensureTrim(total)
-              }}
-              onTimeUpdate={onTimeUpdate}
-              onPlay={() => setPlaying(true)}
-              onPause={() => setPlaying(false)}
-              onError={() => setError(UNPLAYABLE)}
-            />
+            {(!needsStandaloneCache || standaloneAudioUrl) && (
+              <audio
+                key={standaloneAudioUrl ?? `${file.path}:${stamp}`}
+                ref={mediaRef as React.RefObject<HTMLAudioElement>}
+                src={standaloneAudioUrl ?? mediaUrl(file.path, stamp)}
+                onLoadedMetadata={(event) => {
+                  const total = event.currentTarget.duration || 0
+                  setDuration(total)
+                  ensureTrim(total)
+                }}
+                onTimeUpdate={onTimeUpdate}
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onError={() => {
+                  if (!needsStandaloneCache) {
+                    setStandaloneFallback(true)
+                  } else {
+                    setError(UNPLAYABLE)
+                  }
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -1526,10 +1641,10 @@ function FitLine({ variants, className, warn }: { variants: string[]; className:
       className={`absolute top-2.5 z-10 flex items-center overflow-hidden whitespace-nowrap text-[11px] text-ink-faint ${className}`}
     >
       {warn && text.endsWith('без звука') ? (
-        <>
+        <span className="truncate">
           {text.slice(0, -'без звука'.length)}
           <span className="text-warn">без звука</span>
-        </>
+        </span>
       ) : (
         text
       )}

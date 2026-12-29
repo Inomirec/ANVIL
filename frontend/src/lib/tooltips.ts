@@ -44,6 +44,10 @@ function absorbTree(root: ParentNode): void {
   root.querySelectorAll?.('[title]').forEach(absorbTitle)
 }
 
+function isAlwaysShown(el: Element | null): boolean {
+  return Boolean(el && el.hasAttribute('data-always-tip'))
+}
+
 export function installTooltips(): () => void {
   const tip = document.createElement('div')
   tip.className = 'sgh-tip'
@@ -72,7 +76,7 @@ export function installTooltips(): () => void {
         if (rec.target.hasAttribute('title')) {
           absorbTitle(rec.target)
           // Если текст обновился у активной подсказки — обновляем и её.
-          if (enabled && rec.target === owner && tip.classList.contains('sgh-tip-on')) {
+          if ((enabled || isAlwaysShown(rec.target)) && rec.target === owner && tip.classList.contains('sgh-tip-on')) {
             const fresh = (rec.target as HTMLElement).dataset.tip
             if (fresh) tip.textContent = fresh
             else release()
@@ -93,7 +97,7 @@ export function installTooltips(): () => void {
   })
 
   const place = () => {
-    if (!owner || !enabled) return
+    if (!owner || (!enabled && !isAlwaysShown(owner))) return
     const text = owner.dataset.tip
     if (!text) return
     tip.textContent = text
@@ -118,7 +122,7 @@ export function installTooltips(): () => void {
     release()
     if (!target) return
     if (target.hasAttribute('title')) absorbTitle(target)
-    if (!enabled) return
+    if (!enabled && !isAlwaysShown(target)) return
     const text = target.dataset.tip
     if (!text) return
     owner = target

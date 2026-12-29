@@ -15,7 +15,7 @@ VIDEO_EXT = {
 }
 AUDIO_EXT = {
     ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".oga", ".flac", ".wav",
-    ".wma", ".aiff", ".alac", ".weba",
+    ".wma", ".aiff", ".alac", ".weba", ".eac3", ".ac3", ".dts", ".mka",
 }
 IMAGE_EXT = {
     ".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".bmp", ".tif",
@@ -37,6 +37,7 @@ MIME_TYPES = {
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
     ".opus": "audio/ogg", ".ogg": "audio/ogg", ".oga": "audio/ogg",
     ".flac": "audio/flac", ".wav": "audio/wav", ".weba": "audio/webm",
+    ".eac3": "audio/eac3", ".ac3": "audio/ac3", ".dts": "audio/vnd.dts", ".mka": "audio/x-matroska",
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif",
     ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff",

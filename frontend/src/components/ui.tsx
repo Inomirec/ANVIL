@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, MoreHorizontal, Search, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, ChevronsLeftRight, MoreHorizontal, Search, X, type LucideIcon } from 'lucide-react'
 
 /* Мелкие переиспользуемые элементы интерфейса. */
 
@@ -630,6 +630,7 @@ export function Dropdown<T extends string>({
   className?: string
 }) {
   const [open, setOpen] = useState(false)
+  const [wide, setWide] = useState(false)
   const [query, setQuery] = useState('')
   const queryRef = useRef('')
   queryRef.current = query
@@ -641,6 +642,7 @@ export function Dropdown<T extends string>({
   useEffect(() => {
     if (!open) {
       setQuery('')
+      setWide(false)
       return
     }
     if (searchable) {
@@ -663,7 +665,7 @@ export function Dropdown<T extends string>({
         Math.min(from.bottom + 4, window.innerHeight - size.height - gap),
       ),
     })
-  }, [open, align])
+  }, [open, align, wide])
 
   useEffect(() => {
     if (!open) return
@@ -716,7 +718,11 @@ export function Dropdown<T extends string>({
       {open && createPortal(
         <div
           ref={list}
-          className="fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] min-w-[150px] max-w-[min(340px,calc(100vw-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl"
+          className={`fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl ${
+            wide
+              ? 'w-max min-w-[260px] max-w-[min(780px,calc(100vw-24px))]'
+              : 'min-w-[150px] max-w-[min(340px,calc(100vw-16px))]'
+          }`}
           style={place}
           // Нажатия по списку не всплывают к окну, рядом с которым он открыт.
           onPointerDown={(event) => event.stopPropagation()}
@@ -748,6 +754,19 @@ export function Dropdown<T extends string>({
                   <X size={11} />
                 </button>
               )}
+              <button
+                type="button"
+                data-always-tip=""
+                title={wide ? 'Свернуть список по ширине' : 'Развернуть список по ширине'}
+                onClick={() => setWide((was) => !was)}
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors ${
+                  wide
+                    ? 'bg-accent/20 text-accent-soft'
+                    : 'text-ink-faint hover:bg-surface-3 hover:text-ink'
+                }`}
+              >
+                <ChevronsLeftRight size={12} />
+              </button>
             </div>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto p-1">
@@ -758,6 +777,7 @@ export function Dropdown<T extends string>({
                 <button
                   key={item.value}
                   type="button"
+                  data-always-tip={searchable ? '' : undefined}
                   title={item.title ?? item.label}
                   disabled={item.disabled}
                   onMouseDown={(event) => event.stopPropagation()}
@@ -775,7 +795,7 @@ export function Dropdown<T extends string>({
                     {item.value === value && <Check size={12} />}
                   </span>
                   {item.preview}
-                  <span className="flex-1 truncate">{item.label}</span>
+                  <span className={wide ? 'flex-1 whitespace-nowrap' : 'flex-1 truncate'}>{item.label}</span>
                   {item.hint && (
                     <span className="shrink-0 font-mono text-[10px] text-ink-faint">{item.hint}</span>
                   )}
@@ -831,6 +851,7 @@ export function MultiDropdown({
   className?: string
 }) {
   const [open, setOpen] = useState(false)
+  const [wide, setWide] = useState(false)
   const [query, setQuery] = useState('')
   const queryRef = useRef('')
   queryRef.current = query
@@ -842,6 +863,7 @@ export function MultiDropdown({
   useEffect(() => {
     if (!open) {
       setQuery('')
+      setWide(false)
       return
     }
     if (searchable) {
@@ -864,7 +886,7 @@ export function MultiDropdown({
         Math.min(from.bottom + 4, window.innerHeight - size.height - gap),
       ),
     })
-  }, [open, align])
+  }, [open, align, wide])
 
   useEffect(() => {
     if (!open) return
@@ -904,6 +926,7 @@ export function MultiDropdown({
       <button
         ref={trigger}
         type="button"
+        data-always-tip=""
         title={title}
         onClick={() => setOpen((was) => !was)}
         className={className}
@@ -913,7 +936,11 @@ export function MultiDropdown({
       {open && createPortal(
         <div
           ref={list}
-          className="fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] min-w-[200px] max-w-[min(340px,calc(100vw-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl"
+          className={`fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl ${
+            wide
+              ? 'w-max min-w-[260px] max-w-[min(780px,calc(100vw-24px))]'
+              : 'min-w-[200px] max-w-[min(340px,calc(100vw-16px))]'
+          }`}
           style={place}
           onPointerDown={(event) => event.stopPropagation()}
         >
@@ -944,6 +971,19 @@ export function MultiDropdown({
                   <X size={11} />
                 </button>
               )}
+              <button
+                type="button"
+                data-always-tip=""
+                title={wide ? 'Свернуть список по ширине' : 'Развернуть список по ширине'}
+                onClick={() => setWide((was) => !was)}
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors ${
+                  wide
+                    ? 'bg-accent/20 text-accent-soft'
+                    : 'text-ink-faint hover:bg-surface-3 hover:text-ink'
+                }`}
+              >
+                <ChevronsLeftRight size={12} />
+              </button>
             </div>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto p-1">
@@ -955,6 +995,7 @@ export function MultiDropdown({
                   {!filtering && item.separatorBefore && <div className="my-1 border-t border-line-soft" />}
                   <button
                     type="button"
+                    data-always-tip=""
                     title={item.title ?? item.label}
                     disabled={item.disabled}
                     onMouseDown={(event) => event.stopPropagation()}
@@ -983,7 +1024,9 @@ export function MultiDropdown({
                         <Check size={10} strokeWidth={3} />
                       </span>
                     )}
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    <span className={wide ? 'min-w-0 flex-1 whitespace-nowrap' : 'min-w-0 flex-1 truncate'}>
+                      {item.label}
+                    </span>
                   </button>
                 </div>
               ))

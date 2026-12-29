@@ -336,6 +336,16 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             check("подхватываются шрифты из любых подпапок до 2 уровней",
                   any("AnyFont.ttf" in u for u in fnt_urls), str(fnt_urls))
 
+            # Новые аудиоформаты и аккуратное слияние приписок (_anvil_anvil).
+            from app.core import fsutil as _fsutil, pipeline as _pipeline
+            check(".eac3/.ac3/.dts/.mka распознаются как аудио",
+                  all(_fsutil.media_kind(f"track{ext}") == "audio" for ext in (".eac3", ".ac3", ".dts", ".mka")))
+            check("приписка _anvil не дублируется при повторной обработке",
+                  _pipeline._merge_suffix("серия_anvil", "_anvil") == "серия_anvil"
+                  and _pipeline._merge_suffix("серия_anvil (2)", "_anvil") == "серия_anvil"
+                  and _pipeline._merge_suffix("серия_anvil_экономия", "_anvil") == "серия_anvil_экономия"
+                  and _pipeline._merge_suffix("серия_anvil_экономия", "_anvil_баланс") == "серия_anvil_баланс")
+
         if "encode" in groups:
             _server_encode_checks(server, media)
 

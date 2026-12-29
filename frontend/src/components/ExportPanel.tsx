@@ -68,6 +68,17 @@ const DEFAULT_AUDIO: AudioOptions = {
  * Звук: кодек и битрейт под готовыми наборами. Подписи шкалы — у каждого
  * кодека свои: 96 кбит/с у Opus — обычный выбор, а у MP3 — уже слышно.
  */
+const AUDIO_MARK_HINTS = {
+  L: 'Low — экономно: голос звучит разборчиво, файл минимального веса',
+  M: 'Medium — стандарт: и речь, и музыка звучат чисто при небольшом весе',
+  H: 'High — высокое качество: музыка звучит чисто даже в хороших наушниках',
+}
+const audioMarks = (low: number, mid: number, high: number) => [
+  { value: low, label: 'L', hint: AUDIO_MARK_HINTS.L },
+  { value: mid, label: 'M', hint: AUDIO_MARK_HINTS.M },
+  { value: high, label: 'H', hint: AUDIO_MARK_HINTS.H },
+]
+
 const AUDIO_CODECS: {
   value: string
   label: string
@@ -75,22 +86,22 @@ const AUDIO_CODECS: {
   min: number
   max: number
   normal: number
-  marks: { value: number; label: string }[]
+  marks: { value: number; label: string; hint?: string }[]
 }[] = [
   {
     value: 'opus', label: 'Opus', title: 'Лучше всех звучит на малом весе',
     min: 32, max: 256, normal: 96,
-    marks: [{ value: 48, label: 'речь' }, { value: 96, label: 'обычно' }, { value: 128, label: 'музыка' }, { value: 192, label: 'отлично' }],
+    marks: audioMarks(64, 128, 192),
   },
   {
     value: 'aac', label: 'AAC', title: 'Читается почти везде, весит чуть больше Opus',
     min: 64, max: 320, normal: 128,
-    marks: [{ value: 96, label: 'речь' }, { value: 128, label: 'обычно' }, { value: 192, label: 'музыка' }, { value: 256, label: 'отлично' }],
+    marks: audioMarks(96, 160, 256),
   },
   {
     value: 'mp3', label: 'MP3', title: 'Играет везде, даже в старом',
     min: 96, max: 320, normal: 192,
-    marks: [{ value: 128, label: 'речь' }, { value: 192, label: 'обычно' }, { value: 256, label: 'музыка' }, { value: 320, label: 'максимум' }],
+    marks: audioMarks(128, 192, 256),
   },
   {
     value: 'flac', label: 'FLAC', title: 'Без потерь: для архива — весит в разы больше',
@@ -246,6 +257,12 @@ export function ExportPanel({
           ? { audioPreset: preset.id }
           : { videoPreset: preset.id },
     )
+    if (preset.options.stream_copy) {
+      // «Без сжатия» не сбрасывает прежние ручные настройки кодеков и качества:
+      // они просто затемняются, а при возврате на другой пресет остаются как были.
+      setStreamCopy(true)
+      return
+    }
     if (preset.options.video) {
       // Разрешение выбирает человек отдельно — пресет отвечает только за силу
       // сжатия, поэтому его max_height мы не подхватываем.
@@ -254,9 +271,7 @@ export function ExportPanel({
         ...preset.options.video,
         // Разрешение и выбор «процессор или видеокарта» человек делает сам —
         // пресет отвечает только за силу сжатия.
-        max_height: preset.options.stream_copy
-          ? 0
-          : (preset.options.video?.max_height === 0 ? 0 : current.max_height),
+        max_height: preset.options.video?.max_height === 0 ? 0 : current.max_height,
         use_gpu: current.use_gpu,
       } as VideoOptions))
     }
@@ -270,7 +285,7 @@ export function ExportPanel({
         stereo: current.stereo,
       } as AudioOptions))
     }
-    setStreamCopy(Boolean(preset.options.stream_copy))
+    setStreamCopy(false)
   }
 
   const activePreset = kindPresets.find((preset) => preset.id === presetId)
@@ -470,10 +485,11 @@ export function ExportPanel({
     // Затухания нарисованы на дорожках открытого файла — в пакет их не тащим.
     video: {
       ...video,
+      ...(streamCopy ? { codec: 'copy', max_height: 0, max_fps: 0 } : {}),
       container: shownContainer,
       // Без пересжатия скорость не нужна: видео и звук копируются как есть.
       ...(streamCopy ? {} : { speed_preset: speedOptions(video.codec)[speed].value }),
-      max_fps: fpsCap,
+      max_fps: streamCopy ? 0 : fpsCap,
       tonemap: hdrToSdr,
       normalize_range: normalizeRange,
       fade_in: withTrim ? fades.video.in : 0,
@@ -483,6 +499,7 @@ export function ExportPanel({
     },
     audio: {
       ...audio,
+      ...(streamCopy && !audioCut ? { codec: 'copy', loudnorm: false } : {}),
       ...(audioCut ? { codec: 'none' } : {}),
       external: null,
       externals: audioExternals,
@@ -504,7 +521,7 @@ export function ExportPanel({
     subtitles: subtitleRequest(),
     stream_copy: streamCopy,
     replace_original: deleteOriginal,
-    suffix: outputSuffix(activePreset?.id, fixedSuffix),
+    suffix: outputSuffix(activePreset?.id, fixedSuffix, withTrim && cutting),
     preset_label: activePreset?.label,
   })
 
@@ -1257,34 +1274,37 @@ function AudioCodecSection({
   const current = AUDIO_CODECS.find((item) => item.value === audio.codec) ?? AUDIO_CODECS[0]
   return (
     <Section
-      title="Кодек и битрейт"
+      title="Ручные настройки"
       id="export.audioCodec"
       summary={current.max ? `${current.label} · ${audio.bitrate_kbps} кбит/с` : current.label}
     >
-      <Segmented
-        columns={4}
-        value={current.value}
-        options={AUDIO_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
-        onChange={(value) => {
-          const next = AUDIO_CODECS.find((item) => item.value === value)!
-          onChange({ ...audio, codec: value, bitrate_kbps: next.normal || audio.bitrate_kbps })
-        }}
-      />
-      {current.max > 0 && (
-        <SliderNumber
-          stacked
-          label="Битрейт"
-          unit="кбит/с"
-          value={audio.bitrate_kbps}
-          min={current.min}
-          max={current.max}
-          step={8}
-          reset={current.normal}
-          marks={current.marks}
-          entryLimits={[1, current.max]}
-          onChange={(value) => onChange({ ...audio, bitrate_kbps: Math.max(1, Math.round(value)) })}
+      <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+        <Segmented
+          fit
+          columns={4}
+          value={current.value}
+          options={AUDIO_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
+          onChange={(value) => {
+            const next = AUDIO_CODECS.find((item) => item.value === value)!
+            onChange({ ...audio, codec: value, bitrate_kbps: next.normal || audio.bitrate_kbps })
+          }}
         />
-      )}
+        {current.max > 0 && (
+          <SliderNumber
+            stacked
+            label="Битрейт"
+            unit="кбит/с"
+            value={audio.bitrate_kbps}
+            min={current.min}
+            max={current.max}
+            step={8}
+            reset={current.normal}
+            marks={current.marks}
+            entryLimits={[1, current.max]}
+            onChange={(value) => onChange({ ...audio, bitrate_kbps: Math.max(1, Math.round(value)) })}
+          />
+        )}
+      </div>
     </Section>
   )
 }
