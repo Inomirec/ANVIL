@@ -346,6 +346,18 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                   and _pipeline._merge_suffix("серия_anvil_экономия", "_anvil") == "серия_anvil_экономия"
                   and _pipeline._merge_suffix("серия_anvil_экономия", "_anvil_баланс") == "серия_anvil_баланс")
 
+            from app.core import encode as _encode
+            from app.models import AudioOptions as _AudioOptions
+            aac512 = _encode.audio_codec_args(_AudioOptions(codec="aac", bitrate_kbps=512), channels=2)
+            opus512_st = _encode.audio_codec_args(_AudioOptions(codec="opus", bitrate_kbps=512), channels=2)
+            opus512_mono = _encode.audio_codec_args(_AudioOptions(codec="opus", bitrate_kbps=512, mono=True), channels=2)
+            opus512_1ch = _encode.audio_codec_args(_AudioOptions(codec="opus", bitrate_kbps=512), channels=1)
+            check("аудиобитрейт 512 для AAC/Opus стерео и страховка 256 для Opus моно",
+                  "512k" in aac512
+                  and "512k" in opus512_st
+                  and "256k" in opus512_mono
+                  and "256k" in opus512_1ch)
+
         if "encode" in groups:
             _server_encode_checks(server, media)
 

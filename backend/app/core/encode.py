@@ -731,9 +731,13 @@ def audio_codec_args(options: AudioOptions, channels: int | None = None) -> list
 
     args: list[str]
     if codec == "opus":
+        # У libopus предел 256 кбит/с на канал: для моно (512 в стерео — ок,
+        # а в 1 канале кодировщик падает с ошибкой) аккуратно поджимаем до 256.
+        out_channels = 1 if options.mono else (2 if options.stereo else (channels or 2))
+        rate = min(options.bitrate_kbps, 256) if out_channels == 1 else options.bitrate_kbps
         args = [
             "-c:a", "libopus",
-            "-b:a", f"{options.bitrate_kbps}k",
+            "-b:a", f"{rate}k",
             # Без этого Opus принимает только моно и стерео.
             "-mapping_family", "1",
             "-vbr", "on",

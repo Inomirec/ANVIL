@@ -14,7 +14,6 @@ export type FrameSize = 'small' | 'normal' | 'large'
  */
 
 const cache = new Map<string, SceneInfo | null>()
-const partialCache = new Map<string, SceneInfo>()
 const waiting = new Map<string, Promise<SceneInfo | null>>()
 const listeners = new Set<() => void>()
 
@@ -33,7 +32,7 @@ function load(path: string, size: FrameSize = 'normal'): Promise<SceneInfo | nul
         const res = await api.scenesProgress(path, size)
         if (res.ready) {
           if (res.empty) return null
-          const readyInfo: SceneInfo = {
+          return {
             url: res.url,
             tileWidth: res.tileWidth,
             tileHeight: res.tileHeight,
@@ -42,32 +41,13 @@ function load(path: string, size: FrameSize = 'normal'): Promise<SceneInfo | nul
             times: res.times,
             cuts: res.cuts,
           }
-          return readyInfo
         }
-        if ('partial' in res && res.partial && res.times.length > 0) {
-          const prev = partialCache.get(id)
-          if (!prev || prev.url !== res.url) {
-            partialCache.set(id, {
-              url: res.url,
-              tileWidth: res.tileWidth,
-              tileHeight: res.tileHeight,
-              columns: res.columns,
-              fps: res.fps,
-              times: res.times,
-              cuts: res.cuts,
-              partial: true,
-              loadedUntil: res.loadedUntil,
-            })
-            listeners.forEach((listener) => listener())
-          }
-        }
-        await delay(650)
+        await delay(750)
       }
     } catch {
       return null
     }
   })().then((data) => {
-    partialCache.delete(id)
     cache.set(id, data)
     waiting.delete(id)
     listeners.forEach((listener) => listener())
@@ -87,7 +67,6 @@ export function invalidateScenes(path: string) {
   for (const size of ['normal', 'small', 'large'] as FrameSize[]) {
     const id = slot(path, size)
     cache.delete(id)
-    partialCache.delete(id)
     waiting.delete(id)
   }
   for (const suffix of ['#strip', '#strip-low']) {
@@ -107,8 +86,6 @@ export function useScenes(
   const resolveNow = () => {
     if (!path) return null
     if (cache.has(id)) return cache.get(id) ?? null
-    const part = partialCache.get(id)
-    if (part) return part
     if (size !== 'normal' && cache.get(path)) return cache.get(path) ?? null
     return null
   }
@@ -139,8 +116,8 @@ export function useScenes(
   return info
 }
 
-/** Равномерная лента («Редко»): 24 кадра на весь ролик, без склеек. */
-const STRIP_FRAMES = 24
+/** Равномерная лента («Редко» и быстрая черновая лента, пока ищутся склейки). */
+const STRIP_FRAMES = 20
 const stripCache = new Map<string, SceneInfo | null>()
 const stripWaiting = new Map<string, Promise<SceneInfo | null>>()
 
@@ -179,24 +156,45 @@ function loadStrip(path: string, low: boolean): Promise<SceneInfo | null> {
   return promise
 }
 
-function useStrip(path: string | null | undefined, enabled: boolean, low: boolean, stamp = ''): SceneInfo | null {
+function useStrip(
+  path: string | null | undefined,
+  enabled: boolean,
+  low: boolean,
+  stamp = '',
+  delayMs = 0,
+): SceneInfo | null {
   const id = path ? `${path}#strip${low ? '-low' : ''}` : ''
-  const [info, setInfo] = useState<SceneInfo | null>(() => stripCache.get(id) ?? null)
+  const [entry, setEntry] = useState<{ id: string; data: SceneInfo | null } | null>(() =>
+    id && stripCache.has(id) ? { id, data: stripCache.get(id) ?? null } : null,
+  )
   useEffect(() => {
     if (!path || !enabled) return
     if (stripCache.has(id)) {
-      setInfo(stripCache.get(id) ?? null)
+      setEntry({ id, data: stripCache.get(id) ?? null })
       return
     }
+    setEntry(null)
     let alive = true
-    void loadStrip(path, low).then((data) => {
-      if (alive) setInfo(data)
-    })
+    const run = () => {
+      void loadStrip(path, low).then((data) => {
+        if (alive) setEntry({ id, data })
+      })
+    }
+    if (delayMs > 0) {
+      const timer = window.setTimeout(run, delayMs)
+      return () => {
+        alive = false
+        window.clearTimeout(timer)
+      }
+    }
+    run()
     return () => {
       alive = false
     }
-  }, [path, id, enabled, low, stamp])
-  return enabled ? info : null
+  }, [path, id, enabled, low, stamp, delayMs])
+  if (!enabled || !id) return null
+  if (stripCache.has(id)) return stripCache.get(id) ?? null
+  return entry && entry.id === id ? entry.data : null
 }
 
 /** Как показывать кадры на дорожках — из настроек («Кадры на таймлайне»). */
@@ -210,14 +208,27 @@ export function framePrefs(): { mode: 'scenes' | 'sparse' | 'off'; low: boolean 
  * медиатеки и монтажа: по склейкам, редко или никак, низкого качества или
  * хорошего. Настройку меняют на ходу — дорожки перерисовываются сразу.
  * ``tall`` — растянутая дорожка: в хорошем качестве ей нужны кадры крупнее.
+ *
+ * В режиме «По склейкам», пока полный поиск сцен идёт в фоне на длинном видео,
+ * через ~1.5 с сразу показывается ровная черновая лента на всю длину ролика —
+ * без мигания каждую секунду, а по готовности сцен делается одна тихая подмена.
  */
 export function useFrames(path: string | null | undefined, enabled = true, tall = false, stamp = '') {
   const [prefs, setPrefs] = useState(framePrefs)
   useEffect(() => onPrefs(() => setPrefs(framePrefs())), [])
   const size: FrameSize = prefs.low ? 'small' : tall ? 'large' : 'normal'
   const scenes = useScenes(path, enabled && prefs.mode === 'scenes', size, stamp)
-  const strip = useStrip(path, enabled && prefs.mode === 'sparse', prefs.low, stamp)
-  const frames = !enabled ? null : prefs.mode === 'scenes' ? scenes : prefs.mode === 'sparse' ? strip : null
+  const wantDraftStrip = enabled && prefs.mode === 'scenes' && !scenes
+  const strip = useStrip(
+    path,
+    enabled && (prefs.mode === 'sparse' || wantDraftStrip),
+    prefs.low,
+    stamp,
+    // Небольшая фора для уже кэшированных сцен (5 мс с диска) — чтобы не
+    // дёргать черновую ленту там, где полные склейки и так уже готовы.
+    wantDraftStrip ? 150 : 0,
+  )
+  const frames = !enabled ? null : prefs.mode === 'scenes' ? (scenes ?? strip) : prefs.mode === 'sparse' ? strip : null
   return { frames, mode: prefs.mode }
 }
 

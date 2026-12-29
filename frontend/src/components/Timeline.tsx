@@ -71,6 +71,7 @@ export function Timeline({
   strip,
   stripLoading,
   scenes,
+  thumbUrl,
   keyframes,
   fps,
   hasVideo = true,
@@ -96,6 +97,8 @@ export function Timeline({
   stripLoading?: boolean
   /** Кадры по сценам: если пришли, лента рисуется по ним. */
   scenes?: SceneInfo | null
+  /** Статичная миниатюра ролика — спокойно заполняет дорожку в первые секунды, пока готова черновая лента. */
+  thumbUrl?: string
   /** Опорные кадры видео в режиме «Без сжатия» — рисуются белыми линиями на дорожке видео. */
   keyframes?: number[] | null
   /** Кадров в секунду: метки и игла встают на кадры. */
@@ -540,8 +543,13 @@ export function Timeline({
                   </div>
                 ) : strip ? (
                   <FilmStrip strip={strip} height={STRIP_HEIGHT} view={{ start, span, total: safeDuration }} />
+                ) : thumbUrl ? (
+                  <div
+                    className="h-full w-full bg-surface-3/40 bg-repeat-x bg-[length:auto_100%] opacity-50"
+                    style={{ backgroundImage: `url(${thumbUrl})` }}
+                  />
                 ) : (
-                  <div className="h-full w-full animate-pulse-soft bg-surface-3/50" />
+                  <div className="h-full w-full bg-surface-3/40" />
                 )}
                 {/* Одна контрастная линия с тёмной каймой ровно в месте реального
                     реза по ключевому кадру (если поставлена левая метка «От»):

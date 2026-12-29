@@ -257,29 +257,21 @@ const VideoClipBg = memo(function VideoClipBg({
   const thumb = `/api/library/thumbnail?path=${encodeURIComponent(clip.source)}`
   if (scenes) {
     return (
-      <>
-        {scenes.partial && (
-          <div
-            className="absolute inset-0 bg-cover bg-center opacity-20"
-            style={{ backgroundImage: `url(${thumb})` }}
-          />
-        )}
-        <SceneStrip
-          info={scenes}
-          from={clip.sourceIn}
-          to={clip.sourceIn + clip.duration * speedOf(clip)}
-          reverse={Boolean(clip.reverse)}
-          width={box}
-          height={height - 3}
-          viewFromPx={viewFromPx}
-          viewToPx={viewToPx}
-        />
-      </>
+      <SceneStrip
+        info={scenes}
+        from={clip.sourceIn}
+        to={clip.sourceIn + clip.duration * speedOf(clip)}
+        reverse={Boolean(clip.reverse)}
+        width={box}
+        height={height - 3}
+        viewFromPx={viewFromPx}
+        viewToPx={viewToPx}
+      />
     )
   }
   return (
     <div
-      className="absolute inset-0 bg-cover bg-center opacity-45"
+      className="absolute inset-0 bg-repeat-x bg-[length:auto_100%] opacity-50"
       style={{ backgroundImage: `url(${thumb})` }}
     />
   )

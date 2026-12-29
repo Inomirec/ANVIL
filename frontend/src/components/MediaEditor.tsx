@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import JASSUB from 'jassub'
-import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl } from '../lib/api'
+import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl } from '../lib/api'
 import { humanSize, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -1731,6 +1731,7 @@ export function MediaEditor({
         peaksLoading={peaksLoading}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}
+        thumbUrl={isVideo ? thumbUrl(file.path, stamp) : undefined}
         keyframes={streamCopy ? keyframes : null}
         fps={isVideo ? fps : undefined}
         hasVideo={isVideo}

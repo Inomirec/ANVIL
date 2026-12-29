@@ -82,45 +82,84 @@ async def build(source: Path, frames: int = DEFAULT_FRAMES, height: int = TILE_H
         aspect = video.width / video.height
         tile_width = max(2, int(round(height * aspect / 2)) * 2)
 
-        # Раскладываем кадры равномерно по всей длительности.
-        rate = frames / info.duration
         sprite.parent.mkdir(parents=True, exist_ok=True)
 
-        # У длинного ролика читаем только опорные кадры: декодировать час
-        # фильма ради сорока картинок — минуты работы процессора, а опорных
-        # кадров на такую ленту хватает с запасом. У короткого их может не
-        # набраться, и плитки повторялись бы — там читаем всё.
-        quick = ["-skip_frame", "nokey"] if info.duration > 120 else []
-        args = [
-            binaries.ffmpeg(),
-            "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-            *quick,
-            "-i", str(source),
-            "-an", "-sn",
-            "-vf",
-            f"fps={rate:.6f},scale={tile_width}:{height}:flags=fast_bilinear,"
-            f"tile={frames}x1:padding=0:margin=0",
-            "-frames:v", "1",
-            "-q:v", "4",
-            str(sprite),
-        ]
+        # Для роликов длиннее 30 с прыгаем прямо к ключевым кадрам через
+        # -noaccurate_seek -ss: на часовом 5 ГБ HEVC это ~1.7 с вместо минуты
+        # последовательного чтения всего файла. Если контейнер не даёт быстро
+        # прыгать — спокойно откатываемся к последовательному проходу ниже.
+        built = False
+        if info.duration > 30 and frames <= 32:
+            max_seek = max(0.0, info.duration - 0.5)
+            fast_args = [binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+            branches: list[str] = []
+            inputs: list[str] = []
+            for idx in range(frames):
+                at = min(max_seek, (idx * info.duration) / frames)
+                fast_args += ["-noaccurate_seek", "-ss", f"{at:.3f}", "-i", str(source)]
+                branches.append(
+                    f"[{idx}:v]trim=end_frame=1,"
+                    f"scale={tile_width}:{height}:flags=fast_bilinear,setsar=1,format=yuv420p[f{idx}]"
+                )
+                inputs.append(f"[f{idx}]")
+            filter_complex = (
+                ";".join(branches)
+                + ";"
+                + "".join(inputs)
+                + f"concat=n={frames}:v=1:a=0,tile={frames}x1:padding=0:margin=0[out]"
+            )
+            fast_args += [
+                "-an", "-sn", "-dn",
+                "-filter_complex", filter_complex,
+                "-map", "[out]",
+                "-frames:v", "1",
+                "-q:v", "4",
+                str(sprite),
+            ]
+            fast_proc = await asyncio.create_subprocess_exec(
+                *fast_args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=binaries.BACKGROUND,
+                env=binaries.subprocess_env(),
+            )
+            await fast_proc.communicate()
+            built = fast_proc.returncode == 0 and sprite.exists() and sprite.stat().st_size > 0
 
-        process = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-            creationflags=binaries.BACKGROUND,
-            env=binaries.subprocess_env(),
-        )
-        _, err = await process.communicate()
+        if not built:
+            # Раскладываем кадры равномерно по всей длительности.
+            rate = frames / info.duration
+            quick = ["-skip_frame", "nokey"] if info.duration > 120 else []
+            args = [
+                binaries.ffmpeg(),
+                "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                *quick,
+                "-i", str(source),
+                "-an", "-sn",
+                "-vf",
+                f"fps={rate:.6f},scale={tile_width}:{height}:flags=fast_bilinear,"
+                f"tile={frames}x1:padding=0:margin=0",
+                "-frames:v", "1",
+                "-q:v", "4",
+                str(sprite),
+            ]
 
-        if process.returncode != 0 or not sprite.exists():
-            # Очень короткие ролики не набирают нужное число кадров для tile —
-            # пробуем ещё раз с тем количеством, которое реально помещается.
-            message = err.decode("utf-8", "replace")[:200]
-            if frames > 8:
-                return await build(source, frames // 2, height)
-            raise RuntimeError(message or "ffmpeg не смог собрать ленту кадров")
+            process = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=binaries.BACKGROUND,
+                env=binaries.subprocess_env(),
+            )
+            _, err = await process.communicate()
+
+            if process.returncode != 0 or not sprite.exists():
+                # Очень короткие ролики не набирают нужное число кадров для tile —
+                # пробуем ещё раз с тем количеством, которое реально помещается.
+                message = err.decode("utf-8", "replace")[:200]
+                if frames > 8:
+                    return await build(source, frames // 2, height)
+                raise RuntimeError(message or "ffmpeg не смог собрать ленту кадров")
 
         meta.write_text(f"{frames} {tile_width} {height} {info.duration}", encoding="utf-8")
         return Filmstrip(sprite, frames, tile_width, height, info.duration)

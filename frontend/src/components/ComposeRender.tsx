@@ -141,12 +141,12 @@ const VIDEO_CODECS = [
  * Кодеки звука и подписи битрейта у каждого свои: 96 кбит/с у Opus — обычный
  * выбор, а у MP3 — уже слышно.
  */
-/** Подписи битрейта звука — буквами, как у видео; что они значат — в подсказке. */
-function soundMarks(small: number, medium: number, large: number) {
+/** Подписи битрейта звука — L / M / H, единые во всей программе. */
+function soundMarks(low: number, mid: number, high: number) {
   return [
-    { value: small, label: 'S', hint: 'S — для речи: голос разборчив, музыка звучит глуховато' },
-    { value: medium, label: 'M', hint: 'M — обычно: и речь, и музыка звучат чисто' },
-    { value: large, label: 'L', hint: 'L — с запасом: музыка без потерь на слух даже в наушниках, файл чуть тяжелее' },
+    { value: low, label: 'L', hint: 'Low — экономно: голос разборчив, музыка звучит проще' },
+    { value: mid, label: 'M', hint: 'Medium — стандарт: и речь, и музыка звучат чисто' },
+    { value: high, label: 'H', hint: 'High — высокое качество: музыка звучит чисто даже в хороших наушниках' },
   ]
 }
 
@@ -156,33 +156,35 @@ export const AUDIO_CODECS: {
   title: string
   min: number
   max: number
+  /** Предел ручного ввода: можно вписать число выше края ползунка (до 512 для AAC/Opus). */
+  entryMax: number
   normal: number
   marks: { value: number; label: string; hint?: string }[]
 }[] = [
   {
     value: 'opus', label: 'Opus',
     title: 'Лучший звук при малом весе: на 128 кбит/с звучит как MP3 на 192–256. Совсем старые плееры и некоторые монтажные программы его не открывают',
-    min: 32, max: 320, normal: 160,
+    min: 32, max: 256, entryMax: 512, normal: 160,
     marks: soundMarks(64, 128, 192),
   },
   {
     value: 'aac', label: 'AAC',
     title: 'Обычный звук для MP4: открывается на всех телефонах, в браузерах и монтажных программах. При том же весе звучит лучше MP3',
-    min: 64, max: 320, normal: 192,
+    min: 64, max: 320, entryMax: 512, normal: 192,
     marks: soundMarks(96, 160, 256),
   },
   {
     value: 'mp3', label: 'MP3',
     title: 'Самый старый и совместимый формат: его откроет любой плеер, даже автомагнитола. Чтобы звучать как AAC или Opus, ему нужен битрейт выше',
-    min: 96, max: 320, normal: 256,
+    min: 96, max: 320, entryMax: 320, normal: 256,
     marks: soundMarks(128, 192, 320),
   },
   {
     value: 'flac', label: 'FLAC',
     title: 'Без потерь: звук сохраняется в точности, но весит в несколько раз больше. Для архива и дальнейшей обработки; внутри MP4 открывается не каждым плеером',
-    min: 0, max: 0, normal: 0, marks: [],
+    min: 0, max: 0, entryMax: 0, normal: 0, marks: [],
   },
-  { value: 'none', label: 'Нет', title: 'Без звука', min: 0, max: 0, normal: 0, marks: [] },
+  { value: 'none', label: 'Нет', title: 'Без звука', min: 0, max: 0, entryMax: 0, normal: 0, marks: [] },
 ]
 
 /** Что можно положить в WebM. */
@@ -618,7 +620,7 @@ export function ComposeRenderPanel({
               step={8}
               reset={sound.normal}
               marks={sound.marks}
-              entryLimits={[1, sound.max]}
+              entryLimits={[1, sound.entryMax]}
               onChange={(audioBitrateKbps) => set({ audioBitrateKbps: Math.max(1, Math.round(audioBitrateKbps)) })}
             />
           )}

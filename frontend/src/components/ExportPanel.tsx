@@ -85,27 +85,28 @@ const AUDIO_CODECS: {
   title: string
   min: number
   max: number
+  entryMax: number
   normal: number
   marks: { value: number; label: string; hint?: string }[]
 }[] = [
   {
     value: 'opus', label: 'Opus', title: 'Лучше всех звучит на малом весе',
-    min: 32, max: 256, normal: 96,
+    min: 32, max: 256, entryMax: 512, normal: 96,
     marks: audioMarks(64, 128, 192),
   },
   {
     value: 'aac', label: 'AAC', title: 'Читается почти везде, весит чуть больше Opus',
-    min: 64, max: 320, normal: 128,
+    min: 64, max: 320, entryMax: 512, normal: 128,
     marks: audioMarks(96, 160, 256),
   },
   {
     value: 'mp3', label: 'MP3', title: 'Играет везде, даже в старом',
-    min: 96, max: 320, normal: 192,
+    min: 96, max: 320, entryMax: 320, normal: 192,
     marks: audioMarks(128, 192, 256),
   },
   {
     value: 'flac', label: 'FLAC', title: 'Без потерь: для архива — весит в разы больше',
-    min: 0, max: 0, normal: 0, marks: [],
+    min: 0, max: 0, entryMax: 0, normal: 0, marks: [],
   },
 ]
 
@@ -1252,7 +1253,7 @@ function ManualSection({
                 step={8}
                 reset={sound.normal}
                 marks={sound.marks}
-                entryLimits={[1, sound.max]}
+                entryLimits={[1, sound.entryMax]}
                 onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
               />
             )}
@@ -1300,7 +1301,7 @@ function AudioCodecSection({
             step={8}
             reset={current.normal}
             marks={current.marks}
-            entryLimits={[1, current.max]}
+            entryLimits={[1, current.entryMax]}
             onChange={(value) => onChange({ ...audio, bitrate_kbps: Math.max(1, Math.round(value)) })}
           />
         )}
