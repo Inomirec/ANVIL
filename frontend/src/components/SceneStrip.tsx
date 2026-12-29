@@ -113,9 +113,13 @@ export function SceneStrip({
     if (width / tile > MAX_TILES) tile = width / MAX_TILES
     const sourceAt = (x: number) => (reverse ? to - x / perSecond : from + x / perSecond)
 
-    // Если кадры ещё подгружаются — обрываем отрисовку на последней готовой секунде,
-    // чтобы не растягивать крайний кадр на всю оставшуюся правую часть клипа.
-    const maxSourceTime = cur.partial && cur.loadedUntil !== undefined ? cur.loadedUntil + 0.05 : Infinity
+    // Если кадры ещё подгружаются — строго отрезаем отрисовку по границе
+    // последней готовой секунды (canvas clip), чтобы крайняя плитка не
+    // вылезала на 128 px вправо поверх черновой ленты и не мигала при каждом
+    // обновлении прогресса.
+    const isPartial = Boolean(cur.partial && cur.loadedUntil !== undefined)
+    const maxSourceTime = isPartial ? cur.loadedUntil! + 0.05 : Infinity
+    const edgeX = isPartial && !reverse ? (cur.loadedUntil! - from) * perSecond - clipFrom : null
 
     const edges: number[] = [0]
     const cuts = cur.cuts
@@ -131,6 +135,14 @@ export function SceneStrip({
     const cols = Math.max(1, cur.columns)
     const tw = cur.tileWidth
     const th = cur.tileHeight
+
+    if (edgeX !== null) {
+      if (edgeX <= 0) return
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, Math.min(drawW, edgeX), height)
+      ctx.clip()
+    }
 
     for (let segment = 0; segment < edges.length - 1; segment++) {
       const start = edges[segment]
@@ -160,10 +172,9 @@ export function SceneStrip({
       }
     }
 
-    // При постепенной подгрузке — мягкий вертикальный край прогресса,
-    // чтобы было видно, до какого места кадры уже доехали.
-    if (cur.partial && cur.loadedUntil !== undefined && !reverse) {
-      const edgeX = (cur.loadedUntil - from) * perSecond - clipFrom
+    if (edgeX !== null) {
+      ctx.restore()
+      // Мягкий вертикальный край прогресса — ровно по границе отсечения.
       if (edgeX > 0 && edgeX < drawW) {
         ctx.fillStyle = 'rgba(94, 240, 226, 0.38)'
         ctx.fillRect(edgeX, 0, 1.5, height)
