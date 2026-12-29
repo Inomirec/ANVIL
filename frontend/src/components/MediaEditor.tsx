@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import JASSUB from 'jassub'
 import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl } from '../lib/api'
-import { humanSize, timecode } from '../lib/format'
+import { humanSize, parentDir, timecode } from '../lib/format'
 import { cutTimes, frameCode, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
 import { useStore } from '../store'
@@ -34,6 +34,11 @@ export interface TrimState {
 }
 
 const VOLUME_KEY = 'sgh.volume'
+const PLAYER_AUDIO_FILTER = [
+  'Звук (*.mp3;*.wav;*.aac;*.m4a;*.opus;*.ogg;*.flac;*.eac3;*.ac3;*.dts;*.mka;*.wma)',
+]
+const PLAYER_SUB_FILTER = ['Субтитры (*.srt;*.ass;*.ssa;*.vtt)']
+const baseName = (path: string) => path.split(/[\\/]/).pop() || path
 
 /** Тип встроенного списка звуковых дорожек `<video>` (WebView2 с AudioVideoTracks). */
 interface NativeAudioTrack {
@@ -186,14 +191,16 @@ export function MediaEditor({
   const [grabbing, setGrabbing] = useState(false)
   const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
   // Озвучка и субтитры самого плеера (не влияют на настройки экспорта справа).
-  const [playerAudioTrack, setPlayerAudioTrack] = useState(0)
+  // Значение озвучки: 'track:0', 'track:1', ..., 'none' или 'file:<путь>'.
+  const [playerAudio, setPlayerAudio] = useState<string>('track:0')
+  const [pickedAudio, setPickedAudio] = useState<string[]>([])
+  const [pickedSubs, setPickedSubs] = useState<string[]>([])
   const [metadataReady, setMetadataReady] = useState(false)
   const [nativeTrackMap, setNativeTrackMap] = useState<Record<number, number> | null>(null)
   const [altAudioLoading, setAltAudioLoading] = useState(false)
   const [altCachedUrl, setAltCachedUrl] = useState<string | null>(null)
   const [altStream, setAltStream] = useState<{ start: number; nonce: number } | null>(null)
   const [playerSub, setPlayerSub] = useState<string | null>(null)
-  const [lastPlayerSub, setLastPlayerSub] = useState<string | null>(null)
   const playerSidRef = useRef(`p${Math.random().toString(36).slice(2, 10)}`)
   const altNonceRef = useRef(0)
   const altStreamStartRef = useRef(0)
@@ -214,22 +221,56 @@ export function MediaEditor({
 
   const isVideo = file.kind === 'video'
   const builtInAudioTracks = file.media?.audioTracks ?? []
-  const audioTrack = playerAudioTrack < builtInAudioTracks.length ? playerAudioTrack : 0
-  // Если WebView2 сам декодирует выбранную дорожку — играем её нативно в <video>
-  // без второго плеера и без ffmpeg. Иначе включаем кэш + быстрый живой поток.
+  const externalAudioPath = playerAudio.startsWith('file:') ? playerAudio.slice(5) : null
+  const audioTrack =
+    playerAudio.startsWith('track:') && Number(playerAudio.slice(6)) < builtInAudioTracks.length
+      ? Number(playerAudio.slice(6))
+      : 0
+  const audioSourcePath = externalAudioPath ?? file.path
+  const audioSourceTrack = externalAudioPath ? 0 : audioTrack
+  const activePlayerAudio =
+    externalAudioPath !== null
+      ? playerAudio
+      : builtInAudioTracks.length > 0
+        ? `track:${audioTrack}`
+        : 'none'
+  // Если WebView2 сам декодирует выбранную встроенную дорожку — играем её
+  // нативно в <video> без второго плеера и без ffmpeg. Для внешней озвучки
+  // или редкого кодека включаем кэш + быстрый живой WAV-поток.
   const nativeTrackIndex =
-    nativeTrackMap !== null
-      ? nativeTrackMap[audioTrack]
-      : audioTrack === 0
-        ? 0
-        : undefined
+    externalAudioPath !== null || builtInAudioTracks.length === 0
+      ? undefined
+      : nativeTrackMap !== null
+        ? nativeTrackMap[audioTrack]
+        : audioTrack === 0
+          ? 0
+          : undefined
   const useAltAudio =
     isVideo &&
     metadataReady &&
-    builtInAudioTracks.length > 0 &&
-    nativeTrackIndex === undefined
+    (externalAudioPath !== null || (builtInAudioTracks.length > 0 && nativeTrackIndex === undefined))
 
-  // Доступные субтитры для просмотра в плеере: встроенные текстовые + соседние файлы из папки.
+  // Доступные озвучки для просмотра в плеере: встроенные + файлы из папки + выбранные вручную.
+  const previewAudioOptions = isVideo
+    ? [
+        ...(builtInAudioTracks.length > 0
+          ? builtInAudioTracks.map((item) => ({
+              value: `track:${item.index}`,
+              label: audioLabel(item),
+            }))
+          : [{ value: 'none', label: 'Без звука', skipOnSearch: true }]),
+        ...(file.nearbyAudio ?? []).map((item) => ({
+          value: `file:${item.path}`,
+          label: item.name,
+        })),
+        ...pickedAudio
+          .filter((p) => !(file.nearbyAudio ?? []).some((item) => item.path === p))
+          .map((p) => ({ value: `file:${p}`, label: baseName(p) })),
+        { value: '__pick__', label: '+ Выбрать файл…', skipOnSearch: true },
+      ]
+    : []
+
+  // Доступные субтитры для просмотра в плеере: встроенные текстовые + соседние файлы + выбранные вручную.
   const previewSubOptions = isVideo
     ? [
         ...(file.media?.subtitleTracks ?? [])
@@ -239,6 +280,9 @@ export function MediaEditor({
           value: `file:${item.path}`,
           label: item.name,
         })),
+        ...pickedSubs
+          .filter((p) => !(file.nearbySubtitles ?? []).some((item) => item.path === p))
+          .map((p) => ({ value: `file:${p}`, label: baseName(p) })),
       ]
     : []
   // Колесо над кадром приближает его, зажатое колесо таскает: мелкую надпись
@@ -445,7 +489,9 @@ export function MediaEditor({
     setTime(0)
     setPlaying(false)
     setError(null)
-    setPlayerAudioTrack(0)
+    setPlayerAudio((file.media?.audioTracks?.length ?? 0) > 0 ? 'track:0' : 'none')
+    setPickedAudio([])
+    setPickedSubs([])
     setMetadataReady(false)
     setNativeTrackMap(null)
     setAltCachedUrl(null)
@@ -463,7 +509,6 @@ export function MediaEditor({
     }
     setNaturalAspect(null)
     setPlayerSub(null)
-    setLastPlayerSub(null)
     stopAltStream()
     void api.stopAudioStream(playerSidRef.current).catch(() => {})
     const media = mediaRef.current
@@ -681,9 +726,9 @@ export function MediaEditor({
 
   // Осциллограмму считает бэкенд и кэширует на диске: во второй раз она
   // появляется мгновенно. Пока считается — на дорожке видна заглушка.
-  // При переключении озвучки в плеере волна перестраивается под неё.
+  // При переключении озвучки (в том числе на внешний файл) волна перестраивается под неё.
   useEffect(() => {
-    if (!file.media?.hasAudio) {
+    if (!externalAudioPath && !file.media?.hasAudio) {
       setPeaks(null)
       return
     }
@@ -691,7 +736,7 @@ export function MediaEditor({
     setPeaks(null)
     setPeaksLoading(true)
     api
-      .waveform(file.path, undefined, false, false, audioTrack)
+      .waveform(audioSourcePath, undefined, false, false, audioSourceTrack)
       .then((data) => {
         if (!cancelled) setPeaks(data.peaks ?? null)
       })
@@ -705,7 +750,7 @@ export function MediaEditor({
     return () => {
       cancelled = true
     }
-  }, [file.path, stamp, file.media?.hasAudio, audioTrack])
+  }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio])
 
   /** Держит громкость и затемнение в соответствии с нарисованными затуханиями. */
   const applyFades = useCallback(
@@ -801,7 +846,7 @@ export function MediaEditor({
 
     const poll = async () => {
       try {
-        const res = await api.prepareAudioTrack(file.path, audioTrack, sid, controller.signal)
+        const res = await api.prepareAudioTrack(audioSourcePath, audioSourceTrack, sid, controller.signal)
         if (cancelled) return
         if (res.state === 'ready' && res.url) {
           if (altSeekTimerRef.current !== null) {
@@ -858,7 +903,7 @@ export function MediaEditor({
       stopAltStream()
       void api.stopAudioStream(sid).catch(() => {})
     }
-  }, [file.path, stamp, audioTrack, useAltAudio, startAltStream, stopAltStream, abortAltElement])
+  }, [audioSourcePath, audioSourceTrack, stamp, useAltAudio, startAltStream, stopAltStream, abortAltElement])
 
   // Очищаем таймер перемотки и серверный поток при размонтировании.
   useEffect(() => {
@@ -1356,72 +1401,63 @@ export function MediaEditor({
             snapping={grabbing}
             snapTitle="Сохранить текущий кадр картинкой (S)"
           >
-            {builtInAudioTracks.length >= 2 && (
-              <Dropdown
-                value={String(audioTrack)}
-                searchable
-                title="Звуковая дорожка в плеере и на волне таймлайна (на настройки обработки не влияет)"
-                options={builtInAudioTracks.map((item) => ({
-                  value: String(item.index),
-                  label: audioLabel(item),
-                }))}
-                onChange={(next) => setPlayerAudioTrack(Number(next))}
-                className="inline-flex h-6 items-center gap-0.5 rounded-md px-1 text-ink-faint transition-colors hover:bg-surface-3/70 hover:text-ink"
-              >
-                {altAudioLoading ? <Spinner size={12} /> : <AudioLines size={13} />}
-                <ChevronDown size={11} />
-              </Dropdown>
-            )}
+            <Dropdown
+              value={activePlayerAudio}
+              searchable
+              title="Звуковая дорожка в плеере (можно выбрать встроенную или подгрузить внешний файл — на настройки обработки не влияет)"
+              options={previewAudioOptions}
+              onChange={(next) => {
+                if (next === '__pick__') {
+                  void api.pickFile(parentDir(file.path), PLAYER_AUDIO_FILTER).then((res) => {
+                    if (!res.path) return
+                    const picked = res.path
+                    setPickedAudio((prev) => (prev.includes(picked) ? prev : [...prev, picked]))
+                    setPlayerAudio(`file:${picked}`)
+                  })
+                  return
+                }
+                setPlayerAudio(next)
+              }}
+              className={`inline-flex h-6 items-center gap-0.5 rounded-md px-1 transition-colors ${
+                externalAudioPath || (builtInAudioTracks.length >= 2 && audioTrack !== 0)
+                  ? 'bg-accent/20 text-accent-soft hover:bg-accent/30'
+                  : 'text-ink-faint hover:bg-surface-3/70 hover:text-ink'
+              }`}
+            >
+              {altAudioLoading ? <Spinner size={12} /> : <AudioLines size={13} />}
+              <ChevronDown size={11} />
+            </Dropdown>
 
-            {previewSubOptions.length > 0 && (
-              <div className="flex items-center">
-                <IconButton
-                  className="h-6 w-6"
-                  active={playerSub !== null}
-                  title={
-                    playerSub !== null
-                      ? 'Скрыть субтитры в плеере'
-                      : 'Показать субтитры поверх видео в плеере'
-                  }
-                  onClick={() => {
-                    if (playerSub !== null) {
-                      setPlayerSub(null)
-                      return
-                    }
-                    const target =
-                      lastPlayerSub && previewSubOptions.some((item) => item.value === lastPlayerSub)
-                        ? lastPlayerSub
-                        : previewSubOptions[0].value
-                    setPlayerSub(target)
-                    setLastPlayerSub(target)
-                  }}
-                >
-                  <Subtitles size={13} />
-                </IconButton>
-                {previewSubOptions.length >= 2 && (
-                  <Dropdown
-                    value={playerSub ?? '__off__'}
-                    searchable
-                    title="Выбрать субтитры для просмотра в плеере"
-                    className="flex h-6 w-3.5 items-center justify-center text-ink-faint hover:text-ink"
-                    options={[
-                      { value: '__off__', label: 'Выкл', skipOnSearch: true },
-                      ...previewSubOptions,
-                    ]}
-                    onChange={(next) => {
-                      if (next === '__off__') {
-                        setPlayerSub(null)
-                      } else {
-                        setPlayerSub(next)
-                        setLastPlayerSub(next)
-                      }
-                    }}
-                  >
-                    <ChevronDown size={11} />
-                  </Dropdown>
-                )}
-              </div>
-            )}
+            <Dropdown
+              value={playerSub ?? '__off__'}
+              searchable
+              title="Субтитры в плеере (встроенные, из папки или выбрать внешний файл — на настройки обработки не влияет)"
+              options={[
+                { value: '__off__', label: 'Выкл', skipOnSearch: true },
+                ...previewSubOptions,
+                { value: '__pick__', label: '+ Выбрать файл…', skipOnSearch: true },
+              ]}
+              onChange={(next) => {
+                if (next === '__pick__') {
+                  void api.pickFile(parentDir(file.path), PLAYER_SUB_FILTER).then((res) => {
+                    if (!res.path) return
+                    const picked = res.path
+                    setPickedSubs((prev) => (prev.includes(picked) ? prev : [...prev, picked]))
+                    setPlayerSub(`file:${picked}`)
+                  })
+                  return
+                }
+                setPlayerSub(next === '__off__' ? null : next)
+              }}
+              className={`inline-flex h-6 items-center gap-0.5 rounded-md px-1 transition-colors ${
+                playerSub !== null
+                  ? 'bg-accent/20 text-accent-soft hover:bg-accent/30'
+                  : 'text-ink-faint hover:bg-surface-3/70 hover:text-ink'
+              }`}
+            >
+              <Subtitles size={13} />
+              <ChevronDown size={11} />
+            </Dropdown>
           </PreviewBar>
         )}
         {!isVideo && zoom.changed && (
@@ -1550,9 +1586,9 @@ export function MediaEditor({
           )}
           {useAltAudio && !altCachedUrl && altStream && (
             <audio
-              key={`live:${file.path}:${audioTrack}:${altStream.nonce}`}
+              key={`live:${audioSourcePath}:${audioSourceTrack}:${altStream.nonce}`}
               ref={altAudioRef}
-              src={audioStreamUrl(file.path, audioTrack, altStream.start, altStream.nonce, playerSidRef.current, stamp)}
+              src={audioStreamUrl(audioSourcePath, audioSourceTrack, altStream.start, altStream.nonce, playerSidRef.current, stamp)}
               preload="auto"
               onCanPlay={(event) => {
                 clearAltResumeGuard()
@@ -1736,7 +1772,7 @@ export function MediaEditor({
         keyframes={streamCopy ? keyframes : null}
         fps={isVideo ? fps : undefined}
         hasVideo={isVideo}
-        hasAudio={file.media?.hasAudio ?? !isVideo}
+        hasAudio={Boolean(externalAudioPath) || (file.media?.hasAudio ?? !isVideo)}
         fades={fades}
         volume={trackVolume}
         onVolumeChange={onTrackVolumeChange}

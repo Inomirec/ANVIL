@@ -183,6 +183,7 @@ async def pick_file(payload: PickFileRequest) -> dict[str, Any]:
     if not result:
         return {"supported": True, "path": None, "paths": []}
     paths = [str(item) for item in result]
+    fsutil.allow_picked(paths)
     return {"supported": True, "path": paths[0], "paths": paths}
 
 

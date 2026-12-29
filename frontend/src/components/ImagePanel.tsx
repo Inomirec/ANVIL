@@ -5,6 +5,7 @@ import { parentDir, plural } from '../lib/format'
 import { imageEffort, loadPrefs, savePrefs, SPEED_LABELS } from '../lib/prefs'
 import { outputSuffix } from '../lib/suffix'
 import { Choice, SPEED_HINTS } from './ComposeRender'
+import { SliderNumber } from './ComposeTextPanel'
 import { buildRasterBands, globalZ, hasVisiblePixels, layerIndexMap, layersOf } from '../lib/imageCanvas'
 import type { FileInfo, ImageOptions, ImagePreview, Preset } from '../lib/types'
 import { useStore } from '../store'
@@ -496,79 +497,76 @@ export function ImagePanel({
         </Section>
 
         <Section
-          title="Настроить вручную"
+          title="Ручные настройки"
           id="image.manual"
         >
-          <Segmented<Format>
-            value={options.format as Format}
-            onChange={(value) => {
-              let size = options.max_dimension
-              if (value === 'ico' && options.format !== 'ico') sizeBeforeIco.current = size
-              if (value !== 'ico' && options.format === 'ico') size = sizeBeforeIco.current ?? 0
-              setOptions({ ...options, format: value, max_dimension: sizeFor(value, size) })
-            }}
-            options={FORMATS}
-          />
-          {animated && (
-            <p className="rounded-lg bg-surface-2 px-3 py-2 text-[11px] leading-snug text-ink-dim">
-              Это движущаяся картинка. Сохранить движение умеет только WebP — в
-              остальных форматах остался бы один кадр.
-            </p>
-          )}
-
-          {!lossless && (
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="label">Качество</span>
-              <span className="font-mono text-[11px] tabular-nums text-ink-dim">
-                {options.quality}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={MIN_QUALITY}
-              max={MAX_QUALITY}
-              step={1}
-              value={options.quality}
-              onChange={(event) =>
-                setOptions({ ...options, quality: Number(event.target.value) })
-              }
-              className="w-full"
+          <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+            <Segmented<Format>
+              value={options.format as Format}
+              onChange={(value) => {
+                let size = options.max_dimension
+                if (value === 'ico' && options.format !== 'ico') sizeBeforeIco.current = size
+                if (value !== 'ico' && options.format === 'ico') size = sizeBeforeIco.current ?? 0
+                setOptions({ ...options, format: value, max_dimension: sizeFor(value, size) })
+              }}
+              options={FORMATS}
             />
-            <div className="flex justify-between text-[10px] text-ink-faint">
-              <span>Экстрим</span>
-              <span>Средне</span>
-              <span>Лёгкое</span>
-            </div>
-          </div>
-          )}
+            {animated && (
+              <p className="rounded-lg bg-surface-3/60 px-2.5 py-2 text-[11px] leading-snug text-ink-dim">
+                Это движущаяся картинка. Сохранить движение умеет только WebP — в
+                остальных форматах остался бы один кадр.
+              </p>
+            )}
 
-          {/* Размер и скорость — одной строкой, как скорость и контейнер у
-              видео. У JPEG, PNG и значка скорости нет. */}
-          <div className="flex gap-2">
-            <Choice
-              label="Размер"
-              hint={
-                options.format === 'ico'
-                  ? 'Сторона значка. Больше 256 точек значок не бывает'
-                  : 'Предел по длинной стороне. Уменьшает только слишком большие картинки, маленькие не растягивает'
-              }
-              value={String(options.format === 'ico' ? sizeFor('ico', options.max_dimension) : options.max_dimension)}
-              options={sizes}
-              onChange={(value) => setOptions({ ...options, max_dimension: Number(value) })}
-            />
-            {(options.format === 'avif' || options.format === 'webp') && (
-              <Choice
-                label="Скорость"
-                hint="Сколько кодировщик старается. Медленнее — дольше ждать, но при том же качестве файл чуть легче"
-                value={String(speed)}
-                options={SPEED_OPTIONS}
-                onChange={(value) => {
-                  setSpeed(Number(value))
-                  savePrefs({ imageSpeed: Number(value) })
-                }}
+            {!lossless && (
+              <SliderNumber
+                stacked
+                label="Качество"
+                unit=""
+                value={options.quality}
+                min={MIN_QUALITY}
+                max={MAX_QUALITY}
+                step={1}
+                reset={DEFAULT_IMAGE.quality}
+                entryLimits={[1, 100]}
+                marks={[
+                  { value: 40, label: 'L', hint: 'Low — сильное сжатие: минимальный вес, заметны артефакты' },
+                  { value: 70, label: 'M', hint: 'Medium — баланс качества и веса' },
+                  { value: 90, label: 'H', hint: 'High — высокое качество, разница на глаз почти не видна' },
+                ]}
+                onChange={(quality) =>
+                  setOptions({ ...options, quality: Math.max(1, Math.min(100, Math.round(quality))) })
+                }
               />
             )}
+
+            {/* Размер и скорость — одной строкой, как скорость и контейнер у
+                видео. У JPEG, PNG и значка скорости нет. */}
+            <div className="flex gap-2">
+              <Choice
+                label="Размер"
+                hint={
+                  options.format === 'ico'
+                    ? 'Сторона значка. Больше 256 точек значок не бывает'
+                    : 'Предел по длинной стороне. Уменьшает только слишком большие картинки, маленькие не растягивает'
+                }
+                value={String(options.format === 'ico' ? sizeFor('ico', options.max_dimension) : options.max_dimension)}
+                options={sizes}
+                onChange={(value) => setOptions({ ...options, max_dimension: Number(value) })}
+              />
+              {(options.format === 'avif' || options.format === 'webp') && (
+                <Choice
+                  label="Скорость"
+                  hint="Сколько кодировщик старается. Медленнее — дольше ждать, но при том же качестве файл чуть легче"
+                  value={String(speed)}
+                  options={SPEED_OPTIONS}
+                  onChange={(value) => {
+                    setSpeed(Number(value))
+                    savePrefs({ imageSpeed: Number(value) })
+                  }}
+                />
+              )}
+            </div>
           </div>
         </Section>
 

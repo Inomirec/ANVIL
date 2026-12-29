@@ -104,12 +104,30 @@ def _resolve_roots(settings: config.Settings) -> list[Path]:
     return roots
 
 
+#: Точные файлы, которые человек сам выбрал через системный диалог Windows
+#: (могут лежать вне рабочей папки, например озвучка или субтитры с другого диска).
+_picked_files: set[Path] = set()
+
+
+def allow_picked(paths: list[str]) -> None:
+    """Разрешает доступ к файлам, явно выбранным пользователем в окне Windows."""
+    for raw in paths:
+        try:
+            resolved = Path(raw).expanduser().resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            _picked_files.add(resolved)
+
+
 def is_allowed(path: Path) -> bool:
     """Защита от выхода за пределы рабочих папок (path traversal)."""
     try:
         resolved = path.expanduser().resolve()
     except OSError:
         return False
+    if resolved in _picked_files:
+        return True
     for root in allowed_roots():
         try:
             resolved.relative_to(root)
