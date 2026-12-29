@@ -95,6 +95,8 @@ export interface ComposeClip {
   /** Длительность файла. У картинок 0 — их можно тянуть сколько угодно. */
   sourceDuration: number
   hasAudio: boolean
+  /** Какую звуковую дорожку брать из файла, когда их несколько (0 — первая). */
+  audioTrack?: number
   /** Громкость: 1 — как есть, 0 — тишина. */
   volume: number
   /**
@@ -956,7 +958,16 @@ interface State extends Saved {
     lanes: { name: string; role?: 'text' | 'overlay'; clips: Partial<ComposeClip>[] }[],
     aboveTrackId?: string | null,
   ) => string[]
-  addPair: (video: Omit<ComposeClip, 'id'>, trackId?: string) => string
+  addPair: (
+    video: Omit<ComposeClip, 'id'>,
+    trackId?: string,
+    audioTracks?: { index: number; label?: string }[],
+  ) => string
+  addAudioTracks: (
+    base: Omit<ComposeClip, 'id'>,
+    audioTracks: { index: number; label?: string }[],
+    trackId?: string,
+  ) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
   moveClips: (ids: string[], shift: number) => void
   resizeClip: (id: string, start: number, duration: number, sourceIn: number, speed?: number) => void
@@ -2309,15 +2320,17 @@ export const useCompose = create<State>((set, get) => ({
   },
 
   /**
-   * Кладёт ролик вместе с его звуком: картинку на видеодорожку, звук —
-   * отдельным клипом под ней. Человек видит, что звук есть, и может отдельно
-   * убавить его или убрать совсем.
+   * Кладёт ролик вместе со всеми его встроенными звуковыми дорожками:
+   * картинку на видеодорожку, каждую озвучку — отдельным клипом на свою
+   * звуковую дорожку (при необходимости создаются новые дорожки). Все части
+   * связаны одной группой, поэтому двигаются и режутся синхронно.
    */
-  addPair(video, trackId) {
+  addPair(video, trackId, audioTracks) {
     get().mark()
     const groupId = nextId()
     const videoId = nextId()
-    const audioId = nextId()
+    const streams =
+      audioTracks && audioTracks.length > 0 ? audioTracks : [{ index: 0, label: undefined }]
     set((state) => {
       const end = video.start + video.duration
       const isFree = (track: ComposeTrack) =>
@@ -2332,36 +2345,122 @@ export const useCompose = create<State>((set, get) => ({
         videoTrack = { id: nextId(), kind: 'video', clips: [], level: 1 }
         nextTracks = [videoTrack, ...nextTracks]
       }
-      const audioMatches = nextTracks.filter((track) => track.kind === 'audio')
-      let audioTrack = audioMatches.find(isFree) ?? audioMatches[0]
-      if (!audioTrack && nextTracks.length < MAX_TRACKS) {
-        audioTrack = { id: nextId(), kind: 'audio', clips: [], level: 1 }
-        nextTracks = [...nextTracks, audioTrack]
+
+      const usedAudioTrackIds = new Set<string>()
+      const placements: { trackId: string; clip: ComposeClip }[] = []
+      const multi = streams.length > 1
+      for (const stream of streams) {
+        const audioMatches = nextTracks.filter(
+          (track) => track.kind === 'audio' && !usedAudioTrackIds.has(track.id),
+        )
+        let audioTrack = audioMatches.find(isFree)
+        if (!audioTrack && nextTracks.length < MAX_TRACKS) {
+          audioTrack = { id: nextId(), kind: 'audio', clips: [], level: 1 }
+          nextTracks = [...nextTracks, audioTrack]
+        }
+        if (!audioTrack) {
+          audioTrack = audioMatches[0] ?? nextTracks.find((track) => track.kind === 'audio')
+        }
+        if (!audioTrack) break
+        usedAudioTrackIds.add(audioTrack.id)
+        const suffix = stream.label || `Дорожка ${stream.index + 1}`
+        const sound: ComposeClip = {
+          ...video,
+          id: nextId(),
+          kind: 'audio',
+          name: multi ? `${video.name} · ${suffix}` : video.name,
+          audioTrack: stream.index,
+          groupId,
+          muted: false,
+        }
+        placements.push({ trackId: audioTrack.id, clip: sound })
       }
-      const sound: ComposeClip = {
-        ...video,
-        id: audioId,
-        kind: 'audio',
-        groupId,
-        // Звук ролика живёт в звуковом клипе, поэтому у картинки он выключен —
-        // иначе одна и та же дорожка попала бы в сборку дважды.
-      }
+
       return {
-        tracks: settle(nextTracks.map((track) => {
-          if (track.id === videoTrack?.id) {
-            const clip: ComposeClip = { ...video, id: videoId, groupId, muted: Boolean(audioTrack) }
-            return { ...track, clips: [...track.clips, clip] }
-          }
-          if (track.id === audioTrack?.id) {
-            return { ...track, clips: [...track.clips, sound] }
-          }
-          return track
-        })),
+        tracks: settle(
+          nextTracks.map((track) => {
+            if (track.id === videoTrack?.id) {
+              const clip: ComposeClip = {
+                ...video,
+                id: videoId,
+                groupId,
+                muted: placements.length > 0,
+              }
+              return { ...track, clips: [...track.clips, clip] }
+            }
+            const added = placements.filter((p) => p.trackId === track.id).map((p) => p.clip)
+            if (added.length > 0) {
+              return { ...track, clips: [...track.clips, ...added] }
+            }
+            return track
+          }),
+        ),
         selected: [videoId],
       }
     })
     save(get())
     return videoId
+  },
+
+  /** Кладёт отдельный многодорожечный аудиофайл (.mka и т.п.) сразу всеми дорожками. */
+  addAudioTracks(base, audioTracks, trackId) {
+    get().mark()
+    const groupId = nextId()
+    let firstId = ''
+    const streams =
+      audioTracks.length > 0 ? audioTracks : [{ index: 0, label: undefined }]
+    set((state) => {
+      const end = base.start + base.duration
+      const isFree = (track: ComposeTrack) =>
+        !track.clips.some((item) => item.start < end - 1e-6 && item.start + item.duration > base.start + 1e-6)
+      let nextTracks = [...state.tracks]
+      const usedAudioTrackIds = new Set<string>()
+      const placements: { trackId: string; clip: ComposeClip }[] = []
+      const multi = streams.length > 1
+      streams.forEach((stream, idx) => {
+        const audioMatches = nextTracks.filter(
+          (track) => track.kind === 'audio' && !usedAudioTrackIds.has(track.id),
+        )
+        let audioTrack =
+          (idx === 0 && trackId
+            ? nextTracks.find((track) => track.id === trackId && track.kind === 'audio')
+            : undefined) ?? audioMatches.find(isFree)
+        if (!audioTrack && nextTracks.length < MAX_TRACKS) {
+          audioTrack = { id: nextId(), kind: 'audio', clips: [], level: 1 }
+          nextTracks = [...nextTracks, audioTrack]
+        }
+        if (!audioTrack) {
+          audioTrack = audioMatches[0] ?? nextTracks.find((track) => track.kind === 'audio')
+        }
+        if (!audioTrack) return
+        usedAudioTrackIds.add(audioTrack.id)
+        const id = nextId()
+        if (!firstId) firstId = id
+        const suffix = stream.label || `Дорожка ${stream.index + 1}`
+        placements.push({
+          trackId: audioTrack.id,
+          clip: {
+            ...base,
+            id,
+            kind: 'audio',
+            name: multi ? `${base.name} · ${suffix}` : base.name,
+            audioTrack: stream.index,
+            groupId: multi ? groupId : undefined,
+          },
+        })
+      })
+      return {
+        tracks: settle(
+          nextTracks.map((track) => {
+            const added = placements.filter((p) => p.trackId === track.id).map((p) => p.clip)
+            return added.length > 0 ? { ...track, clips: [...track.clips, ...added] } : track
+          }),
+        ),
+        selected: firstId ? [firstId] : [],
+      }
+    })
+    save(get())
+    return firstId
   },
 
   updateClip(id, patch) {
@@ -3561,9 +3660,14 @@ export const useCompose = create<State>((set, get) => ({
       const clip = get().findClip(id)?.clip
       if (!clip || (clip.kind !== 'video' && clip.kind !== 'audio')) continue
       const next = !clip.reverse
-      // Картинка и звук ролика разворачиваются вместе: иначе губы шли бы в
-      // одну сторону, а голос в другую.
-      for (const item of [clip, get().partnerOf(id)]) {
+      // Картинка и все родные звуковые дорожки ролика разворачиваются вместе:
+      // иначе губы шли бы в одну сторону, а голос в другую.
+      const siblings = clip.groupId
+        ? get()
+            .tracks.flatMap((t) => t.clips)
+            .filter((item) => item.groupId === clip.groupId && item.source === clip.source)
+        : [clip, get().partnerOf(id)]
+      for (const item of siblings) {
         if (!item || touched.has(item.id)) continue
         touched.add(item.id)
         get().updateClip(item.id, { reverse: next })

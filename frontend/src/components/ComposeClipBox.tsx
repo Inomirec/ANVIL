@@ -33,8 +33,9 @@ export const waveCache = new Map<string, WaveData | null>()
 
 /** Сбрасывает кэш звуковой волны для заменённого файла. */
 export function invalidateWave(path: string) {
-  waveCache.delete(path)
-  waveCache.delete(`${path}#st`)
+  for (const key of [...waveCache.keys()]) {
+    if (key === path || key.startsWith(`${path}#`)) waveCache.delete(key)
+  }
 }
 
 function useStereoWavePref(): boolean {
@@ -54,8 +55,14 @@ export function wavePoints(seconds: number): number {
   return Math.min(12000, Math.max(900, Math.round((seconds || 30) * 40)))
 }
 
-export function useWave(path: string, enabled: boolean, seconds: number, stereo = false): WaveData | null {
-  const key = stereo ? `${path}#st` : path
+export function useWave(
+  path: string,
+  enabled: boolean,
+  seconds: number,
+  stereo = false,
+  track = 0,
+): WaveData | null {
+  const key = `${path}${stereo ? '#st' : ''}${track > 0 ? `#t${track}` : ''}`
   const [wave, setWave] = useState<WaveData | null>(() => waveCache.get(key) ?? null)
   useEffect(() => {
     if (!enabled) {
@@ -70,7 +77,7 @@ export function useWave(path: string, enabled: boolean, seconds: number, stereo 
     // Пики как есть, без подгонки под файл: высоту задаёт общая шкала в
     // децибелах (`waveHeight`). При включённой настройке просим 2 канала.
     api
-      .waveform(path, wavePoints(seconds), true, stereo)
+      .waveform(path, wavePoints(seconds), true, stereo, track)
       .then((data) => {
         const entry: WaveData | null = data.peaks
           ? { peaks: data.peaks, left: data.left, right: data.right }
@@ -82,7 +89,7 @@ export function useWave(path: string, enabled: boolean, seconds: number, stereo 
     return () => {
       alive = false
     }
-  }, [path, key, enabled, seconds, stereo])
+  }, [path, key, enabled, seconds, stereo, track])
   return wave
 }
 
@@ -327,7 +334,7 @@ const AudioClipBg = memo(function AudioClipBg({
   viewToPx?: number
 }) {
   const stereoWave = useStereoWavePref()
-  const wave = useWave(clip.source, true, clip.sourceDuration || clip.duration, stereoWave)
+  const wave = useWave(clip.source, true, clip.sourceDuration || clip.duration, stereoWave, clip.audioTrack ?? 0)
   if (!wave) return null
   return (
     <WaveFill

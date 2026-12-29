@@ -245,6 +245,7 @@ export function ComposeTab() {
   const useCustom = useCompose((state) => state.useCustom)
   const addClip = useCompose((state) => state.addClip)
   const addPair = useCompose((state) => state.addPair)
+  const addAudioTracks = useCompose((state) => state.addAudioTracks)
   const clearAll = useCompose((state) => state.clearAll)
   const masterVolume = useCompose((state) => state.masterVolume)
   const loudnorm = useCompose((state) => state.loudnorm)
@@ -912,10 +913,21 @@ export function ComposeTab() {
         x: 0.5,
         y: 0.5,
       }
+      const embeddedAudio = (info.media?.audioTracks ?? []).map((track, pos) => {
+        const title = track.title?.trim()
+        const lang = track.language?.trim()
+        const label =
+          title && lang && !title.toLowerCase().includes(lang.toLowerCase())
+            ? `${lang.toUpperCase()} · ${title}`
+            : title || (lang ? lang.toUpperCase() : `Дорожка ${pos + 1}`)
+        return { index: track.index, label }
+      })
       if (clip.kind === 'video' && clip.hasAudio) {
-        // У ролика со звуком на таймлайне два клипа: видно, что звук есть,
-        // и его можно убавить или убрать, не трогая картинку.
-        addPair(clip, trackId)
+        // У ролика со звуком на таймлайне картинка и все его встроенные
+        // звуковые дорожки: видно каждую озвучку и можно отдельно убавить или убрать.
+        addPair(clip, trackId, embeddedAudio)
+      } else if (clip.kind === 'audio' && embeddedAudio.length > 1) {
+        addAudioTracks(clip, embeddedAudio, trackId)
       } else {
         addClip(clip, trackId)
       }
@@ -1098,8 +1110,12 @@ export function ComposeTab() {
         ? clip
         : undefined
     if (chosen.length === 1) return media(chosen[0])
-    if (chosen.length === 2 && partnerOf(chosen[0].id)?.id === chosen[1].id) {
-      // Показываем ту половину, по которой нажали, — важно лишь для подписи.
+    const sameBundle =
+      chosen.length >= 2 &&
+      Boolean(chosen[0].groupId) &&
+      chosen.every((item) => item.groupId === chosen[0].groupId && item.source === chosen[0].source)
+    if (sameBundle || (chosen.length === 2 && partnerOf(chosen[0].id)?.id === chosen[1].id)) {
+      // Показываем ту часть, по которой нажали, — важно лишь для подписи.
       const first = all.find((clip) => clip.id === picked[0])
       return media(first && chosen.includes(first) ? first : chosen.find((clip) => clip.kind !== 'audio'))
     }

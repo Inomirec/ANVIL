@@ -2515,6 +2515,11 @@ def audio_filter(
     if seek_pad > 0:
         parts.extend((f"atrim=start={seek_pad:.6f}", "asetpts=PTS-STARTPTS"))
     parts.extend(("aresample=48000", "asetpts=N/SR/TB"))
+    # Многоканальные дорожки (5.1/7.1 E-AC-3, AC-3, DTS) сводим в стерео до
+    # эффектов, микширования и кодировщиков (иначе libopus падает на 5.1(side),
+    # а amix мешает разные раскладки непредсказуемо).
+    if clip.audio_channels > 2:
+        parts.append("aformat=channel_layouts=stereo")
     # Эффекты звука и «задом наперёд» — первыми: громкость и затухания
     # относятся уже к тому, что получилось.
     extra = effects.audio_chain(clip)
@@ -2949,8 +2954,9 @@ def build_segment(
         # Только если он там действительно есть — ffmpeg на пустую дорожку
         # отвечает «Stream specifier ':a' matches no streams» и падает.
         if sound and not still:
+            audio_sel = f"[{index}:a:{clip.audio_track}]" if clip.audio_track > 0 else f"[{index}:a]"
             chain.append(
-                f"[{index}:a]" + audio_filter(clip, at, offset, take, seek_pad=seek_pad) + f"[a{index}]"
+                audio_sel + audio_filter(clip, at, offset, take, seek_pad=seek_pad) + f"[a{index}]"
             )
             audio_labels.append(f"[a{index}]")
         index += 1
@@ -3381,11 +3387,22 @@ async def prepare(
                     pass
             if clip.kind == "image":
                 clip.has_audio = False
-            elif clip.has_audio is None:
+            else:
                 try:
-                    clip.has_audio = (await probe(path)).has_audio
+                    info = await probe(path)
+                    if clip.has_audio is None:
+                        clip.has_audio = info.has_audio
+                    if clip.has_audio:
+                        streams = info.audio_tracks
+                        if streams:
+                            if clip.audio_track >= len(streams):
+                                clip.audio_track = 0
+                            clip.audio_channels = streams[clip.audio_track].channels or 0
+                        elif info.audio:
+                            clip.audio_channels = info.audio.channels or 0
                 except (RuntimeError, OSError):
-                    clip.has_audio = False
+                    if clip.has_audio is None:
+                        clip.has_audio = False
             kept.append(clip)
         track.clips = kept
 
