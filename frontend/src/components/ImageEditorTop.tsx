@@ -5,6 +5,7 @@ import {
   Eraser,
   FlipHorizontal2,
   ListX,
+  Loader2,
   Maximize2,
   MousePointer2,
   PaintBucket,
@@ -262,6 +263,7 @@ export function ImageEditor({
   file,
   edit,
   preview,
+  previewLoading = false,
   squareCrop = false,
   activeLayerId: controlledLayerId,
   onActiveLayerChange,
@@ -273,6 +275,8 @@ export function ImageEditor({
   edit: ImageEdit
   /** Просчитанный результат сжатия — то, что покажет кнопка «После». */
   preview?: ImagePreview | null
+  /** Идёт фоновый просчёт превью. */
+  previewLoading?: boolean
   /** Ограничить обрезку квадратом 1:1 (для формата ICO). */
   squareCrop?: boolean
   /** Активный выбранный слой (синхронизируется с секцией «Слои» в правой колонке). */
@@ -344,7 +348,9 @@ export function ImageEditor({
   editRef.current = edit
   const onEditChangeRef = useRef(onEditChange)
   onEditChangeRef.current = onEditChange
-  const autoIcoCropRef = useRef<Rect | null>(null)
+  const hadCropBeforeIcoRef = useRef<boolean>(false)
+  const wasSquareCropRef = useRef<boolean>(false)
+  const lastIcoFileRef = useRef<string>(file.path)
   const spaceRef = useRef(false)
   const panRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
@@ -366,7 +372,8 @@ export function ImageEditor({
     setSelection(null)
     setHistory([])
     setFuture([])
-    autoIcoCropRef.current = null
+    hadCropBeforeIcoRef.current = false
+    wasSquareCropRef.current = false
     resetView()
     setShowAfter(false)
     setMenu(null)
@@ -378,10 +385,24 @@ export function ImageEditor({
   }, [file.path, resetView])
 
   // При выборе ICO сразу показываем квадратную обрезку 1:1 по центру.
+  // Если до переключения на ICO картинка не была обрезана, при уходе с ICO
+  // обрезку убираем полностью — даже если квадрат успели сдвинуть.
+  const hasCrop = Boolean(edit.crop)
   useEffect(() => {
     if (!natural.width || !natural.height) return
     const cur = editRef.current
+    const switchedFile = lastIcoFileRef.current !== file.path
+    if (switchedFile) {
+      // При смене файла родитель сбрасывает imageEdit в соседнем эффекте:
+      // если в cur.crop ещё лежит старая обрезка прошлого файла, ждём сброса.
+      if (cur.crop) return
+      lastIcoFileRef.current = file.path
+    }
     if (squareCrop) {
+      if (!wasSquareCropRef.current) {
+        hadCropBeforeIcoRef.current = Boolean(cur.crop)
+      }
+      wasSquareCropRef.current = true
       if (!cur.crop) {
         const side = Math.min(natural.width, natural.height)
         const square: Rect = {
@@ -390,7 +411,6 @@ export function ImageEditor({
           width: side,
           height: side,
         }
-        autoIcoCropRef.current = square
         onEditChangeRef.current({ ...cur, crop: square })
       } else if (cur.crop.width !== cur.crop.height) {
         const side = Math.min(cur.crop.width, cur.crop.height)
@@ -400,27 +420,23 @@ export function ImageEditor({
           width: side,
           height: side,
         }
-        autoIcoCropRef.current = null
         onEditChangeRef.current({ ...cur, crop: square })
       }
       setTool('crop')
       setSelection({ type: 'crop' })
       return
     }
-    const auto = autoIcoCropRef.current
-    autoIcoCropRef.current = null
-    if (
-      auto &&
-      cur.crop &&
-      cur.crop.x === auto.x &&
-      cur.crop.y === auto.y &&
-      cur.crop.width === auto.width &&
-      cur.crop.height === auto.height
-    ) {
-      onEditChangeRef.current({ ...cur, crop: null })
-      setSelection((was) => (was?.type === 'crop' ? null : was))
+    if (wasSquareCropRef.current) {
+      wasSquareCropRef.current = false
+      const hadBefore = hadCropBeforeIcoRef.current
+      hadCropBeforeIcoRef.current = false
+      if (!hadBefore && cur.crop) {
+        onEditChangeRef.current({ ...cur, crop: null })
+        setSelection((was) => (was?.type === 'crop' ? null : was))
+        setTool((was) => (was === 'crop' ? 'view' : was))
+      }
     }
-  }, [squareCrop, natural.width, natural.height, file.path])
+  }, [squareCrop, natural.width, natural.height, file.path, hasCrop])
 
   const [stageWidth, setStageWidth] = useState(0)
   useLayoutEffect(() => {
@@ -1442,26 +1458,37 @@ export function ImageEditor({
           </button>
         )}
 
-        {preview && (
-          <div className="absolute left-3 top-1.5 z-10 flex overflow-hidden ring-1 ring-line-soft">
-            {[
-              { value: false, label: 'До', size: file.size },
-              { value: true, label: 'После', size: preview.size },
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => setShowAfter(item.value)}
-                className={`px-2.5 py-1 text-[11px] transition-colors ${
-                  showAfter === item.value
-                    ? 'bg-[#1d544f] text-ink'
-                    : 'bg-surface/90 text-ink-faint hover:text-ink-dim'
-                }`}
-              >
-                {item.label}
-                <span className="ml-1.5 font-mono tabular-nums">{humanSize(item.size)}</span>
-              </button>
-            ))}
+        {(preview || previewLoading) && (
+          <div className="absolute left-3 top-1.5 z-10 flex items-center overflow-hidden ring-1 ring-line-soft">
+            {preview ? (
+              [
+                { value: false, label: 'До', size: file.size },
+                { value: true, label: 'После', size: preview.size },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => setShowAfter(item.value)}
+                  className={`flex items-center px-2.5 py-1 text-[11px] transition-colors ${
+                    showAfter === item.value
+                      ? 'bg-[#1d544f] text-ink'
+                      : 'bg-surface/90 text-ink-faint hover:text-ink-dim'
+                  }`}
+                >
+                  {item.label}
+                  {item.value && previewLoading ? (
+                    <Loader2 size={10} className="ml-1.5 animate-spin opacity-80" />
+                  ) : (
+                    <span className="ml-1.5 font-mono tabular-nums">{humanSize(item.size)}</span>
+                  )}
+                </button>
+              ))
+            ) : (
+              <span className="flex items-center gap-1.5 bg-surface/90 px-2.5 py-1 text-[11px] text-ink-faint">
+                <Loader2 size={11} className="animate-spin text-accent-soft" />
+                Считаю превью…
+              </span>
+            )}
           </div>
         )}
       </div>

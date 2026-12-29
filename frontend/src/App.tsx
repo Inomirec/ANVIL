@@ -80,6 +80,7 @@ export default function App() {
   const [imageFormat, setImageFormat] = useState<string>(() => loadPrefs().image?.format ?? 'avif')
   // Превью считает панель справа, а показывает холст слева — состояние общее.
   const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null)
+  const [imagePreviewLoading, setImagePreviewLoading] = useState(false)
   // Выбранная на картинке надпись или заливка: колонка справа показывает её
   // настройки, как в монтаже. «Запомнить для Ctrl+Z» даёт сам редактор.
   const [imageFocus, setImageFocus] = useState<ImageFocus>(null)
@@ -193,6 +194,7 @@ export default function App() {
     setImageEdit(emptyImageEdit)
     setImageFocus(null)
     setImagePreview(null)
+    setImagePreviewLoading(false)
     setActiveLayerId('base')
     setFades(emptyFades)
     setTrackVolume(1)
@@ -317,6 +319,7 @@ export default function App() {
                   file={activeInfo}
                   edit={imageEdit}
                   preview={imagePreview}
+                  previewLoading={imagePreviewLoading}
                   squareCrop={imageFormat === 'ico'}
                   activeLayerId={activeLayerId}
                   onActiveLayerChange={setActiveLayerId}
@@ -376,6 +379,7 @@ export default function App() {
                     onEditChange={setImageEdit}
                     commit={() => imageCommit.current?.()}
                     onPreview={setImagePreview}
+                    onPreviewLoading={setImagePreviewLoading}
                     onFormatChange={setImageFormat}
                   />
                 </div>

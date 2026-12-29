@@ -795,10 +795,16 @@ def _splash_html(version: str, initial_status: str) -> str:
 </html>"""
 
 
-def _style_splash_window(splash) -> None:
-    """Скругляет углы окна заставки на Windows 11/10."""
+_splash_deactivate_handler = None
+
+
+def _style_splash_window(splash, revealed: threading.Event | None = None, icon: Path | None = None) -> None:
+    """Скругляет углы окна заставки, ставит иконку и сворачивает его при клике мимо."""
+    global _splash_deactivate_handler
     if sys.platform != "win32":
         return
+    if icon is not None and icon.exists():
+        _set_window_icon(splash, icon)
     form = getattr(splash, "native", None)
     if form is None:
         return
@@ -825,6 +831,39 @@ def _style_splash_window(splash) -> None:
             rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 24, 24)
             if rgn:
                 ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(rgn), True)
+
+    # Даём окну без рамки стиль WS_MINIMIZEBOX, чтобы клик по значку в панели
+    # задач Windows корректно разворачивал и сворачивал заставку.
+    with contextlib.suppress(Exception):
+        GWL_STYLE = -16
+        WS_MINIMIZEBOX = 0x00020000
+        style = ctypes.windll.user32.GetWindowLongW(ctypes.c_void_p(hwnd), GWL_STYLE)
+        if not (style & WS_MINIMIZEBOX):
+            ctypes.windll.user32.SetWindowLongW(
+                ctypes.c_void_p(hwnd), GWL_STYLE, style | WS_MINIMIZEBOX
+            )
+
+    # При клике мимо окна (потере фокуса) автоматически сворачиваем заставку
+    # в панель задач, чтобы не мешала по центру экрана, пока грузится программа.
+    with contextlib.suppress(Exception):
+        from System import Action  # type: ignore[import-not-found]
+        from System.Windows.Forms import FormWindowState  # type: ignore[import-not-found]
+
+        def on_deactivate(_sender, _args) -> None:
+            if revealed is not None and revealed.is_set():
+                return
+            with contextlib.suppress(Exception):
+                if not form.IsDisposed and form.WindowState != FormWindowState.Minimized:
+                    form.WindowState = FormWindowState.Minimized
+
+        def attach() -> None:
+            form.ShowInTaskbar = True
+            form.MinimizeBox = True
+            form.TopMost = False
+            form.Deactivate += on_deactivate
+
+        _splash_deactivate_handler = on_deactivate
+        form.Invoke(Action(attach))
 
 
 def _set_splash_status(splash, text: str) -> None:
@@ -970,6 +1009,8 @@ def launch_window(
         text_select=True,
     )
 
+    icon = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
+
     initial_status = (
         "Подключаюсь к серверу…" if attach_to is not None else "Разворачивается сервер…"
     )
@@ -980,14 +1021,14 @@ def launch_window(
         height=SPLASH_HEIGHT,
         frameless=True,
         resizable=False,
-        on_top=True,
+        on_top=False,
         background_color="#1b1b1b",
         text_select=False,
     )
     splash_holder[0] = splash
 
     if sys.platform == "win32":
-        splash.events.shown += lambda: _style_splash_window(splash)
+        splash.events.shown += lambda: _style_splash_window(splash, revealed, icon)
 
     def _on_splash_closed() -> None:
         # Если человек закрыл саму заставку до открытия программы — выходим,
@@ -1009,7 +1050,6 @@ def launch_window(
     storage.mkdir(parents=True, exist_ok=True)
 
     # Без своей иконки окно показывается в панели задач как файл Python.
-    icon = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
     if icon.exists() and sys.platform == "win32":
         # Ждём штатного события: раньше показа окна ставить значок не на что.
         window.events.shown += lambda: _set_window_icon(window, icon)

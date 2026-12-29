@@ -107,6 +107,7 @@ export function ImagePanel({
   onEditChange,
   commit,
   onPreview,
+  onPreviewLoading,
   onFormatChange,
 }: {
   file: FileInfo
@@ -117,6 +118,7 @@ export function ImagePanel({
   commit: () => void
   /** Готовое превью уходит наверх: показывает его холст, а не эта панель. */
   onPreview: (preview: ImagePreview | null) => void
+  onPreviewLoading?: (loading: boolean) => void
   onFormatChange?: (format: string) => void
 }) {
   const presets = useStore((state) => state.presets)
@@ -267,32 +269,58 @@ export function ImagePanel({
 
   // Просчёт живёт с задержкой: человек возит ползунок быстрее, чем кодировщик
   // успевает, и без паузы мы бы запускали ffmpeg на каждый пиксель хода.
+  // Предыдущий запрос всегда прерывается через AbortController, чтобы тяжёлые
+  // AVIF-превью не копились очередью и не тормозили запуск обработки.
   const requestId = useRef(0)
+  const previewAbortRef = useRef<AbortController | null>(null)
+  const cancelPreview = () => {
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    onPreviewLoading?.(false)
+  }
   useEffect(() => {
     if (!showPreview || movingUnsupported) {
+      cancelPreview()
       setPreview(null)
       onPreview(null)
       return
     }
 
     const mine = ++requestId.current
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    onPreviewLoading?.(true)
     const timer = setTimeout(() => {
+      const controller = new AbortController()
+      previewAbortRef.current = controller
       api
-        .imagePreview({ source: file.path, image: { ...options, effort: imageEffort(speed), ...editPayload } })
+        .imagePreview(
+          { source: file.path, image: { ...options, effort: imageEffort(speed), ...editPayload } },
+          controller.signal,
+        )
         .then((result) => {
           if (mine !== requestId.current) return
+          previewAbortRef.current = null
+          onPreviewLoading?.(false)
           setPreview(result)
           onPreview(result)
         })
         .catch((error: Error) => {
+          if (controller.signal.aborted || error.name === 'AbortError') return
           if (mine !== requestId.current) return
+          previewAbortRef.current = null
+          onPreviewLoading?.(false)
           setPreview(null)
           onPreview(null)
           toast(error.message, 'error')
         })
     }, 350)
 
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.path, encodeKey(options), speed, editPayload, showPreview])
 
@@ -300,11 +328,20 @@ export function ImagePanel({
     setAskSwitch(false)
     setPreview(null)
     onPreview(null)
+    onPreviewLoading?.(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.path])
 
   // Панель живёт до конца выбора файла — прибираем превью за собой.
-  useEffect(() => () => onPreview(null), [onPreview])
+  useEffect(
+    () => () => {
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+      onPreviewLoading?.(false)
+      onPreview(null)
+    },
+    [onPreview, onPreviewLoading],
+  )
 
   const buildRequest = (source: string, withEdits: boolean, switchFormats: boolean) => ({
     source,
@@ -351,6 +388,9 @@ export function ImagePanel({
   const MAY_MOVE = ['.gif', '.webp', '.png', '.apng']
 
   async function start() {
+    // Обрываем фоновый расчёт превью, чтобы он не отбирал процессор и
+    // подключения у настоящей задачи сжатия.
+    cancelPreview()
     if (options.format === 'webp') return run()
     if (single) {
       if (!movingUnsupported) return run()

@@ -220,7 +220,7 @@ def submit_export(request: ExportRequest) -> Job:
                 async def report(value: float, message: str) -> None:
                     ctx.progress(value, message)
 
-                result = await images.compress(source, output, request.image, report)
+                result = await images.compress(source, output, request.image, report, ctx=ctx)
                 ctx.meta(
                     sizeAfter=result.size,
                     width=result.width,

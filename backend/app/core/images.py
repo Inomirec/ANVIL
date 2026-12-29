@@ -14,15 +14,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable
 
 from ..models import ComposeClip, ImageOptions, ImageText, Rect
 from . import binaries
 from .jobs import failure_text
 from .probe import MediaInfo, probe
+
+if TYPE_CHECKING:
+    from .jobs import JobContext
 
 ProgressCb = Callable[[float, str], Awaitable[None] | None]
 
@@ -275,6 +279,9 @@ def build_args(
             if scale:
                 args += ["-vf", scale]
             args += ["-map", "0:v:0"]
+        out_w = resize[0] if resize else (source_width or 0)
+        out_h = resize[1] if resize else (source_height or 0)
+        large_avif = max(out_w, out_h) >= 1920
         args += [
             "-c:v", "libaom-av1",
             "-still-picture", "1",
@@ -282,6 +289,8 @@ def build_args(
             "-b:v", "0",
             # cpu-used: 0 — медленно и максимально компактно, 8 — быстро.
             "-cpu-used", str(max(0, min(8, options.effort))),
+            "-row-mt", "1",
+            *(["-tiles", "2x2"] if large_avif else []),
             # Формат пикселей задаём каждому потоку отдельно: у картинки он
             # обычный, а у прозрачности — одноплоскостной серый. Общий
             # -pix_fmt превратил бы альфу в трёхплоскостную, и муксер AVIF
@@ -353,7 +362,7 @@ def build_args(
     return args
 
 
-async def _run(args: list[str]) -> None:
+async def _run(args: list[str], *, ctx: JobContext | None = None) -> None:
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,
@@ -361,14 +370,26 @@ async def _run(args: list[str]) -> None:
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
     )
-    _, err = await proc.communicate()
+    if ctx is not None:
+        ctx.track(proc)
+    try:
+        _, err = await proc.communicate()
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
+    finally:
+        if ctx is not None:
+            ctx.untrack(proc)
     if proc.returncode != 0:
         raise RuntimeError(
             failure_text(err.decode("utf-8", "replace").splitlines(), proc.returncode)
         )
 
 
-async def alpha_is_used(source: Path) -> bool:
+async def alpha_is_used(source: Path, *, ctx: JobContext | None = None) -> bool:
     """Действительно ли картинка что-то скрывает прозрачностью.
 
     Наличие альфа-канала ещё ничего не значит: у PNG из скриншотов и
@@ -389,6 +410,7 @@ async def alpha_is_used(source: Path) -> bool:
         "metadata=print:key=lavfi.signalstats.YMIN:file=-",
         "-f", "null", "-",
     ]
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -397,10 +419,27 @@ async def alpha_is_used(source: Path) -> bool:
             creationflags=binaries.CREATE_NO_WINDOW,
             env=binaries.subprocess_env(),
         )
+        if ctx is not None:
+            ctx.track(proc)
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+    except asyncio.CancelledError:
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+        raise
     except Exception:
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
         # Не смогли проверить — считаем, что прозрачность нужна.
         return True
+    finally:
+        if proc is not None and ctx is not None:
+            ctx.untrack(proc)
 
     for line in out.decode("utf-8", "replace").splitlines():
         if "YMIN=" in line:
@@ -411,7 +450,14 @@ async def alpha_is_used(source: Path) -> bool:
     return True
 
 
-async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | None, workdir: Path) -> Path:
+async def _apply_edits(
+    source: Path,
+    options: ImageOptions,
+    info: MediaInfo | None,
+    workdir: Path,
+    *,
+    ctx: JobContext | None = None,
+) -> Path:
     """Кладёт нарисованное поверх картинки отдельным проходом в PNG без потерь.
 
     Мазки кистью, заливки и надписи рисуются в координатах оригинала, до
@@ -516,7 +562,7 @@ async def _apply_edits(source: Path, options: ImageOptions, info: MediaInfo | No
         "-pix_fmt", "rgba",
         "-frames:v", "1",
         str(edited),
-    ])
+    ], ctx=ctx)
     return edited
 
 
@@ -538,6 +584,8 @@ async def compress(
     output: Path,
     options: ImageOptions,
     progress: ProgressCb | None = None,
+    *,
+    ctx: JobContext | None = None,
 ) -> ImageResult:
     """Сжимает изображение с заданным качеством."""
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -546,7 +594,7 @@ async def compress(
     if has_edits(options):
         paint_dir = output.parent / f".{output.stem}.paint"
         try:
-            source = await _apply_edits(source, options, await probe(source), paint_dir)
+            source = await _apply_edits(source, options, await probe(source), paint_dir, ctx=ctx)
         except BaseException:
             shutil.rmtree(paint_dir, ignore_errors=True)
             raise
@@ -565,7 +613,7 @@ async def compress(
             f"{options.format.upper()} хранит только один кадр — "
             "выберите формат WebP, он умеет анимацию."
         )
-    alpha_used = await alpha_is_used(source) if info and info.has_alpha else False
+    alpha_used = await alpha_is_used(source, ctx=ctx) if info and info.has_alpha else False
 
     async def report(value: float, message: str) -> None:
         if progress:
@@ -575,7 +623,7 @@ async def compress(
 
     await report(0.1, "Кодирование")
     try:
-        await _run(build_args(source, output, options, info, options.quality, alpha_used))
+        await _run(build_args(source, output, options, info, options.quality, alpha_used), ctx=ctx)
         size = output.stat().st_size
     finally:
         if paint_dir:

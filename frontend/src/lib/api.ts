@@ -247,10 +247,10 @@ export const api = {
     post<Job>('/api/export/raw', { command, source }),
   exportBatch: (items: unknown[]) =>
     post<{ jobs: Job[]; errors: { source: string; error: string }[] }>('/api/export/batch', { items }),
-  imagePreview: (payload: unknown) =>
-    post<{ url: string; size: number; width: number; height: number }>(
+  imagePreview: (payload: unknown, signal?: AbortSignal) =>
+    request<{ url: string; size: number; width: number; height: number }>(
       '/api/media/image-preview',
-      payload,
+      { method: 'POST', body: JSON.stringify(payload), signal },
     ),
 
   /** Кадр монтажа под иглой. Приходит картинкой, а не ссылкой. */

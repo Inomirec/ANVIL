@@ -662,6 +662,9 @@ async def subtitle_track(
     )
 
 
+_active_image_preview: asyncio.Task[None] | None = None
+
+
 async def _build_preview(source: Path, output: Path, options, tag: int) -> None:
     tmp = output.with_name(f".{output.stem}.{os.getpid()}.{tag}.tmp{output.suffix}")
     try:
@@ -672,8 +675,47 @@ async def _build_preview(source: Path, output: Path, options, tag: int) -> None:
         raise
 
 
+async def _run_cancellable_preview(
+    http_request: Request,
+    source: Path,
+    output: Path,
+    options,
+    tag: int,
+) -> None:
+    """Считает превью картинки с отменой устаревшего расчёта и при разрыве соединения."""
+    global _active_image_preview
+
+    # Новый запрос превью немедленно обрывает прежний (убивая его ffmpeg),
+    # чтобы прокрутка ползунка не выстраивала очередь из десятка тяжёлых AVIF.
+    prev = _active_image_preview
+    if prev is not None and not prev.done():
+        prev.cancel()
+        with contextlib.suppress(BaseException):
+            await prev
+
+    build_task = asyncio.create_task(_build_preview(source, output, options, tag))
+    _active_image_preview = build_task
+
+    async def _watch_disconnect() -> None:
+        while not build_task.done():
+            if await http_request.is_disconnected():
+                build_task.cancel()
+                return
+            await asyncio.sleep(0.1)
+
+    watcher = asyncio.create_task(_watch_disconnect())
+    try:
+        await build_task
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(BaseException):
+            await watcher
+        if _active_image_preview is build_task:
+            _active_image_preview = None
+
+
 @router.post("/image-preview")
-async def image_preview(request: ImagePreviewRequest) -> dict[str, object]:
+async def image_preview(request: ImagePreviewRequest, http_request: Request) -> dict[str, object]:
     """Сжимает картинку теми же настройками, что и экспорт, и отдаёт результат.
 
     Это не оценка, а настоящий файл: и вид, и вес человек видит честными.
@@ -692,27 +734,28 @@ async def image_preview(request: ImagePreviewRequest) -> dict[str, object]:
     output = _preview_dir() / f"{key}{images.EXTENSIONS[options.format]}"
 
     if not output.exists():
-        async with _preview_lock:
-            # Пока ждали очереди, соседний запрос мог всё посчитать за нас.
-            if not output.exists():
-                try:
-                    await _build_preview(source, output, options, 0)
-                except Exception as exc:  # кодировщик падает на битых файлах
-                    raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
-                _prune_previews(output.parent)
+        try:
+            await _run_cancellable_preview(http_request, source, output, options, 0)
+        except asyncio.CancelledError:
+            raise HTTPException(499, "Расчёт превью отменён")
+        except Exception as exc:  # кодировщик падает на битых файлах
+            raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
+        _prune_previews(output.parent)
 
     try:
         info = await probe(output)
     except Exception:
         # Файл превью мог оказаться битым от прежнего обрыва — пересобираем один раз.
-        async with _preview_lock:
+        output.unlink(missing_ok=True)
+        try:
+            await _run_cancellable_preview(http_request, source, output, options, 1)
+            info = await probe(output)
+        except asyncio.CancelledError:
             output.unlink(missing_ok=True)
-            try:
-                await _build_preview(source, output, options, 1)
-                info = await probe(output)
-            except Exception as exc:
-                output.unlink(missing_ok=True)
-                raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
+            raise HTTPException(499, "Расчёт превью отменён")
+        except Exception as exc:
+            output.unlink(missing_ok=True)
+            raise HTTPException(500, f"Не удалось собрать превью: {exc}") from exc
 
     stream = info.video if info else None
     return {

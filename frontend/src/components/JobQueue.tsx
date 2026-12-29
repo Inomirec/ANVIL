@@ -517,6 +517,17 @@ const JobRow = memo(function JobRow({
     encode: <ScrollText size={12} />,
   }[job.kind]
 
+  const elapsedText =
+    job.status === 'done'
+      ? formatElapsed(
+          typeof job.meta?.elapsed === 'number'
+            ? job.meta.elapsed
+            : job.startedAt != null && job.finishedAt != null
+              ? Math.max(0, job.finishedAt - job.startedAt)
+              : null,
+        )
+      : ''
+
   return (
     <li className="rounded-lg bg-surface-2 px-3 py-2">
       <div className="flex items-center gap-2.5">
@@ -539,6 +550,7 @@ const JobRow = memo(function JobRow({
             {job.status === 'running' && job.startedAt
               ? timeLeft(Date.now() / 1000 - job.startedAt, job.progress)
               : ''}
+            {elapsedText ? ` · ${elapsedText}` : ''}
             {job.meta?.preset ? ` · ${job.meta.preset}` : ''}
           </p>
         </div>
@@ -671,6 +683,23 @@ const JobRow = memo(function JobRow({
     </li>
   )
 })
+
+/**
+ * Сколько времени заняла обработка — «0.8 с», «14 с», «2 мин 5 с», «1 ч 4 мин».
+ */
+function formatElapsed(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return ''
+  if (seconds < 0.1) return '< 0.1 с'
+  if (seconds < 10) return `${seconds.toFixed(1)} с`
+  const whole = Math.round(seconds)
+  if (whole < 60) return `${whole} с`
+  const mins = Math.floor(whole / 60)
+  const secs = whole % 60
+  if (mins < 60) return secs ? `${mins} мин ${secs} с` : `${mins} мин`
+  const hours = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return remMins ? `${hours} ч ${remMins} мин` : `${hours} ч`
+}
 
 /**
  * Сколько ещё ждать — « · ещё ≈ 2 мин»: по тому, как быстро шло до сих пор.
