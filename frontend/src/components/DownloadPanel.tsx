@@ -592,120 +592,25 @@ export function DownloadPanel() {
 
           {mode === 'audio' ? (
             <Section title="Звук">
-              <Segmented
-                value={audioFormat}
-                onChange={(value) => {
-                  setAudioFormat(value)
-                  savePrefs({ downloadAudioFormat: value })
-                }}
-                options={[
-                  { value: 'opus', label: 'Opus', title: 'Минимальный вес' },
-                  { value: 'mp3', label: 'MP3', title: 'Совместимость со всем' },
-                  {
-                    value: 'm4a',
-                    label: 'AAC',
-                    title: 'Открывается везде. Файл будет с расширением .m4a — это обычная обёртка для AAC: в ней хранятся название, обложка и разметка для перемотки',
-                  },
-                  { value: 'best', label: 'Авто', title: 'Оставить формат источника — без перекодирования' },
-                ]}
-              />
-              <Choice
-                label="Озвучка"
-                hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
-                value={audioLanguage}
-                options={AUDIO_LANGUAGES}
-                onChange={(value) => {
-                  setAudioLanguage(value)
-                  savePrefs({ downloadAudioLanguage: value })
-                }}
-              />
-              {audioFormat !== 'best' && (
-                <Choice
-                  label="Качество"
-                  hint="Битрейт звука после перевода в выбранный формат. Выше, чем отдаёт сайт, лучше не станет"
-                  value={String(audioQuality)}
-                  options={AUDIO_QUALITIES}
-                  onChange={(value) => {
-                    setAudioQuality(Number(value))
-                    savePrefs({ downloadAudioQuality: Number(value) })
-                  }}
-                />
-              )}
-            </Section>
-          ) : mode === 'subtitles' ? (
-            <Section title="Субтитры">
-              <Choice
-                label="Язык субтитров"
-                hint="Какие субтитры скачать. Только готовые субтитры этого языка (обычные или родные автоматические, без автоперевода)"
-                value={subtitles || 'ru'}
-                options={SUBTITLE_LANGUAGES.filter((item) => item.value !== '')}
-                onChange={(value) => {
-                  setSubtitles(value)
-                  savePrefs({ downloadSubtitles: value })
-                }}
-              />
-              <p className="text-[11px] leading-snug text-ink-faint">
-                Скачается только .srt, без ролика. Берутся готовые субтитры выбранного языка без автоперевода.
-              </p>
-            </Section>
-          ) : mode !== 'images' ? (
-            <Section
-              title="Видео"
-              id="download.video"
-              summary={`${HEIGHTS.find((item) => item.value === String(maxHeight))?.label ?? ''} · ${
-                CONTAINERS.find((item) => item.value === shownContainer)?.label
-              }${codec !== 'any' ? ` · ${codec === 'h264' ? 'H.264' : 'AV1'}` : ''}`}
-            >
-              <div className="flex gap-2">
-                <Choice
-                  label="Качество"
-                  hint="Предел качества. Если у ролика меньше, скачается то, что есть"
-                  value={String(maxHeight)}
-                  options={HEIGHTS}
-                  onChange={(value) => {
-                    setMaxHeight(Number(value))
-                    savePrefs({ downloadHeight: Number(value) })
-                  }}
-                />
-                <Choice
-                  label="Формат файла"
-                  hint="«Коробка», в которую сложатся видео и звук. Если не знаете, что выбрать, — MP4"
-                  value={shownContainer}
-                  options={CONTAINERS.map((item) => ({
-                    ...item,
-                    disabled: item.value === 'webm' && codec === 'h264',
-                  }))}
-                  onChange={(value) => {
-                    setContainer(value as Container)
-                    savePrefs({ downloadContainer: value as Container })
-                  }}
-                />
-              </div>
-              <div>
-                <span className="label">Кодек</span>
-                <Segmented<Codec>
-                  value={codec}
-                  onChange={(value) => {
-                    setCodec(value)
-                    savePrefs({ downloadCodec: value })
-                  }}
-                  options={CODECS}
+              <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+                <Segmented
                   fit
-                />
-              </div>
-              <div>
-                <span className="label">Звук</span>
-                <Segmented<Sound>
-                  value={sound}
+                  value={audioFormat}
                   onChange={(value) => {
-                    setSound(value)
-                    savePrefs({ downloadSound: value })
+                    setAudioFormat(value)
+                    savePrefs({ downloadAudioFormat: value })
                   }}
-                  options={SOUNDS}
-                  fit
+                  options={[
+                    { value: 'opus', label: 'Opus', title: 'Минимальный вес' },
+                    { value: 'mp3', label: 'MP3', title: 'Совместимость со всем' },
+                    {
+                      value: 'm4a',
+                      label: 'AAC',
+                      title: 'Открывается везде. Файл будет с расширением .m4a — это обычная обёртка для AAC: в ней хранятся название, обложка и разметка для перемотки',
+                    },
+                    { value: 'best', label: 'Авто', title: 'Оставить формат источника — без перекодирования' },
+                  ]}
                 />
-              </div>
-              <div className="flex gap-2">
                 <Choice
                   label="Озвучка"
                   hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
@@ -716,16 +621,118 @@ export function DownloadPanel() {
                     savePrefs({ downloadAudioLanguage: value })
                   }}
                 />
+                {audioFormat !== 'best' && (
+                  <Choice
+                    label="Качество"
+                    hint="Битрейт звука после перевода в выбранный формат. Выше, чем отдаёт сайт, лучше не станет"
+                    value={String(audioQuality)}
+                    options={AUDIO_QUALITIES}
+                    onChange={(value) => {
+                      setAudioQuality(Number(value))
+                      savePrefs({ downloadAudioQuality: Number(value) })
+                    }}
+                  />
+                )}
+              </div>
+            </Section>
+          ) : mode === 'subtitles' ? (
+            <Section title="Субтитры">
+              <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
                 <Choice
-                  label="Субтитры"
-                  hint="Готовые субтитры выбранного языка (обычные или родные автоматические, без автоперевода). Вшиваются дорожкой прямо в ролик"
-                  value={subtitles}
-                  options={SUBTITLE_LANGUAGES}
+                  label="Язык субтитров"
+                  hint="Какие субтитры скачать. Только готовые субтитры этого языка (обычные или родные автоматические, без автоперевода)"
+                  value={subtitles || 'ru'}
+                  options={SUBTITLE_LANGUAGES.filter((item) => item.value !== '')}
                   onChange={(value) => {
                     setSubtitles(value)
                     savePrefs({ downloadSubtitles: value })
                   }}
                 />
+                <p className="text-[11px] leading-snug text-ink-faint">
+                  Скачается только .srt, без ролика. Берутся готовые субтитры выбранного языка без автоперевода.
+                </p>
+              </div>
+            </Section>
+          ) : mode !== 'images' ? (
+            <Section
+              title="Видео"
+              id="download.video"
+              summary={`${HEIGHTS.find((item) => item.value === String(maxHeight))?.label ?? ''} · ${
+                CONTAINERS.find((item) => item.value === shownContainer)?.label
+              }${codec !== 'any' ? ` · ${codec === 'h264' ? 'H.264' : 'AV1'}` : ''}`}
+            >
+              <div className="space-y-2.5">
+                <div className="flex gap-2 rounded-xl bg-surface-2 px-3 py-2.5">
+                  <Choice
+                    label="Качество"
+                    hint="Предел качества. Если у ролика меньше, скачается то, что есть"
+                    value={String(maxHeight)}
+                    options={HEIGHTS}
+                    onChange={(value) => {
+                      setMaxHeight(Number(value))
+                      savePrefs({ downloadHeight: Number(value) })
+                    }}
+                  />
+                  <Choice
+                    label="Формат файла"
+                    hint="«Коробка», в которую сложатся видео и звук. Если не знаете, что выбрать, — MP4"
+                    value={shownContainer}
+                    options={CONTAINERS.map((item) => ({
+                      ...item,
+                      disabled: item.value === 'webm' && codec === 'h264',
+                    }))}
+                    onChange={(value) => {
+                      setContainer(value as Container)
+                      savePrefs({ downloadContainer: value as Container })
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5 rounded-xl bg-surface-2 px-3 py-2.5">
+                  <span className="label">Кодек</span>
+                  <Segmented<Codec>
+                    value={codec}
+                    onChange={(value) => {
+                      setCodec(value)
+                      savePrefs({ downloadCodec: value })
+                    }}
+                    options={CODECS}
+                    fit
+                  />
+                </div>
+                <div className="space-y-1.5 rounded-xl bg-surface-2 px-3 py-2.5">
+                  <span className="label">Звук</span>
+                  <Segmented<Sound>
+                    value={sound}
+                    onChange={(value) => {
+                      setSound(value)
+                      savePrefs({ downloadSound: value })
+                    }}
+                    options={SOUNDS}
+                    fit
+                  />
+                </div>
+                <div className="flex gap-2 rounded-xl bg-surface-2 px-3 py-2.5">
+                  <Choice
+                    label="Озвучка"
+                    hint="Если у ролика есть озвучки на других языках. Нет нужной — скачается оригинал"
+                    value={audioLanguage}
+                    options={AUDIO_LANGUAGES}
+                    onChange={(value) => {
+                      setAudioLanguage(value)
+                      savePrefs({ downloadAudioLanguage: value })
+                    }}
+                  />
+                  <Choice
+                    label="Субтитры"
+                    hint="Готовые субтитры выбранного языка (обычные или родные автоматические, без автоперевода). Вшиваются дорожкой прямо в ролик"
+                    value={subtitles}
+                    options={SUBTITLE_LANGUAGES}
+                    onChange={(value) => {
+                      setSubtitles(value)
+                      savePrefs({ downloadSubtitles: value })
+                    }}
+                  />
+                </div>
               </div>
             </Section>
           ) : null}
