@@ -1,7 +1,20 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowLeftRight, AudioLines, ChevronDown, Zap } from 'lucide-react'
 import { SliderNumber } from './ComposeTextPanel'
 import { useCompose } from '../composeStore'
+import { useStore } from '../store'
+import {
+  addCustomPreset,
+  composePresetTech,
+  deleteCustomPreset,
+  loadScopePresets,
+  MAX_CUSTOM_PRESETS,
+  resetPresetOverride,
+  savePresetOverride,
+  updateCustomPreset,
+  useScopePresets,
+} from '../lib/customPresets'
+import { AddPresetButton, PresetCard } from './PresetCard'
 import { Dropdown, MarkIcons, Section, Segmented, Toggle } from './ui'
 
 /**
@@ -39,9 +52,42 @@ export interface RenderPreset extends RenderSettings {
 /** Размер кадра проекта — по нему считаются подписи битрейта. */
 export type Frame = { width: number; height: number }
 
+type SavedComposePresetData = Omit<RenderSettings, 'useGpu'>
+
+function mergedComposePresets(): (RenderPreset & { _custom?: boolean; _modified?: boolean; _stock?: RenderPreset })[] {
+  const store = loadScopePresets<SavedComposePresetData>('compose')
+  const stock = BUILTIN_PRESETS.map((base) => {
+    const ov = store.overrides[base.id]
+    if (!ov) {
+      return { ...base, tech: composePresetTech(base), _stock: base }
+    }
+    const next: RenderPreset = {
+      ...base,
+      ...(ov.data ?? {}),
+      label: ov.label ?? base.label,
+      tech: '',
+    }
+    next.tech = composePresetTech(next)
+    return { ...next, _modified: true, _stock: base }
+  })
+  const custom = store.custom.map((item) => {
+    const merged: RenderPreset = {
+      ...BUILTIN_PRESETS[0],
+      ...item.data,
+      id: item.id,
+      label: item.label,
+      tech: '',
+      useGpu: false,
+    }
+    merged.tech = composePresetTech(merged)
+    return { ...merged, _custom: true }
+  })
+  return [...stock, ...custom]
+}
+
 /** Как называется набор, с которым совпадают настройки, — или «Свои настройки». */
 export function presetName(value: RenderSettings, frame: Frame): string {
-  const found = BUILTIN_PRESETS.find((preset) => sameAs(value, preset, frame))
+  const found = mergedComposePresets().find((preset) => sameAs(value, preset, frame))
   return found ? found.label : 'Свои настройки'
 }
 
@@ -93,24 +139,33 @@ export const BUILTIN_PRESETS: RenderPreset[] = [
   },
 ]
 
-/** Настройки набора; битрейт — по размеру кадра проекта. */
-function settingsOf(preset: RenderPreset, frame: Frame): RenderSettings {
-  const { id: _id, label: _label, tech: _tech, bitrateLevel, ...settings } = preset
-  return { ...settings, bitrateKbps: bitrateMarks(settings.videoCodec, frame)[bitrateLevel].value }
+/** Настройки набора; если у шаблона задан конкретный битрейт — берём его, иначе по кадру проекта. */
+function settingsOf(preset: RenderPreset & { _modified?: boolean; _custom?: boolean }, frame: Frame): RenderSettings {
+  const { id: _id, label: _label, tech: _tech, bitrateLevel, _modified, _custom, ...settings } = preset
+  const resolvedBitrate =
+    settings.bitrateKbps > 0
+      ? settings.bitrateKbps
+      : _modified || _custom
+        ? 0
+        : bitrateMarks(settings.videoCodec, frame)[bitrateLevel].value
+  return { ...settings, bitrateKbps: resolvedBitrate }
 }
 
 /**
  * Совпадают ли нынешние настройки с набором — по этому его и подсвечиваем.
- *
- * Способ задания веса в счёт не идёт: набор — это кодеки и их настройки, а
- * чем крутить вес, человек решает отдельно. Поэтому сравнивается то, чем вес
- * задан сейчас: битрейт — с битрейтом набора, качество — с качеством. У
- * одного звука не важно и всё, что про картинку.
  */
-export function sameAs(value: RenderSettings, preset: RenderPreset, frame: Frame): boolean {
+export function sameAs(
+  value: RenderSettings,
+  preset: RenderPreset & { _modified?: boolean; _custom?: boolean },
+  frame: Frame,
+): boolean {
   const settings = settingsOf(preset, frame)
   if (Boolean(value.audioOnly) !== Boolean(settings.audioOnly)) return false
   const picture: (keyof RenderSettings)[] = ['videoCodec', 'crf', 'bitrateKbps', 'speedPreset', 'container']
+  // Для пользовательских / изменённых шаблонов сверяем и режим (битрейт vs CRF).
+  if ((preset._modified || preset._custom) && !settings.audioOnly) {
+    if ((value.bitrateKbps > 0) !== (settings.bitrateKbps > 0)) return false
+  }
   const unused: keyof RenderSettings = value.bitrateKbps > 0 ? 'crf' : 'bitrateKbps'
   // Видеокарта — дополнительная настройка, не часть набора.
   return (Object.keys(settings) as (keyof RenderSettings)[])
@@ -458,40 +513,139 @@ export function ComposeRenderPanel({
     </button>
   )
 
+  const toast = useStore((state) => state.toast)
+  const scopeStore = useScopePresets<SavedComposePresetData>('compose')
+  const [pickedId, setPickedId] = useState<string | null>(null)
+  const allPresets = useMemo<(RenderPreset & { _custom?: boolean; _modified?: boolean; _stock?: RenderPreset })[]>(() => {
+    const stock = BUILTIN_PRESETS.map((base) => {
+      const ov = scopeStore.overrides[base.id]
+      if (!ov) {
+        return { ...base, tech: composePresetTech(base), _stock: base }
+      }
+      const next: RenderPreset = {
+        ...base,
+        ...(ov.data ?? {}),
+        label: ov.label ?? base.label,
+        tech: '',
+      }
+      next.tech = composePresetTech(next)
+      return { ...next, _modified: true, _stock: base }
+    })
+    const customList = scopeStore.custom.map((item) => {
+      const merged: RenderPreset = {
+        ...BUILTIN_PRESETS[0],
+        ...item.data,
+        id: item.id,
+        label: item.label,
+        tech: '',
+        useGpu: false,
+      }
+      merged.tech = composePresetTech(merged)
+      return { ...merged, _custom: true }
+    })
+    return [...stock, ...customList]
+  }, [scopeStore])
+
+  const activePreset =
+    (pickedId ? allPresets.find((p) => p.id === pickedId && sameAs(value, p, frame)) : undefined) ??
+    allPresets.find((p) => sameAs(value, p, frame))
+
+  const currentSnapshot = (): SavedComposePresetData => ({
+    videoCodec: value.videoCodec,
+    crf: value.crf,
+    bitrateKbps: value.bitrateKbps,
+    speedPreset: value.speedPreset,
+    audioCodec: value.audioCodec,
+    audioBitrateKbps: value.audioBitrateKbps,
+    container: value.container,
+    audioOnly: Boolean(value.audioOnly),
+  })
+
+  const applyComposePreset = (preset: RenderPreset & { _modified?: boolean; _custom?: boolean }) => {
+    setPickedId(preset.id)
+    const settings = settingsOf(preset, frame)
+    if (preset._modified || preset._custom) {
+      // Пользовательский или изменённый шаблон применяет именно тот режим
+      // (CRF или битрейт), который сохранил человек.
+      setLast((was) => ({
+        bitrate: settings.bitrateKbps > 0 ? settings.bitrateKbps : was.bitrate,
+        crf: settings.crf,
+      }))
+      onChange({ ...settings, useGpu: value.useGpu })
+      return
+    }
+    setLast({ bitrate: settings.bitrateKbps, crf: settings.crf })
+    onChange({
+      ...settings,
+      bitrateKbps: byBitrate ? settings.bitrateKbps : 0,
+      useGpu: value.useGpu,
+    })
+  }
+
   return (
     <>
-    <Section title="Шаблоны" id="compose.render" summary={presetName(value, frame)}>
+    <Section title="Шаблоны" id="compose.render" summary={activePreset?.label ?? 'Свои настройки'}>
       <div className="grid gap-1.5">
-        {BUILTIN_PRESETS.map((preset) => {
-          const picked = sameAs(value, preset, frame)
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              // Видеокарта — своя настройка человека, шаблон её не трогает.
-              onClick={() => {
-                const settings = settingsOf(preset, frame)
-                // Шаблон не переключает способ задания веса: задан качеством —
-                // берётся качество шаблона, битрейтом — его битрейт. Второе
-                // запоминается, чтобы переключатель показал число шаблона.
-                setLast({ bitrate: settings.bitrateKbps, crf: settings.crf })
-                onChange({
-                  ...settings,
-                  bitrateKbps: byBitrate ? settings.bitrateKbps : 0,
-                  useGpu: value.useGpu,
-                })
-              }}
-              className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                picked
-                  ? 'border-accent/60 bg-accent/10 shadow-[0_0_8px_rgba(35,124,117,0.12)]'
-                  : 'border-line-soft bg-surface-2 hover:border-line hover:bg-surface-3'
-              }`}
-            >
-              <span className="block text-[13px] font-medium text-ink">{preset.label}</span>
-              <span className="mt-0.5 block font-mono text-[10px] text-ink-faint/60">{preset.tech}</span>
-            </button>
-          )
-        })}
+        {allPresets.map((preset) => (
+          <PresetCard
+            key={preset.id}
+            label={preset.label}
+            tech={preset.tech}
+            active={activePreset?.id === preset.id}
+            isCustom={Boolean(preset._custom)}
+            isModified={Boolean(preset._modified)}
+            onSelect={() => applyComposePreset(preset)}
+            onUpdate={() => {
+              const data = currentSnapshot()
+              if (preset._custom) {
+                updateCustomPreset('compose', preset.id, { data })
+              } else {
+                savePresetOverride('compose', preset.id, { data })
+              }
+              setPickedId(preset.id)
+              toast(`Шаблон «${preset.label}» обновлён`, 'ok')
+            }}
+            onReset={
+              !preset._custom
+                ? () => {
+                    resetPresetOverride('compose', preset.id)
+                    if (activePreset?.id === preset.id && preset._stock) {
+                      applyComposePreset(preset._stock)
+                    }
+                    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
+                  }
+                : undefined
+            }
+            onDelete={
+              preset._custom
+                ? () => {
+                    deleteCustomPreset('compose', preset.id)
+                    if (pickedId === preset.id) setPickedId(null)
+                  }
+                : undefined
+            }
+            onRename={(nextLabel) => {
+              if (preset._custom) {
+                updateCustomPreset('compose', preset.id, { label: nextLabel })
+              } else {
+                savePresetOverride('compose', preset.id, { label: nextLabel })
+              }
+            }}
+          />
+        ))}
+        {scopeStore.custom.length < MAX_CUSTOM_PRESETS && (
+          <AddPresetButton
+            onClick={() => {
+              const created = addCustomPreset('compose', currentSnapshot())
+              if (!created) return
+              setPickedId(created.id)
+              toast(`Создан шаблон «${created.label}»`, 'ok')
+            }}
+            hint={`Создать свой шаблон из текущих «Ручных настроек» (доступно ещё ${
+              MAX_CUSTOM_PRESETS - scopeStore.custom.length
+            } из ${MAX_CUSTOM_PRESETS})`}
+          />
+        )}
       </div>
     </Section>
 

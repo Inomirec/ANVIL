@@ -36,23 +36,21 @@ _CODEC_NAMES = {
 
 
 def _tech(video: dict[str, Any], audio: dict[str, Any]) -> str:
-    """Строка вида «AV1 · Opus 96k · качество 43».
-
-    Человеку не нужно знать, что такое CRF, чтобы им пользоваться, — но
-    видеть, чем один пресет отличается от другого, полезно: иначе выбор
-    между «Балансом» и «Качеством» превращается в гадание.
-    """
+    """Строка вида «AV1 · Opus 96k · CRF 43» или «H.264 · AAC 192k · 4500 кбит/с»."""
     parts = [_CODEC_NAMES.get(video.get("codec", ""), video.get("codec", ""))]
 
     sound = _CODEC_NAMES.get(audio.get("codec", ""), audio.get("codec", ""))
-    if audio.get("bitrate_kbps"):
-        sound = f"{sound} {audio['bitrate_kbps']}k"
-    parts.append(sound)
+    if sound:
+        if audio.get("bitrate_kbps") and audio.get("codec") not in {"flac", "none", "copy"}:
+            sound = f"{sound} {audio['bitrate_kbps']}k"
+        parts.append(sound)
 
-    if video.get("codec") != "copy" and video.get("crf") is not None:
-        # Ноль у кодеков означает «без потерь», но подпись «качество 0»
-        # читается ровно наоборот — пишем словами.
-        parts.append("без потерь" if video["crf"] == 0 else f"качество {video['crf']}")
+    if video.get("codec") != "copy":
+        bitrate = video.get("bitrate_kbps") or 0
+        if bitrate > 0:
+            parts.append(f"{bitrate} кбит/с")
+        elif video.get("crf") is not None:
+            parts.append("без потерь" if video["crf"] == 0 else f"CRF {video['crf']}")
     return " · ".join(parts)
 
 
@@ -170,6 +168,19 @@ def _image(
 
 
 VIDEO_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "stream_copy",
+        "kind": "video",
+        "label": "Без перекодирования",
+        "hint": "Работа с файлом без перекодирования и потери качества: быстрая обрезка (по ключевым кадрам), смена контейнера (MKV ↔ MP4), добавление или вырезка звука и субтитров. Если не менять границы обрезки и выбрать «Достать» у звука или субтитров — извлекутся только они, без копии видео.",
+        "tech": "обрезка · контейнер · сабы/звук",
+        "accent": "slate",
+        "options": {
+            "video": {"codec": "copy", "max_height": 0, "max_fps": 0},
+            "audio": {"codec": "copy", "loudnorm": False},
+            "stream_copy": True,
+        },
+    },
     _video(
         "pack_quality",
         "Качество",
@@ -236,19 +247,6 @@ VIDEO_PRESETS: list[dict[str, Any]] = [
         audio_bitrate=320,
         accent="emerald",
     ),
-    {
-        "id": "stream_copy",
-        "kind": "video",
-        "label": "Без перекодирования",
-        "hint": "Работа с файлом без перекодирования и потери качества: быстрая обрезка (по ключевым кадрам), смена контейнера (MKV ↔ MP4), добавление или вырезка звука и субтитров. Если не менять границы обрезки и выбрать «Достать» у звука или субтитров — извлекутся только они, без копии видео.",
-        "tech": "обрезка · контейнер · сабы/звук",
-        "accent": "slate",
-        "options": {
-            "video": {"codec": "copy", "max_height": 0, "max_fps": 0},
-            "audio": {"codec": "copy", "loudnorm": False},
-            "stream_copy": True,
-        },
-    },
 ]
 
 AUDIO_PRESETS: list[dict[str, Any]] = [

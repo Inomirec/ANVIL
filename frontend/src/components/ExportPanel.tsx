@@ -25,6 +25,18 @@ import type { Fades } from './Timeline'
 import { SliderNumber } from './ComposeTextPanel'
 import { initialTracks, TracksSection, type TrackChoice } from './TracksSection'
 import { Button, ColumnTabs, Dropdown, MarkIcons, QuietHints, Section, Segmented, Toggle, useColumnTab } from './ui'
+import {
+  addCustomPreset,
+  audioPresetTech,
+  deleteCustomPreset,
+  MAX_CUSTOM_PRESETS,
+  resetPresetOverride,
+  savePresetOverride,
+  updateCustomPreset,
+  useScopePresets,
+  videoPresetTech,
+} from '../lib/customPresets'
+import { AddPresetButton, PresetCard } from './PresetCard'
 
 /** Частоты кадров на выбор: как в монтаже и ниже — меньше кадров, легче файл. */
 const FPS_STEPS = [10, 12, 15, 20, 24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60000 / 1001, 60, 120]
@@ -32,6 +44,7 @@ const FPS_STEPS = [10, 12, 15, 20, 24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 6
 const DEFAULT_VIDEO: VideoOptions = {
   codec: 'av1_svt',
   crf: 43,
+  bitrate_kbps: 0,
   speed_preset: '6',
   max_height: 720,
   max_fps: 0,
@@ -152,13 +165,78 @@ export function ExportPanel({
   // GIF обрабатывается как ролик: звука нет, обрезать незачем, а пресеты —
   // видео плюс движущийся WebP.
   const gif = file?.kind === 'image' && file.ext.toLowerCase() === 'gif'
-  const kindPresets: Preset[] = useMemo(
+  const presetScope = isAudio ? 'audio' : 'video'
+  const scopeStore = useScopePresets<{
+    video?: Partial<VideoOptions>
+    audio?: Partial<AudioOptions>
+  }>(presetScope)
+
+  const stockKindPresets: Preset[] = useMemo(
     () =>
       gif
         ? [...(presets.video ?? []).filter((preset) => !preset.options.stream_copy), GIF_WEBP]
         : ((isAudio ? presets.audio : presets.video) ?? []),
     [presets, isAudio, gif],
   )
+
+  // Объединяем стоковые шаблоны с пользовательскими правками + добавляем
+  // до 2 пользовательских шаблонов внизу списка.
+  const kindPresets: (Preset & { _custom?: boolean; _modified?: boolean; _stock?: Preset })[] = useMemo(() => {
+    const mergedStock = stockKindPresets.map((stock) => {
+      if (stock.options.stream_copy || stock.id === GIF_WEBP.id) {
+        return { ...stock, _stock: stock }
+      }
+      const ov = scopeStore.overrides[stock.id]
+      if (!ov) {
+        const tech = isAudio
+          ? audioPresetTech(stock.options.audio ?? {})
+          : videoPresetTech(stock.options.video ?? {}, stock.options.audio)
+        return { ...stock, tech, _stock: stock }
+      }
+      const mergedVideo = ov.data?.video
+        ? { ...(stock.options.video ?? {}), ...ov.data.video }
+        : stock.options.video
+      const mergedAudio = ov.data?.audio
+        ? { ...(stock.options.audio ?? {}), ...ov.data.audio }
+        : stock.options.audio
+      const tech = isAudio
+        ? audioPresetTech(mergedAudio ?? {})
+        : videoPresetTech(mergedVideo ?? {}, mergedAudio)
+      return {
+        ...stock,
+        label: ov.label ?? stock.label,
+        tech,
+        options: {
+          ...stock.options,
+          ...(mergedVideo ? { video: mergedVideo } : {}),
+          ...(mergedAudio ? { audio: mergedAudio } : {}),
+        },
+        _modified: true,
+        _stock: stock,
+      }
+    })
+    const customList = scopeStore.custom.map((item) => {
+      const vOpts = item.data?.video
+      const aOpts = item.data?.audio
+      const tech = isAudio
+        ? audioPresetTech(aOpts ?? {})
+        : videoPresetTech(vOpts ?? {}, aOpts)
+      return {
+        id: item.id,
+        kind: presetScope,
+        label: item.label,
+        hint: 'Пользовательский шаблон. Двойной клик по названию — переименовать.',
+        tech,
+        accent: '',
+        options: {
+          ...(vOpts ? { video: vOpts } : {}),
+          ...(aOpts ? { audio: aOpts } : {}),
+        },
+        _custom: true,
+      } as Preset & { _custom?: boolean; _modified?: boolean; _stock?: Preset }
+    })
+    return [...mergedStock, ...customList]
+  }, [stockKindPresets, scopeStore, isAudio, presetScope])
 
   const [presetId, setPresetId] = useState<string>('')
   const [video, setVideo] = useState<VideoOptions>(() => {
@@ -287,6 +365,85 @@ export function ExportPanel({
       } as AudioOptions))
     }
     setStreamCopy(false)
+  }
+
+  /** Текущие ручные настройки для записи в шаблон. */
+  function currentManualSnapshot() {
+    if (isAudio) {
+      return {
+        audio: {
+          codec: audio.codec,
+          bitrate_kbps: audio.bitrate_kbps,
+        },
+      }
+    }
+    return {
+      video: {
+        codec: video.codec,
+        crf: video.crf,
+        bitrate_kbps: video.bitrate_kbps ?? 0,
+        adapt_crf: false,
+      },
+      audio: {
+        codec: audio.codec,
+        bitrate_kbps: audio.bitrate_kbps,
+      },
+    }
+  }
+
+  function updateTemplate(preset: Preset & { _custom?: boolean }) {
+    const data = currentManualSnapshot()
+    if (preset._custom) {
+      updateCustomPreset(presetScope, preset.id, { data })
+    } else {
+      savePresetOverride(presetScope, preset.id, { data })
+    }
+    setPresetId(preset.id)
+    setStreamCopy(false)
+    savePrefs(
+      gif
+        ? { gifPreset: preset.id }
+        : isAudio
+          ? { audioPreset: preset.id }
+          : { videoPreset: preset.id },
+    )
+    toast(`Шаблон «${preset.label}» обновлён`, 'ok')
+  }
+
+  function resetTemplate(preset: Preset & { _stock?: Preset }) {
+    resetPresetOverride(presetScope, preset.id)
+    if (presetId === preset.id && preset._stock) {
+      applyPreset(preset._stock)
+    }
+    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
+  }
+
+  function renameTemplate(preset: Preset & { _custom?: boolean }, nextLabel: string) {
+    if (preset._custom) {
+      updateCustomPreset(presetScope, preset.id, { label: nextLabel })
+    } else {
+      savePresetOverride(presetScope, preset.id, { label: nextLabel })
+    }
+  }
+
+  function createCustomTemplate() {
+    const created = addCustomPreset(presetScope, currentManualSnapshot())
+    if (!created) return
+    setPresetId(created.id)
+    setStreamCopy(false)
+    savePrefs(
+      gif
+        ? { gifPreset: created.id }
+        : isAudio
+          ? { audioPreset: created.id }
+          : { videoPreset: created.id },
+    )
+    toast(`Создан шаблон «${created.label}»`, 'ok')
+  }
+
+  function removeCustomTemplate(preset: Preset) {
+    deleteCustomPreset(presetScope, preset.id)
+    if (presetId === preset.id) setPresetId('')
   }
 
   const activePreset = kindPresets.find((preset) => preset.id === presetId)
@@ -764,35 +921,35 @@ export function ExportPanel({
           }
         >
           <div className="grid gap-1.5">
-            {kindPresets.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                disabled={preset.available === false}
-                onClick={() => applyPreset(preset)}
-                // Описание — при наведении: знающему оно только занимает место,
-                // а важные галочки из-за него уезжали за прокрутку.
-                title={
-                  preset.available === false
-                    ? 'Этот способ недоступен на вашем компьютере'
-                    : preset.hint
-                }
-                className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                  presetId === preset.id
-                    ? 'border-accent/60 bg-accent/10 shadow-[0_0_8px_rgba(35,124,117,0.12)]'
-                    : 'border-line-soft bg-surface-2 hover:border-line hover:bg-surface-3'
-                }`}
-              >
-                <span className="block text-[13px] font-medium text-ink">{preset.label}</span>
-                {/* Чем именно жмём — бледной строкой: снимает вопрос «а чем
-                    Баланс отличается от Качества». */}
-                {preset.tech && preset.available !== false && (
-                  <span className="mt-0.5 block font-mono text-[10px] text-ink-faint/60">
-                    {preset.tech}
-                  </span>
-                )}
-              </button>
-            ))}
+            {kindPresets.map((preset) => {
+              const isSystemLocked = Boolean(preset.options.stream_copy) || preset.id === GIF_WEBP.id
+              return (
+                <PresetCard
+                  key={preset.id}
+                  label={preset.label}
+                  tech={preset.tech}
+                  hint={preset.hint}
+                  active={presetId === preset.id}
+                  disabled={preset.available === false}
+                  editable={!isSystemLocked}
+                  isCustom={Boolean(preset._custom)}
+                  isModified={Boolean(preset._modified)}
+                  onSelect={() => applyPreset(preset)}
+                  onUpdate={!isSystemLocked ? () => updateTemplate(preset) : undefined}
+                  onReset={!isSystemLocked && !preset._custom ? () => resetTemplate(preset) : undefined}
+                  onDelete={preset._custom ? () => removeCustomTemplate(preset) : undefined}
+                  onRename={!isSystemLocked ? (nextLabel) => renameTemplate(preset, nextLabel) : undefined}
+                />
+              )
+            })}
+            {!gif && scopeStore.custom.length < MAX_CUSTOM_PRESETS && (
+              <AddPresetButton
+                onClick={createCustomTemplate}
+                hint={`Создать свой шаблон из текущих «Ручных настроек» (доступно ещё ${
+                  MAX_CUSTOM_PRESETS - scopeStore.custom.length
+                } из ${MAX_CUSTOM_PRESETS})`}
+              />
+            )}
           </div>
           {!isAudio && !toWebp && (
             <>

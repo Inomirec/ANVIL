@@ -12,6 +12,17 @@ import { useStore } from '../store'
 import type { ImageEdit } from './ImageEditorTop'
 import { ImageLayersSection } from './ImageLayers'
 import { Button, MarkIcons, Modal, QuietHints, Section, Segmented, Toggle } from './ui'
+import {
+  addCustomPreset,
+  deleteCustomPreset,
+  imagePresetTech,
+  MAX_CUSTOM_PRESETS,
+  resetPresetOverride,
+  savePresetOverride,
+  updateCustomPreset,
+  useScopePresets,
+} from '../lib/customPresets'
+import { AddPresetButton, PresetCard } from './PresetCard'
 
 const DEFAULT_IMAGE: ImageOptions = {
   format: 'avif',
@@ -127,7 +138,41 @@ export function ImagePanel({
   const toast = useStore((state) => state.toast)
   const revealQueue = useStore((state) => state.revealQueue)
 
-  const imagePresets: Preset[] = useMemo(() => presets.image ?? [], [presets])
+  const scopeStore = useScopePresets<Partial<ImageOptions>>('image')
+  const stockImagePresets: Preset[] = useMemo(() => presets.image ?? [], [presets])
+  const imagePresets: (Preset & { _custom?: boolean; _modified?: boolean; _stock?: Preset })[] = useMemo(() => {
+    const mergedStock = stockImagePresets.map((stock) => {
+      const ov = scopeStore.overrides[stock.id]
+      if (!ov) {
+        return {
+          ...stock,
+          tech: imagePresetTech(stock.options.image ?? {}),
+          _stock: stock,
+        }
+      }
+      const mergedImg = { ...(stock.options.image ?? {}), ...(ov.data ?? {}) }
+      return {
+        ...stock,
+        label: ov.label ?? stock.label,
+        tech: imagePresetTech(mergedImg),
+        options: { ...stock.options, image: mergedImg },
+        _modified: true,
+        _stock: stock,
+      }
+    })
+    const customList = scopeStore.custom.map((item) => ({
+      id: item.id,
+      kind: 'image' as const,
+      label: item.label,
+      hint: 'Пользовательский шаблон. Двойной клик по названию — переименовать.',
+      tech: imagePresetTech(item.data ?? {}),
+      accent: '',
+      options: { image: item.data },
+      _custom: true,
+    }))
+    return [...mergedStock, ...customList]
+  }, [stockImagePresets, scopeStore])
+  const [pickedPresetId, setPickedPresetId] = useState<string | null>(null)
   // Панель пересоздаётся при смене файла, поэтому выбор человека держим
   // в общем хранилище — иначе всё сбрасывалось бы на каждой картинке.
   const [options, setOptions] = useState<ImageOptions>(() => {
@@ -174,17 +219,83 @@ export function ImagePanel({
   const [showPreview, setShowPreview] = useState(() => loadPrefs().imagePreview ?? true)
   const [preview, setPreview] = useState<ImagePreview | null>(null)
 
-  // Пресет не хранится отдельно: он вычисляется из настроек. Иначе подсветка
-  // рано или поздно разойдётся с тем, что реально уйдёт в кодировщик.
-  const activePreset = imagePresets.find((preset) => {
+  // Пресет проверяется по совпадению настроек; если совпадают несколько
+  // (например, только что созданный свой шаблон), отдаём приоритет выбранному.
+  const matchesPreset = (preset: Preset) => {
     const values = preset.options.image
-    return (
-      !!values &&
-      values.format === options.format &&
-      values.quality === options.quality &&
-      values.max_dimension === options.max_dimension
-    )
-  })
+    if (!values || values.format !== options.format) return false
+    const losslessFmt = values.format === 'png' || values.format === 'ico'
+    const qualityOk = losslessFmt || values.quality === options.quality
+    const sizeOk = (values.max_dimension ?? 0) === options.max_dimension
+    return qualityOk && sizeOk
+  }
+  const activePreset =
+    (pickedPresetId ? imagePresets.find((p) => p.id === pickedPresetId && matchesPreset(p)) : undefined) ??
+    imagePresets.find(matchesPreset)
+
+  function currentImageSnapshot(): Partial<ImageOptions> {
+    return {
+      format: options.format,
+      quality: options.quality,
+      max_dimension: options.max_dimension,
+    }
+  }
+
+  function applyImagePreset(preset: Preset) {
+    setPickedPresetId(preset.id)
+    setOptions((current) => {
+      const nextFmt = (preset.options.image?.format ?? current.format) as Format
+      let size = preset.options.image?.max_dimension ?? current.max_dimension
+      if (nextFmt === 'ico' && current.format !== 'ico') sizeBeforeIco.current = current.max_dimension
+      if (nextFmt !== 'ico' && current.format === 'ico' && preset.options.image?.max_dimension === undefined) {
+        size = sizeBeforeIco.current ?? 0
+      }
+      return {
+        ...current,
+        ...preset.options.image,
+        max_dimension: sizeFor(nextFmt, size),
+      }
+    })
+  }
+
+  function updateImageTemplate(preset: Preset & { _custom?: boolean }) {
+    const data = currentImageSnapshot()
+    if (preset._custom) {
+      updateCustomPreset('image', preset.id, { data })
+    } else {
+      savePresetOverride('image', preset.id, { data })
+    }
+    setPickedPresetId(preset.id)
+    toast(`Шаблон «${preset.label}» обновлён`, 'ok')
+  }
+
+  function resetImageTemplate(preset: Preset & { _stock?: Preset }) {
+    resetPresetOverride('image', preset.id)
+    if (activePreset?.id === preset.id && preset._stock) {
+      applyImagePreset(preset._stock)
+    }
+    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
+  }
+
+  function renameImageTemplate(preset: Preset & { _custom?: boolean }, nextLabel: string) {
+    if (preset._custom) {
+      updateCustomPreset('image', preset.id, { label: nextLabel })
+    } else {
+      savePresetOverride('image', preset.id, { label: nextLabel })
+    }
+  }
+
+  function createCustomImageTemplate() {
+    const created = addCustomPreset('image', currentImageSnapshot())
+    if (!created) return
+    setPickedPresetId(created.id)
+    toast(`Создан шаблон «${created.label}»`, 'ok')
+  }
+
+  function removeCustomImageTemplate(preset: Preset) {
+    deleteCustomPreset('image', preset.id)
+    if (pickedPresetId === preset.id) setPickedPresetId(null)
+  }
 
   // Настройки сжатия храним, а правки кадра — нет: они про конкретную картинку.
   useEffect(() => {
@@ -508,31 +619,29 @@ export function ImagePanel({
         >
           <div className="grid gap-1.5">
             {imagePresets.map((preset) => (
-              <button
+              <PresetCard
                 key={preset.id}
-                type="button"
-                onClick={() =>
-                  setOptions((current) => ({
-                    ...current,
-                    ...preset.options.image,
-                  }))
-                }
-                // Описание — при наведении, чтобы пресеты не занимали пол-колонки.
-                title={preset.hint}
-                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                  activePreset?.id === preset.id
-                    ? 'border-accent/60 bg-accent/10 shadow-[0_0_8px_rgba(35,124,117,0.12)]'
-                    : 'border-line-soft bg-surface-2 hover:border-line hover:bg-surface-3'
-                }`}
-              >
-                <span className="block text-[13px] font-medium text-ink">{preset.label}</span>
-                {preset.tech && (
-                  <span className="mt-0.5 block font-mono text-[10px] text-ink-faint/70">
-                    {preset.tech}
-                  </span>
-                )}
-              </button>
+                label={preset.label}
+                tech={preset.tech}
+                hint={preset.hint}
+                active={activePreset?.id === preset.id}
+                isCustom={Boolean(preset._custom)}
+                isModified={Boolean(preset._modified)}
+                onSelect={() => applyImagePreset(preset)}
+                onUpdate={() => updateImageTemplate(preset)}
+                onReset={!preset._custom ? () => resetImageTemplate(preset) : undefined}
+                onDelete={preset._custom ? () => removeCustomImageTemplate(preset) : undefined}
+                onRename={(nextLabel) => renameImageTemplate(preset, nextLabel)}
+              />
             ))}
+            {scopeStore.custom.length < MAX_CUSTOM_PRESETS && (
+              <AddPresetButton
+                onClick={createCustomImageTemplate}
+                hint={`Создать свой шаблон из текущих «Ручных настроек» (доступно ещё ${
+                  MAX_CUSTOM_PRESETS - scopeStore.custom.length
+                } из ${MAX_CUSTOM_PRESETS})`}
+              />
+            )}
           </div>
         </Section>
 
