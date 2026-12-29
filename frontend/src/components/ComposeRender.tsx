@@ -303,7 +303,8 @@ const qualityMarks = (low: number, mid: number, high: number) => [
   { crf: high, label: 'H', hint: QUALITY_HINTS.H },
 ]
 const QUALITY_SCALE: Record<string, { best: number; worst: number; marks: { crf: number; label: string; hint: string }[] }> = {
-  av1_svt: { best: 16, worst: 63, marks: qualityMarks(46, 35, 24) },
+  // Метки AV1 совпадают с пресетами «Экономия / Баланс / Качество» (55 / 43 / 30).
+  av1_svt: { best: 16, worst: 63, marks: qualityMarks(55, 43, 30) },
   h265: { best: 14, worst: 40, marks: qualityMarks(34, 27, 20) },
   h264: { best: 12, worst: 38, marks: qualityMarks(32, 25, 18) },
 }

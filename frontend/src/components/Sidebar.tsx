@@ -221,18 +221,6 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
             <span className="block truncate text-[10.5px] text-ink-faint">{root}</span>
           </span>
         </button>
-
-        {/* Где мы сейчас внутри рабочей папки */}
-        {(currentFolder || flat) && (
-          <button
-            type="button"
-            onClick={() => openFolder(null)}
-            title="Вернуться в корень рабочей папки"
-            className="mt-1 block w-full truncate px-2 text-left text-[11px] text-ink-faint hover:text-ink-dim"
-          >
-            {flat ? 'Все вложенные папки' : folderPath || 'корень'}
-          </button>
-        )}
       </div>
 
       {/* Фильтры */}
@@ -374,7 +362,9 @@ export function Sidebar({ onPickWorkspace }: { onPickWorkspace: () => void }) {
               ? 'Папка недоступна — диск отключён? Подключите его или выберите другую папку.'
               : search
                 ? 'Ничего не нашлось.'
-                : 'В этой папке пока нет медиафайлов. Скачайте что-нибудь на вкладке «Загрузка» или выберите другую папку.'}
+                : filter !== 'all' && (counts.all ?? 0) > 0
+                  ? 'В этой папке нет медиафайлов выбранного типа.'
+                  : 'В этой папке пока нет медиафайлов. Скачайте что-нибудь на вкладке «Загрузка» или выберите другую папку.'}
           </p>
         )}
 

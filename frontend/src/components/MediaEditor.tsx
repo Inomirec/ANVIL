@@ -254,10 +254,22 @@ export function MediaEditor({
   // Сетка поверх ролика — как в монтаже, со своим запомненным выбором.
   const grid = useGridChoice('sgh.mediaGrid')
   // Для отдельного аудиофайла редкого формата (.eac3, .ac3, .dts, .mka, .wma)
-  // браузер не умеет играть его напрямую — готовим перематываемый кэш .m4a.
+  // браузер не умеет играть его напрямую: пока кэш .m4a собирается в фоне,
+  // звук сразу стартует через быстрый живой WAV-поток (~70 мс), а по готовности
+  // кэша незаметно переходит на перематываемый .m4a.
   const [standaloneFallback, setStandaloneFallback] = useState(false)
   const [standaloneAudioUrl, setStandaloneAudioUrl] = useState<string | null>(null)
   const [standaloneAudioLoading, setStandaloneAudioLoading] = useState(false)
+  const [standaloneLive, setStandaloneLive] = useState<{ start: number; nonce: number } | null>(null)
+  const standaloneLiveStartRef = useRef(0)
+  const standaloneTargetRef = useRef(0)
+  const standaloneAutoPlayRef = useRef(false)
+  const standaloneSeekTimerRef = useRef<number | null>(null)
+  const standaloneHandoffRef = useRef<{ pos: number; play: boolean } | null>(null)
+  const standaloneLiveRef = useRef<{ start: number; nonce: number } | null>(null)
+  standaloneLiveRef.current = standaloneLive
+  const standaloneAudioUrlRef = useRef<string | null>(null)
+  standaloneAudioUrlRef.current = standaloneAudioUrl
   // Вписанный размер кадра под сцену: мелкие ролики (360p/144p) на 100% масштабе
   // занимают ту же площадь, что и HD, а не рисуются крошечным квадратиком.
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null)
@@ -440,6 +452,15 @@ export function MediaEditor({
     setStandaloneFallback(false)
     setStandaloneAudioUrl(null)
     setStandaloneAudioLoading(false)
+    setStandaloneLive(null)
+    standaloneLiveStartRef.current = 0
+    standaloneTargetRef.current = 0
+    standaloneAutoPlayRef.current = false
+    standaloneHandoffRef.current = null
+    if (standaloneSeekTimerRef.current !== null) {
+      window.clearTimeout(standaloneSeekTimerRef.current)
+      standaloneSeekTimerRef.current = null
+    }
     setNaturalAspect(null)
     setPlayerSub(null)
     setLastPlayerSub(null)
@@ -455,12 +476,50 @@ export function MediaEditor({
     ensureTrimRef.current(total)
   }, [file.path, stamp, file.media?.duration, stopAltStream])
 
+  const abortStandaloneElement = useCallback(() => {
+    const el = mediaRef.current
+    if (!(el instanceof HTMLAudioElement)) return
+    el.pause()
+    el.removeAttribute('src')
+    el.load()
+  }, [])
+
+  const launchStandaloneLive = useCallback(
+    (at: number, autoPlay: boolean, immediate = true) => {
+      if (standaloneSeekTimerRef.current !== null) {
+        window.clearTimeout(standaloneSeekTimerRef.current)
+        standaloneSeekTimerRef.current = null
+      }
+      const start = Math.max(0, at)
+      standaloneTargetRef.current = start
+      const fire = () => {
+        standaloneSeekTimerRef.current = null
+        if (standaloneAudioUrlRef.current) return
+        abortStandaloneElement()
+        standaloneLiveStartRef.current = start
+        standaloneAutoPlayRef.current = autoPlay
+        setStandaloneAudioLoading(autoPlay)
+        setStandaloneLive({ start, nonce: ++altNonceRef.current })
+      }
+      if (immediate) {
+        fire()
+      } else {
+        abortStandaloneElement()
+        setStandaloneLive(null)
+        standaloneSeekTimerRef.current = window.setTimeout(fire, 180)
+      }
+    },
+    [abortStandaloneElement],
+  )
+
   // Отдельный аудиофайл редкого формата (.eac3/.ac3/.dts/.mka/.wma):
-  // один раз готовим перематываемый .m4a в кэше, чтобы он играл и перематывался в плеере.
+  // один раз готовим перематываемый .m4a в кэше в фоне, но не заставляем ждать
+  // 20 секунд — пока кэш строится, звук стартует мгновенно через живой WAV-поток.
   useEffect(() => {
     if (!needsStandaloneCache) {
       setStandaloneAudioUrl(null)
       setStandaloneAudioLoading(false)
+      setStandaloneLive(null)
       return
     }
     let cancelled = false
@@ -468,28 +527,46 @@ export function MediaEditor({
     const controller = new AbortController()
     const sid = playerSidRef.current
     setError(null)
-    setStandaloneAudioLoading(true)
+    setStandaloneAudioUrl(null)
+    setStandaloneLive(null)
+    setStandaloneAudioLoading(false)
 
     const poll = async () => {
       try {
         const res = await api.prepareAudioTrack(file.path, 0, sid, controller.signal)
         if (cancelled) return
         if (res.state === 'ready' && res.url) {
+          if (standaloneSeekTimerRef.current !== null) {
+            window.clearTimeout(standaloneSeekTimerRef.current)
+            standaloneSeekTimerRef.current = null
+          }
+          const el = mediaRef.current
+          const wasLive = Boolean(standaloneLiveRef.current)
+          const wasPlaying = Boolean(
+            standaloneAutoPlayRef.current || (el instanceof HTMLAudioElement && !el.paused),
+          )
+          const pos =
+            wasLive && el instanceof HTMLAudioElement && el.readyState >= 1
+              ? standaloneLiveStartRef.current + el.currentTime
+              : standaloneTargetRef.current
+          if (wasLive || pos > 0 || wasPlaying) {
+            standaloneHandoffRef.current = { pos, play: wasPlaying }
+          }
+          abortStandaloneElement()
+          setStandaloneLive(null)
+          void api.stopAudioStream(sid).catch(() => {})
           setStandaloneAudioUrl(res.url)
           setStandaloneAudioLoading(false)
           return
         }
         if (res.state === 'working') {
-          pollTimer = window.setTimeout(() => void poll(), 500)
+          pollTimer = window.setTimeout(() => void poll(), 650)
           return
         }
+        // Если кэш не собрался, живой поток всё равно сможет играть.
         setStandaloneAudioLoading(false)
-        setError(UNPLAYABLE)
       } catch {
-        if (!cancelled) {
-          setStandaloneAudioLoading(false)
-          setError(UNPLAYABLE)
-        }
+        if (!cancelled) setStandaloneAudioLoading(false)
       }
     }
 
@@ -498,8 +575,15 @@ export function MediaEditor({
       cancelled = true
       controller.abort()
       if (pollTimer !== null) window.clearTimeout(pollTimer)
+      if (standaloneSeekTimerRef.current !== null) {
+        window.clearTimeout(standaloneSeekTimerRef.current)
+        standaloneSeekTimerRef.current = null
+      }
+      abortStandaloneElement()
+      setStandaloneLive(null)
+      void api.stopAudioStream(sid).catch(() => {})
     }
-  }, [needsStandaloneCache, file.path, stamp])
+  }, [needsStandaloneCache, file.path, stamp, abortStandaloneElement])
 
   // Если сведения ffprobe пришли чуть позже onLoadedMetadata — пересчитываем карту дорожек.
   useEffect(() => {
@@ -649,6 +733,8 @@ export function MediaEditor({
     [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
   )
 
+  const isStandaloneLive = needsStandaloneCache && !standaloneAudioUrl
+
   // Пока играет — затухание пересчитываем на каждом кадре, а мелкий рассинхрон
   // альтернативной озвучки плавно гасим микро-подстройкой playbackRate,
   // не перезапуская поток и не создавая провалов тишины.
@@ -657,7 +743,8 @@ export function MediaEditor({
     const timer = setInterval(() => {
       const media = mediaRef.current
       if (!media || media.paused) return
-      applyFades(media, media.currentTime)
+      const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
+      applyFades(media, pos)
       const alt = altAudioRef.current
       if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
         if (altCachedUrlRef.current) {
@@ -684,7 +771,7 @@ export function MediaEditor({
       }
     }, 16)
     return () => clearInterval(timer)
-  }, [playing, applyFades, useAltAudio, startAltStream])
+  }, [playing, applyFades, useAltAudio, startAltStream, isStandaloneLive])
 
   // Альтернативная озвучка (если движок окна не открыл дорожку нативно):
   // один раз готовим перематываемый файл в кэше; если файл большой и сборка
@@ -791,16 +878,43 @@ export function MediaEditor({
     if (useAltAudio && altAudioRef.current) {
       altAudioRef.current.muted = muted
     }
-    applyFades(media, media.currentTime)
-  }, [volume, muted, useAltAudio, applyFades])
+    const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
+    applyFades(media, pos)
+  }, [volume, muted, useAltAudio, applyFades, isStandaloneLive, standaloneLive, standaloneAudioUrl])
 
   // Игла стоит на кадре, а не между кадрами: так можно попасть ровно в
   // последний кадр сцены. Плееру отдаём чуть позже начала кадра — ровно на
   // границе он иногда показывает предыдущий.
+  const currentPos = useCallback((): number => {
+    const media = mediaRef.current
+    if (isStandaloneLive) {
+      if (media && standaloneLiveRef.current && media.readyState >= 1) {
+        return standaloneLiveStartRef.current + media.currentTime
+      }
+      return standaloneTargetRef.current
+    }
+    return media?.currentTime ?? 0
+  }, [isStandaloneLive])
+
   const fps = isVideo ? file.media?.fps || 30 : 100
   const frameOf = useCallback((value: number) => Math.floor(value * fps + 1e-3) / fps, [fps])
   const seek = useCallback(
     (value: number) => {
+      if (isStandaloneLive) {
+        const end = duration || value
+        const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
+        standaloneTargetRef.current = target
+        setTime(target)
+        const media = mediaRef.current
+        const active = Boolean(standaloneAutoPlayRef.current || (media && !media.paused))
+        if (active) {
+          launchStandaloneLive(target, true, false)
+        } else {
+          abortStandaloneElement()
+          setStandaloneLive(null)
+        }
+        return
+      }
       const media = mediaRef.current
       if (!media) return
       const end = media.duration || value
@@ -835,10 +949,40 @@ export function MediaEditor({
       }
       setTime(target)
     },
-    [fps, useAltAudio, startAltStream, stopAltStream],
+    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, useAltAudio, startAltStream, stopAltStream],
   )
 
   const togglePlay = useCallback(() => {
+    if (isStandaloneLive) {
+      const media = mediaRef.current
+      if (standaloneAutoPlayRef.current || (media && !media.paused)) {
+        standaloneAutoPlayRef.current = false
+        standaloneTargetRef.current = currentPos()
+        media?.pause()
+        setPlaying(false)
+        setStandaloneAudioLoading(false)
+        return
+      }
+      let startAt = currentPos()
+      if (loopSelection && trim.in !== null && (startAt < trim.in || (trim.out !== null && startAt >= trim.out))) {
+        startAt = trim.in
+        standaloneTargetRef.current = startAt
+        setTime(startAt)
+      }
+      if (
+        media &&
+        standaloneLiveRef.current &&
+        media.readyState >= 2 &&
+        Math.abs(standaloneLiveStartRef.current + media.currentTime - startAt) < 0.25
+      ) {
+        applyFades(media, startAt)
+        void media.play().catch(() => {})
+        return
+      }
+      setPlaying(true)
+      launchStandaloneLive(startAt, true, true)
+      return
+    }
     const media = mediaRef.current
     if (!media) return
     if (resumeAfterAltRef.current) {
@@ -881,15 +1025,14 @@ export function MediaEditor({
     } else {
       media.pause()
     }
-  }, [loopSelection, trim.in, trim.out, useAltAudio, altStream, startAltStream, stopAltStream])
+  }, [isStandaloneLive, currentPos, launchStandaloneLive, applyFades, loopSelection, trim.in, trim.out, useAltAudio, altStream, startAltStream, stopAltStream])
 
   const nudge = useCallback(
     (delta: number) => {
-      const media = mediaRef.current
-      if (!media) return
-      seek(frameOf(media.currentTime) + delta)
+      if (!isStandaloneLive && !mediaRef.current) return
+      seek(frameOf(currentPos()) + delta)
     },
-    [seek, frameOf],
+    [seek, frameOf, currentPos, isStandaloneLive],
   )
 
   // Склейки ролика: Shift со стрелкой шагает к соседней смене сцены.
@@ -938,23 +1081,21 @@ export function MediaEditor({
   )
 
   const setIn = useCallback(() => {
-    const media = mediaRef.current
-    if (!media) return
-    const value = frameOf(media.currentTime)
-    const total = media.duration || duration
+    if (!isStandaloneLive && !mediaRef.current) return
+    const value = frameOf(currentPos())
+    const total = (mediaRef.current && Number.isFinite(mediaRef.current.duration) ? mediaRef.current.duration : 0) || duration
     // Если новая метка начала оказалась правее конца — отодвигаем конец в хвост,
     // иначе выделение схлопнулось бы в ноль.
     const end = trim.out !== null && trim.out <= value ? total : trim.out
     onTrimChange({ in: value, out: end ?? total })
-  }, [onTrimChange, trim.out, duration, frameOf])
+  }, [onTrimChange, trim.out, duration, frameOf, currentPos, isStandaloneLive])
 
   const setOut = useCallback(() => {
-    const media = mediaRef.current
-    if (!media) return
-    const value = frameOf(media.currentTime)
+    if (!isStandaloneLive && !mediaRef.current) return
+    const value = frameOf(currentPos())
     const start = trim.in !== null && trim.in >= value ? 0 : trim.in
     onTrimChange({ in: start ?? 0, out: value })
-  }, [onTrimChange, trim.in, frameOf])
+  }, [onTrimChange, trim.in, frameOf, currentPos, isStandaloneLive])
 
   /** Сохраняет текущий кадр картинкой как есть — для вопросов-угадаек. */
   const grabFrame = useCallback(async () => {
@@ -1027,9 +1168,14 @@ export function MediaEditor({
   const onTimeUpdate = () => {
     const media = mediaRef.current
     if (!media) return
+    const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
     // Зацикливание выделенного отрезка — предпросмотр будущего среза.
-    if (loopSelection && trim.out !== null && media.currentTime >= trim.out) {
+    if (loopSelection && trim.out !== null && pos >= trim.out) {
       const back = trim.in ?? 0
+      if (isStandaloneLive) {
+        launchStandaloneLive(back, true, true)
+        return
+      }
       media.currentTime = back
       if (useAltAudio) {
         if (altCachedUrlRef.current && altAudioRef.current) {
@@ -1040,8 +1186,9 @@ export function MediaEditor({
       }
       return
     }
-    setTime(frameOf(media.currentTime))
-    applyFades(media, media.currentTime)
+    if (isStandaloneLive) standaloneTargetRef.current = pos
+    setTime(frameOf(pos))
+    applyFades(media, pos)
   }
 
   const media = file.media
@@ -1445,11 +1592,7 @@ export function MediaEditor({
           </>
         ) : (
           <div className="flex w-full max-w-lg flex-col items-center gap-6 px-8">
-            <div
-              className={`flex h-28 w-28 items-center justify-center rounded-full bg-accent/12 ring-1 ring-accent/25 ${
-                playing ? 'animate-pulse-soft' : ''
-              }`}
-            >
+            <div className="flex h-28 w-28 items-center justify-center rounded-full bg-accent/12 ring-1 ring-accent/25">
               {standaloneAudioLoading ? (
                 <Spinner size={32} />
               ) : (
@@ -1462,10 +1605,21 @@ export function MediaEditor({
                 key={standaloneAudioUrl ?? `${file.path}:${stamp}`}
                 ref={mediaRef as React.RefObject<HTMLAudioElement>}
                 src={standaloneAudioUrl ?? mediaUrl(file.path, stamp)}
+                preload="auto"
                 onLoadedMetadata={(event) => {
-                  const total = event.currentTarget.duration || 0
+                  const el = event.currentTarget
+                  const total = el.duration || file.media?.duration || 0
                   setDuration(total)
                   ensureTrim(total)
+                  const handoff = standaloneHandoffRef.current
+                  if (handoff) {
+                    standaloneHandoffRef.current = null
+                    el.currentTime = Math.min(handoff.pos, total || handoff.pos)
+                    applyFades(el, el.currentTime)
+                    if (handoff.play) {
+                      void el.play().catch(() => {})
+                    }
+                  }
                 }}
                 onTimeUpdate={onTimeUpdate}
                 onPlay={() => setPlaying(true)}
@@ -1476,6 +1630,34 @@ export function MediaEditor({
                   } else {
                     setError(UNPLAYABLE)
                   }
+                }}
+              />
+            )}
+            {isStandaloneLive && standaloneLive && (
+              <audio
+                key={`slive:${file.path}:${standaloneLive.nonce}`}
+                ref={mediaRef as React.RefObject<HTMLAudioElement>}
+                src={audioStreamUrl(file.path, 0, standaloneLive.start, standaloneLive.nonce, playerSidRef.current, stamp)}
+                preload="auto"
+                onCanPlay={(event) => {
+                  setStandaloneAudioLoading(false)
+                  const el = event.currentTarget
+                  applyFades(el, standaloneLiveStartRef.current)
+                  if (standaloneAutoPlayRef.current) {
+                    standaloneAutoPlayRef.current = false
+                    void el.play().catch(() => {})
+                  }
+                }}
+                onTimeUpdate={onTimeUpdate}
+                onPlay={() => setPlaying(true)}
+                onPause={() => {
+                  if (!standaloneAutoPlayRef.current) setPlaying(false)
+                }}
+                onEnded={() => setPlaying(false)}
+                onError={() => {
+                  standaloneAutoPlayRef.current = false
+                  setStandaloneAudioLoading(false)
+                  setPlaying(false)
                 }}
               />
             )}
