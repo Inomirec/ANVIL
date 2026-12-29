@@ -2265,6 +2265,7 @@ export function ComposeTimeline({
                       clip={clip}
                       trackId={track.id}
                       trackLevel={track.level}
+                      trackColor={trackColor(tracks, track.id)}
                       scale={scale}
                       height={heightFor(track)}
                       active={selected.includes(clip.id)}

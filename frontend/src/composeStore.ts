@@ -390,8 +390,8 @@ export function trackAudible(tracks: ComposeTrack[], track: ComposeTrack): boole
  * Видеодорожкам — мягкие тёплые, звуковым — холодные: с одного взгляда видно,
  * где что, и дорожки не сливаются в одну кашу, когда их много.
  */
-export const VIDEO_COLORS = ['#8b7bd8', '#c97fa8', '#d69a6a', '#7fa86b']
-export const AUDIO_COLORS = ['#5f9ea0', '#5f86bd', '#6fa8a0', '#7b8fc4']
+export const VIDEO_COLORS = ['#c88d58', '#c46e78', '#bda04c', '#be6b54', '#b57d52', '#cc9a72']
+export const AUDIO_COLORS = ['#4a9c94', '#5684ba', '#569b6f', '#6f7bbd', '#5299b5', '#8974b8']
 
 /**
  * Цвет дорожки по её месту среди дорожек своего вида.

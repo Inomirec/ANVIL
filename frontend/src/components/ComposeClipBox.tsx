@@ -106,12 +106,22 @@ function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
  */
 let cachedOkColor = ''
 
+function hexRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return `rgba(74, 156, 148, ${alpha})`
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 function WaveCanvas({
   heights,
   boxWidth,
   viewFromPx,
   viewToPx,
   muted,
+  color,
   className = '',
 }: {
   heights: number[]
@@ -119,6 +129,7 @@ function WaveCanvas({
   viewFromPx?: number
   viewToPx?: number
   muted: boolean
+  color?: string
   className?: string
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -140,11 +151,11 @@ function WaveCanvas({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, cw, ch)
-    if (!cachedOkColor) {
-      cachedOkColor = getComputedStyle(canvas).color || '#22c55e'
+    if (!color && !cachedOkColor) {
+      cachedOkColor = getComputedStyle(canvas).color || '#4a9c94'
     }
-    ctx.fillStyle = cachedOkColor
-    ctx.globalAlpha = muted ? 0.3 : 0.7
+    ctx.fillStyle = color || cachedOkColor
+    ctx.globalAlpha = muted ? 0.3 : 0.78
     const mid = ch / 2
     const maxAmp = ch * 0.46
     const n = heights.length
@@ -164,7 +175,7 @@ function WaveCanvas({
         ctx.fillRect(col * colW, mid - amp, Math.max(colW, 1), amp * 2)
       }
     }
-  }, [heights, boxWidth, fromPx, drawW, muted])
+  }, [heights, boxWidth, fromPx, drawW, muted, color])
 
   return (
     <canvas
@@ -180,6 +191,7 @@ export function WaveFill({
   wave,
   gain = 1,
   stereo = false,
+  color,
   boxWidth,
   viewFromPx,
   viewToPx,
@@ -188,13 +200,15 @@ export function WaveFill({
   wave: WaveData
   gain?: number
   stereo?: boolean
+  color?: string
   boxWidth: number
   viewFromPx?: number
   viewToPx?: number
 }) {
   const floor = useCompose((state) => state.waveFloor)
   const silent = gain <= 0 || clip.muted
-  const axisClass = silent ? 'bg-ok/30' : 'bg-ok/45'
+  const axisStyle = color ? { background: hexRgba(color, silent ? 0.25 : 0.42) } : undefined
+  const axisClass = color ? '' : silent ? 'bg-ok/30' : 'bg-ok/45'
   const stereoReady = Boolean(stereo && wave.left?.length && wave.right?.length)
   const speed = speedOf(clip)
 
@@ -218,13 +232,13 @@ export function WaveFill({
     return (
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
-          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-          <WaveCanvas heights={leftH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
+          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
+          <WaveCanvas heights={leftH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
         </div>
         <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
         <div className="absolute inset-x-0 bottom-0 h-1/2">
-          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-          <WaveCanvas heights={rightH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
+          <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
+          <WaveCanvas heights={rightH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
         </div>
       </div>
     )
@@ -233,8 +247,8 @@ export function WaveFill({
   if (!monoH || !monoH.length) return null
   return (
     <div className="pointer-events-none absolute inset-0">
-      <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} />
-      <WaveCanvas heights={monoH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} />
+      <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
+      <WaveCanvas heights={monoH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
     </div>
   )
 }
@@ -300,12 +314,14 @@ const VideoClipBg = memo(function VideoClipBg({
 const AudioClipBg = memo(function AudioClipBg({
   clip,
   trackLevel,
+  color,
   box,
   viewFromPx,
   viewToPx,
 }: {
   clip: ComposeClip
   trackLevel: number
+  color?: string
   box: number
   viewFromPx?: number
   viewToPx?: number
@@ -319,6 +335,7 @@ const AudioClipBg = memo(function AudioClipBg({
       wave={wave}
       gain={clip.volume * trackLevel}
       stereo={stereoWave}
+      color={color}
       boxWidth={box}
       viewFromPx={viewFromPx}
       viewToPx={viewToPx}
@@ -356,6 +373,7 @@ export function WaveShape({ heights, className = 'fill-ok/70' }: { heights: numb
 export function ClipBox({
   clip,
   trackLevel = 1,
+  trackColor,
   scale,
   height,
   active,
@@ -370,6 +388,8 @@ export function ClipBox({
   clip: ComposeClip
   /** Уровень дорожки: волна звука рисуется с ним. */
   trackLevel?: number
+  /** Цвет дорожки: аудиоклипы красятся в тон своей дорожки. */
+  trackColor?: string
   scale: number
   height: number
   active: boolean
@@ -474,6 +494,8 @@ export function ClipBox({
   const leftTrimTop = fadeInHit > 0 && inAt < grip ? fadeInHit : 0
   const rightTrimTop = fadeOutHit > 0 && outAt < grip ? fadeOutHit : 0
 
+  const soundColor = trackColor || '#4a9c94'
+
   return (
     <div
       // Углы у клипа прямые: скруглённые съедают края, и при плотной
@@ -486,7 +508,12 @@ export function ClipBox({
       className={`group absolute top-0 overflow-hidden border ${
         active ? 'z-[4] border-accent ring-1 ring-inset ring-accent/50' : 'z-[1] border-line-soft'
       }`}
-      style={{ left: clip.start * scale, width: box, height: height - 1 }}
+      style={{
+        left: clip.start * scale,
+        width: box,
+        height: height - 1,
+        ...(!active && sound ? { borderColor: hexRgba(soundColor, 0.35) } : {}),
+      }}
       onContextMenu={onMenu}
       onMouseDown={(event) => {
         if (event.button !== 0) return
@@ -529,11 +556,16 @@ export function ClipBox({
         />
       ) : sound ? (
         <>
-          <div className="absolute inset-0 bg-ok/12" />
+          <div className="absolute inset-0" style={{ background: hexRgba(soundColor, 0.14) }} />
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-[2] h-[2px]"
+            style={{ background: hexRgba(soundColor, 0.75) }}
+          />
           {detailed && (
             <AudioClipBg
               clip={clip}
               trackLevel={trackLevel}
+              color={soundColor}
               box={box}
               viewFromPx={viewFromPx}
               viewToPx={viewToPx}
@@ -704,7 +736,7 @@ export function ClipBox({
         >
           <div
             className={`${short ? 'mt-[2px] h-[2px]' : 'mt-[3px] h-[3px]'} w-full transition-opacity ${
-              sound ? 'bg-ok/90' : 'bg-accent-soft/90'
+              sound ? '' : 'bg-accent-soft/90'
             } ${
               fading
                 ? 'opacity-0 group-hover/level:opacity-60'
@@ -712,6 +744,7 @@ export function ClipBox({
                 ? 'opacity-20 group-hover/level:opacity-90 group-hover:opacity-60'
                 : 'opacity-100'
             }`}
+            style={sound ? { background: hexRgba(soundColor, 0.9) } : undefined}
           />
           {box > 54 && level < 1 && (
             <span
@@ -747,7 +780,8 @@ export function ClipBox({
                 onMute()
               }}
               title={clip.muted ? 'Включить звук клипа' : 'Заглушить клип'}
-              className="shrink-0 text-ok hover:text-ink"
+              className="shrink-0 hover:text-ink"
+              style={{ color: soundColor }}
             >
               {clip.muted || clip.volume <= 0 ? <VolumeX size={11} /> : <Music2 size={11} />}
             </button>
@@ -861,6 +895,7 @@ export const ClipSlot = memo(function ClipSlot({
   clip,
   trackId,
   trackLevel,
+  trackColor,
   scale,
   height,
   active,
@@ -871,6 +906,7 @@ export const ClipSlot = memo(function ClipSlot({
   clip: ComposeClip
   trackId: string
   trackLevel?: number
+  trackColor?: string
   scale: number
   height: number
   active: boolean
@@ -882,6 +918,7 @@ export const ClipSlot = memo(function ClipSlot({
     <ClipBox
       clip={clip}
       trackLevel={trackLevel}
+      trackColor={trackColor}
       scale={scale}
       height={height}
       active={active}
