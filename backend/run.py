@@ -920,6 +920,16 @@ def launch_window(
         with contextlib.suppress(Exception):
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
+        # Включаем родное переключение звуковых дорожек внутри <video>
+        # (HTMLMediaElement.audioTracks): в окне WebView2 дорожки AAC/Opus/FLAC/MP3
+        # переключаются и перематываются мгновенно, без запуска ffmpeg.
+        flag = "--enable-blink-features=AudioVideoTracks"
+        current_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        if flag not in current_args.split():
+            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+                f"{current_args} {flag}".strip()
+            )
+
     title = f"ANVIL {__version__}"
     revealed = threading.Event()
     splash_holder: list = [None]

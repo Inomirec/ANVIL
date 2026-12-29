@@ -35,6 +35,92 @@ export interface TrimState {
 
 const VOLUME_KEY = 'sgh.volume'
 
+/** Тип встроенного списка звуковых дорожек `<video>` (WebView2 с AudioVideoTracks). */
+interface NativeAudioTrack {
+  id: string
+  kind: string
+  label: string
+  language: string
+  enabled: boolean
+}
+interface NativeAudioTrackList {
+  readonly length: number
+  [index: number]: NativeAudioTrack
+}
+type VideoWithAudioTracks = HTMLVideoElement & { audioTracks?: NativeAudioTrackList }
+
+function isLikelyNativeAudioCodec(codec?: string | null): boolean {
+  const c = (codec ?? '').toLowerCase()
+  return (
+    c === 'aac' ||
+    c === 'mp3' ||
+    c === 'opus' ||
+    c === 'vorbis' ||
+    c === 'flac' ||
+    c.startsWith('pcm_')
+  )
+}
+
+/**
+ * Сопоставляет дорожки из ffprobe с родными `video.audioTracks` окна.
+ *
+ * Возвращает `null`, если браузер вообще не поддерживает `video.audioTracks`
+ * (например, обычный Chrome без флага). Если поддерживает, возвращает словарь
+ * `{ номер_дорожки_ffprobe: индекс_в_video.audioTracks }`. Дорожки, которых нет
+ * в словаре (например, AC-3 / DTS), проигрываются через кэш + быстрый поток.
+ */
+function mapNativeAudioTracks(
+  video: HTMLVideoElement,
+  probeTracks: NonNullable<NonNullable<FileInfo['media']>['audioTracks']>,
+): Record<number, number> | null {
+  const nativeList = (video as VideoWithAudioTracks).audioTracks
+  if (!nativeList) return null
+  const result: Record<number, number> = {}
+  if (nativeList.length === 0 || probeTracks.length === 0) return result
+
+  // Движок открыл ровно столько же дорожек, сколько есть в файле — 1-в-1.
+  if (nativeList.length === probeTracks.length) {
+    for (let i = 0; i < probeTracks.length; i++) {
+      result[probeTracks[i].index] = i
+    }
+    return result
+  }
+
+  // Часть редких дорожек (AC-3/DTS) движок пропустил — сверяем стандартные.
+  const likely = probeTracks.filter((item) => isLikelyNativeAudioCodec(item.codec))
+  if (likely.length === nativeList.length) {
+    let consistent = true
+    for (let j = 0; j < nativeList.length; j++) {
+      const pTitle = (likely[j].title ?? '').trim().toLowerCase()
+      const nLabel = (nativeList[j].label ?? '').trim().toLowerCase()
+      if (pTitle && nLabel && nLabel !== 'soundhandler' && pTitle !== nLabel) {
+        consistent = false
+        break
+      }
+    }
+    if (consistent) {
+      for (let j = 0; j < likely.length; j++) {
+        result[likely[j].index] = j
+      }
+      return result
+    }
+  }
+
+  // Неоднозначный случай — сопоставляем только по уникальному названию дорожки.
+  const counts = new Map<string, number>()
+  for (const item of probeTracks) {
+    const title = (item.title ?? '').trim().toLowerCase()
+    if (title) counts.set(title, (counts.get(title) ?? 0) + 1)
+  }
+  for (let j = 0; j < nativeList.length; j++) {
+    const nLabel = (nativeList[j].label ?? '').trim().toLowerCase()
+    if (!nLabel || nLabel === 'soundhandler' || counts.get(nLabel) !== 1) continue
+    const matched = probeTracks.find((item) => (item.title ?? '').trim().toLowerCase() === nLabel)
+    if (matched) result[matched.index] = j
+  }
+  return result
+}
+
 // Оповещение о нестандартном полном диапазоне цвета (PC) закрывается один раз
 // за сеанс, чтобы не мелькало на каждом файле в папке с такими роликами.
 let fullRangeNoticeDismissed = false
@@ -101,15 +187,23 @@ export function MediaEditor({
   const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
   // Озвучка и субтитры самого плеера (не влияют на настройки экспорта справа).
   const [playerAudioTrack, setPlayerAudioTrack] = useState(0)
+  const [metadataReady, setMetadataReady] = useState(false)
+  const [nativeTrackMap, setNativeTrackMap] = useState<Record<number, number> | null>(null)
   const [altAudioLoading, setAltAudioLoading] = useState(false)
+  const [altCachedUrl, setAltCachedUrl] = useState<string | null>(null)
   const [altStream, setAltStream] = useState<{ start: number; nonce: number } | null>(null)
   const [playerSub, setPlayerSub] = useState<string | null>(null)
   const [lastPlayerSub, setLastPlayerSub] = useState<string | null>(null)
+  const playerSidRef = useRef(`p${Math.random().toString(36).slice(2, 10)}`)
   const altNonceRef = useRef(0)
   const altStreamStartRef = useRef(0)
   const altSeekTimerRef = useRef<number | null>(null)
   const lastAltSyncRef = useRef(0)
   const resumeAfterAltRef = useRef(false)
+  const altCachedUrlRef = useRef<string | null>(null)
+  altCachedUrlRef.current = altCachedUrl
+  const altStreamRef = useRef<{ start: number; nonce: number } | null>(null)
+  altStreamRef.current = altStream
   const jassubRef = useRef<JASSUB | null>(null)
   const zoomTransformRef = useRef('')
   // Насколько затемнить картинку прямо сейчас — показываем затухание вживую.
@@ -120,10 +214,19 @@ export function MediaEditor({
   const isVideo = file.kind === 'video'
   const builtInAudioTracks = file.media?.audioTracks ?? []
   const audioTrack = playerAudioTrack < builtInAudioTracks.length ? playerAudioTrack : 0
+  // Если WebView2 сам декодирует выбранную дорожку — играем её нативно в <video>
+  // без второго плеера и без ffmpeg. Иначе включаем кэш + быстрый живой поток.
+  const nativeTrackIndex =
+    nativeTrackMap !== null
+      ? nativeTrackMap[audioTrack]
+      : audioTrack === 0
+        ? 0
+        : undefined
   const useAltAudio =
     isVideo &&
-    audioTrack > 0 &&
-    builtInAudioTracks.length > audioTrack
+    metadataReady &&
+    builtInAudioTracks.length > 0 &&
+    nativeTrackIndex === undefined
 
   // Доступные субтитры для просмотра в плеере: встроенные текстовые + соседние файлы из папки.
   const previewSubOptions = isVideo
@@ -197,31 +300,50 @@ export function MediaEditor({
   const ensureTrimRef = useRef(ensureTrim)
   ensureTrimRef.current = ensureTrim
 
-  const startAltStream = useCallback((at: number, immediate = false, holdVideo = false) => {
-    if (altSeekTimerRef.current !== null) {
-      window.clearTimeout(altSeekTimerRef.current)
-      altSeekTimerRef.current = null
-    }
-    const launch = () => {
-      altSeekTimerRef.current = null
-      const videoEl = mediaRef.current
-      const start = Math.max(0, at)
-      // Пока поток буферизует первые ~50–150 мс, ставим видео на микропаузу
-      // ровно в точке start, чтобы видео не убежало вперёд звука. Как только
-      // сработает onCanPlay, оба стартуют вместе в один тик с рассинхроном 0.
-      if (holdVideo && videoEl) {
-        resumeAfterAltRef.current = true
-        if (!videoEl.paused) videoEl.pause()
-        videoEl.currentTime = start
-      }
-      altStreamStartRef.current = start
-      lastAltSyncRef.current = performance.now()
-      setAltAudioLoading(true)
-      setAltStream({ start, nonce: ++altNonceRef.current })
-    }
-    if (immediate) launch()
-    else altSeekTimerRef.current = window.setTimeout(launch, 70)
+  /** Явно обрывает текущее HTTP-соединение `<audio>`, чтобы не забивать пул сокетов. */
+  const abortAltElement = useCallback(() => {
+    const el = altAudioRef.current
+    if (!el) return
+    el.pause()
+    el.removeAttribute('src')
+    el.load()
   }, [])
+
+  const startAltStream = useCallback(
+    (at: number, immediate = false, holdVideo = false) => {
+      if (altSeekTimerRef.current !== null) {
+        window.clearTimeout(altSeekTimerRef.current)
+        altSeekTimerRef.current = null
+      }
+      const launch = () => {
+        altSeekTimerRef.current = null
+        // Если за время ожидания кэш уже успел собраться — живой поток не нужен.
+        if (altCachedUrlRef.current) return
+        const videoEl = mediaRef.current
+        const start = Math.max(0, videoEl ? videoEl.currentTime : at)
+        abortAltElement()
+        if (holdVideo && videoEl) {
+          resumeAfterAltRef.current = true
+          if (!videoEl.paused) videoEl.pause()
+          videoEl.currentTime = start
+        }
+        altStreamStartRef.current = start
+        lastAltSyncRef.current = performance.now()
+        setAltAudioLoading(true)
+        setAltStream({ start, nonce: ++altNonceRef.current })
+      }
+      if (immediate) {
+        launch()
+      } else {
+        // Пока человек жмёт/держит стрелки или тянет ползунок, глушим старый
+        // поток и даём видео свободно листаться, не плодя процессы ffmpeg.
+        abortAltElement()
+        setAltStream(null)
+        altSeekTimerRef.current = window.setTimeout(launch, 220)
+      }
+    },
+    [abortAltElement],
+  )
 
   const stopAltStream = useCallback(() => {
     if (altSeekTimerRef.current !== null) {
@@ -229,9 +351,10 @@ export function MediaEditor({
       altSeekTimerRef.current = null
     }
     resumeAfterAltRef.current = false
+    abortAltElement()
     setAltStream(null)
     setAltAudioLoading(false)
-  }, [])
+  }, [abortAltElement])
 
   // При смене файла сбрасываем состояние плеера, но не трогаем метки:
   // ими управляет родитель, который сам обнуляет их при выборе другого файла.
@@ -241,19 +364,53 @@ export function MediaEditor({
     setPlaying(false)
     setError(null)
     setPlayerAudioTrack(0)
+    setMetadataReady(false)
+    setNativeTrackMap(null)
+    setAltCachedUrl(null)
     setPlayerSub(null)
     setLastPlayerSub(null)
     stopAltStream()
+    void api.stopAudioStream(playerSidRef.current).catch(() => {})
     const media = mediaRef.current
     if (media) {
       media.pause()
       if (media instanceof HTMLVideoElement) media.style.filter = ''
     }
-    if (altAudioRef.current) altAudioRef.current.pause()
     const total = file.media?.duration ?? 0
     setDuration(total)
     ensureTrimRef.current(total)
   }, [file.path, stamp, file.media?.duration, stopAltStream])
+
+  // Если сведения ffprobe пришли чуть позже onLoadedMetadata — пересчитываем карту дорожек.
+  useEffect(() => {
+    if (!isVideo || !metadataReady) return
+    const videoEl = mediaRef.current
+    if (videoEl instanceof HTMLVideoElement) {
+      setNativeTrackMap(mapNativeAudioTracks(videoEl, builtInAudioTracks))
+    }
+  }, [isVideo, metadataReady, builtInAudioTracks])
+
+  // Родное переключение звуковых дорожек внутри <video> (WebView2 с AudioVideoTracks).
+  useEffect(() => {
+    if (!isVideo || !metadataReady || nativeTrackIndex === undefined) return
+    const videoEl = mediaRef.current
+    if (!(videoEl instanceof HTMLVideoElement)) return
+    const list = (videoEl as VideoWithAudioTracks).audioTracks
+    if (!list || nativeTrackIndex >= list.length) return
+    let changed = false
+    for (let i = 0; i < list.length; i++) {
+      const want = i === nativeTrackIndex
+      if (list[i].enabled !== want) {
+        list[i].enabled = want
+        changed = true
+      }
+    }
+    // Микро-seek сбрасывает остаток старой дорожки в буфере движка — смена
+    // озвучки слышна за ~4 мс, а не через ~1 с.
+    if (changed && videoEl.readyState >= 2) {
+      videoEl.currentTime = videoEl.currentTime
+    }
+  }, [isVideo, metadataReady, nativeTrackIndex, file.path, stamp])
 
   // Рендер субтитров через настоящий libass (JASSUB) с сохранением всех авторских
   // шрифтов, обводок, цветов и координат + встроенных шрифтов MKV и папки Fonts.
@@ -373,7 +530,7 @@ export function MediaEditor({
   )
 
   // Пока играет — затухание пересчитываем на каждом кадре, а мелкий рассинхрон
-  // альтернативной озвучки плавно гасим микро-подстройкой playbackRate (±8%),
+  // альтернативной озвучки плавно гасим микро-подстройкой playbackRate,
   // не перезапуская поток и не создавая провалов тишины.
   useEffect(() => {
     if (!playing) return
@@ -383,45 +540,125 @@ export function MediaEditor({
       applyFades(media, media.currentTime)
       const alt = altAudioRef.current
       if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
-        const audioPos = altStreamStartRef.current + alt.currentTime
-        const drift = media.currentTime - audioPos
-        if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
-          startAltStream(media.currentTime, true, true)
-        } else if (Math.abs(drift) > 0.06) {
-          alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
-        } else if (alt.playbackRate !== 1) {
-          alt.playbackRate = 1
+        if (altCachedUrlRef.current) {
+          const drift = media.currentTime - alt.currentTime
+          if (Math.abs(drift) > 0.35) {
+            alt.currentTime = Math.min(media.currentTime, alt.duration || media.currentTime)
+            alt.playbackRate = 1
+          } else if (Math.abs(drift) > 0.05) {
+            alt.playbackRate = Math.max(0.94, Math.min(1.06, 1 + drift * 0.3))
+          } else if (alt.playbackRate !== 1) {
+            alt.playbackRate = 1
+          }
+        } else {
+          const audioPos = altStreamStartRef.current + alt.currentTime
+          const drift = media.currentTime - audioPos
+          if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
+            startAltStream(media.currentTime, true, true)
+          } else if (Math.abs(drift) > 0.06) {
+            alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
+          } else if (alt.playbackRate !== 1) {
+            alt.playbackRate = 1
+          }
         }
       }
     }, 16)
     return () => clearInterval(timer)
   }, [playing, applyFades, useAltAudio, startAltStream])
 
-  // Переключение звуковой дорожки в плеере: если видео сейчас играет —
-  // мгновенно открываем поток с текущей секунды и синхронно стартуем; на паузе
-  // поток откроется в момент нажатия Play.
+  // Альтернативная озвучка (если движок окна не открыл дорожку нативно):
+  // один раз готовим перематываемый файл в кэше; если файл большой и сборка
+  // идёт дольше ~0.35 с, сразу запускаем быстрый живой WAV-поток, а по
+  // готовности кэша незаметно переходим на него.
   useEffect(() => {
+    const sid = playerSidRef.current
     if (!useAltAudio) {
       const shouldResume = resumeAfterAltRef.current
+      setAltCachedUrl(null)
       stopAltStream()
-      if (altAudioRef.current) altAudioRef.current.pause()
+      void api.stopAudioStream(sid).catch(() => {})
       if (shouldResume && mediaRef.current?.paused) {
         void mediaRef.current.play().catch(() => {})
       }
       return
     }
-    const media = mediaRef.current
-    if (media && (!media.paused || resumeAfterAltRef.current)) {
-      startAltStream(media.currentTime, true, true)
-    } else {
-      stopAltStream()
-    }
-  }, [file.path, audioTrack, useAltAudio, startAltStream, stopAltStream])
 
-  // Очищаем таймер перемотки при размонтировании.
+    let cancelled = false
+    let pollTimer: number | null = null
+    let liveStarted = false
+    const controller = new AbortController()
+
+    setAltCachedUrl(null)
+    stopAltStream()
+    setAltAudioLoading(true)
+
+    const poll = async () => {
+      try {
+        const res = await api.prepareAudioTrack(file.path, audioTrack, sid, controller.signal)
+        if (cancelled) return
+        if (res.state === 'ready' && res.url) {
+          if (altSeekTimerRef.current !== null) {
+            window.clearTimeout(altSeekTimerRef.current)
+            altSeekTimerRef.current = null
+          }
+          abortAltElement()
+          setAltStream(null)
+          void api.stopAudioStream(sid).catch(() => {})
+          setAltCachedUrl(res.url)
+          const media = mediaRef.current
+          if (!media || media.paused) setAltAudioLoading(false)
+          return
+        }
+        if (res.state === 'working') {
+          const media = mediaRef.current
+          if (
+            !liveStarted &&
+            !altStreamRef.current &&
+            altSeekTimerRef.current === null &&
+            media &&
+            (!media.paused || resumeAfterAltRef.current)
+          ) {
+            liveStarted = true
+            startAltStream(media.currentTime, true, true)
+          }
+          pollTimer = window.setTimeout(() => void poll(), 650)
+          return
+        }
+        // Ошибка сборки кэша — остаёмся на живом потоке.
+        setAltAudioLoading(false)
+        const media = mediaRef.current
+        if (!liveStarted && media && (!media.paused || resumeAfterAltRef.current)) {
+          liveStarted = true
+          startAltStream(media.currentTime, true, true)
+        }
+      } catch {
+        if (cancelled) return
+        setAltAudioLoading(false)
+        const media = mediaRef.current
+        if (!liveStarted && media && (!media.paused || resumeAfterAltRef.current)) {
+          liveStarted = true
+          startAltStream(media.currentTime, true, true)
+        }
+      }
+    }
+
+    void poll()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (pollTimer !== null) window.clearTimeout(pollTimer)
+      stopAltStream()
+      void api.stopAudioStream(sid).catch(() => {})
+    }
+  }, [file.path, stamp, audioTrack, useAltAudio, startAltStream, stopAltStream, abortAltElement])
+
+  // Очищаем таймер перемотки и серверный поток при размонтировании.
   useEffect(() => {
+    const sid = playerSidRef.current
     return () => {
       if (altSeekTimerRef.current !== null) window.clearTimeout(altSeekTimerRef.current)
+      void api.stopAudioStream(sid).catch(() => {})
     }
   }, [])
 
@@ -450,8 +687,16 @@ export function MediaEditor({
       const at = Math.min(target + 0.25 / fps, end)
       media.currentTime = at
       if (useAltAudio) {
-        if (!media.paused || resumeAfterAltRef.current) startAltStream(at, false, true)
-        else stopAltStream()
+        if (altCachedUrlRef.current) {
+          const alt = altAudioRef.current
+          if (alt && alt.readyState >= 1) {
+            alt.currentTime = Math.min(at, alt.duration || at)
+          }
+        } else if (!media.paused || resumeAfterAltRef.current) {
+          startAltStream(at, false, true)
+        } else {
+          stopAltStream()
+        }
       }
       if (media instanceof HTMLVideoElement && media.paused && jassubRef.current && media.videoWidth > 0) {
         const inst = jassubRef.current
@@ -488,15 +733,21 @@ export function MediaEditor({
       }
       if (useAltAudio) {
         const alt = altAudioRef.current
-        const synced =
-          altStream &&
-          alt &&
-          alt.readyState >= 2 &&
-          Math.abs(altStreamStartRef.current + alt.currentTime - media.currentTime) < 0.25
-        if (!synced) {
-          setPlaying(true)
-          startAltStream(media.currentTime, true, true)
-          return
+        if (altCachedUrlRef.current) {
+          if (alt && alt.readyState >= 1) {
+            alt.currentTime = Math.min(media.currentTime, alt.duration || media.currentTime)
+          }
+        } else {
+          const synced =
+            altStream &&
+            alt &&
+            alt.readyState >= 2 &&
+            Math.abs(altStreamStartRef.current + alt.currentTime - media.currentTime) < 0.25
+          if (!synced) {
+            setPlaying(true)
+            startAltStream(media.currentTime, true, true)
+            return
+          }
         }
       }
       void media.play().catch((err) => {
@@ -659,7 +910,13 @@ export function MediaEditor({
     if (loopSelection && trim.out !== null && media.currentTime >= trim.out) {
       const back = trim.in ?? 0
       media.currentTime = back
-      if (useAltAudio) startAltStream(back, true, true)
+      if (useAltAudio) {
+        if (altCachedUrlRef.current && altAudioRef.current) {
+          altAudioRef.current.currentTime = Math.min(back, altAudioRef.current.duration || back)
+        } else {
+          startAltStream(back, true, true)
+        }
+      }
       return
     }
     setTime(frameOf(media.currentTime))
@@ -918,10 +1175,13 @@ export function MediaEditor({
             // всего окна закрасила бы и поле вокруг.
             style={{ transform: zoom.transform }}
             onLoadedMetadata={(event) => {
-              const total = event.currentTarget.duration || 0
+              const videoEl = event.currentTarget
+              const total = videoEl.duration || 0
               setDuration(total)
               ensureTrim(total)
               measureVideo()
+              setNativeTrackMap(mapNativeAudioTracks(videoEl, builtInAudioTracks))
+              setMetadataReady(true)
             }}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => {
@@ -929,6 +1189,17 @@ export function MediaEditor({
               const videoEl = mediaRef.current
               if (!useAltAudio || !videoEl) return
               const alt = altAudioRef.current
+              if (altCachedUrlRef.current) {
+                if (alt) {
+                  alt.playbackRate = 1
+                  if (alt.readyState >= 1) {
+                    alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                  }
+                  applyFades(videoEl, videoEl.currentTime)
+                  void alt.play().catch(() => {})
+                }
+                return
+              }
               if (
                 altStream &&
                 alt &&
@@ -943,7 +1214,7 @@ export function MediaEditor({
               }
             }}
             onPause={() => {
-              // Микропауза на ~100 мс пока буферизуется аудиопоток — не гасим кнопку Play.
+              // Микропауза на ~70 мс пока буферизуется живой поток — не гасим кнопку Play.
               if (!resumeAfterAltRef.current) {
                 setPlaying(false)
               }
@@ -953,11 +1224,47 @@ export function MediaEditor({
             onClick={togglePlay}
             playsInline
           />
-          {useAltAudio && altStream && (
+          {useAltAudio && altCachedUrl && (
             <audio
-              key={`${file.path}:${audioTrack}:${altStream.nonce}`}
+              key={`cached:${altCachedUrl}`}
               ref={altAudioRef}
-              src={audioStreamUrl(file.path, audioTrack, altStream.start, altStream.nonce, stamp)}
+              src={altCachedUrl}
+              preload="auto"
+              onLoadedMetadata={(event) => {
+                const videoEl = mediaRef.current
+                const alt = event.currentTarget
+                if (!videoEl) return
+                alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                applyFades(videoEl, videoEl.currentTime)
+              }}
+              onCanPlay={(event) => {
+                setAltAudioLoading(false)
+                const videoEl = mediaRef.current
+                const alt = event.currentTarget
+                if (!videoEl) return
+                alt.playbackRate = 1
+                applyFades(videoEl, videoEl.currentTime)
+                if (resumeAfterAltRef.current) {
+                  resumeAfterAltRef.current = false
+                  alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                  void alt.play().catch(() => {})
+                  void videoEl.play().catch(() => {})
+                } else if (!videoEl.paused && alt.paused) {
+                  alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                  void alt.play().catch(() => {})
+                }
+              }}
+              onError={() => {
+                setAltAudioLoading(false)
+                setAltCachedUrl(null)
+              }}
+            />
+          )}
+          {useAltAudio && !altCachedUrl && altStream && (
+            <audio
+              key={`live:${file.path}:${audioTrack}:${altStream.nonce}`}
+              ref={altAudioRef}
+              src={audioStreamUrl(file.path, audioTrack, altStream.start, altStream.nonce, playerSidRef.current, stamp)}
               preload="auto"
               onCanPlay={(event) => {
                 setAltAudioLoading(false)

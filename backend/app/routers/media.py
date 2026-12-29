@@ -22,7 +22,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from .. import paths
-from ..core import binaries, fsutil, images, pipeline
+from ..core import audiocache, binaries, fsutil, images, pipeline
 from ..core.probe import probe
 from ..models import ImagePreviewRequest
 
@@ -221,9 +221,75 @@ async def subtitles(request: SubtitlesRequest) -> dict[str, object]:
     return {"jobs": jobs}
 
 
+class AudioTrackRequest(BaseModel):
+    """Подготовка перематываемой звуковой дорожки в кэше для плеера."""
+
+    path: str
+    track: int = 0
+    sid: str = ""
+
+
+class AudioStopRequest(BaseModel):
+    """Остановка активного живого аудиопотока конкретного плеера."""
+
+    sid: str = ""
+
+
+@router.post("/audio-track")
+async def prepare_audio_track(request: AudioTrackRequest) -> dict[str, object]:
+    """Готовит кэшированный перематываемый файл выбранной звуковой дорожки."""
+    try:
+        target = fsutil.safe_path(request.path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if request.track < 0 or request.track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+    return await audiocache.prepare(target, request.track, sid=request.sid)
+
+
+@router.get("/audio-track/{name}")
+async def audio_track_file(name: str, request: Request) -> Response:
+    """Отдаёт кэшированную звуковую дорожку с поддержкой перемотки (HTTP Range)."""
+    target = audiocache.resolve_file(name)
+    if not target:
+        raise HTTPException(404, "Дорожка в кэше не найдена")
+    return ranged_file(target, request)
+
+
+@router.head("/audio-track/{name}")
+async def audio_track_head(name: str) -> Response:
+    target = audiocache.resolve_file(name)
+    if not target:
+        raise HTTPException(404, "Дорожка в кэше не найдена")
+    size = target.stat().st_size
+    return Response(
+        status_code=200,
+        media_type=fsutil.mime_for(target),
+        headers={"Accept-Ranges": "bytes", "Content-Length": str(size)},
+    )
+
+
+@router.post("/audio-stream/stop")
+async def audio_stream_stop(request: AudioStopRequest) -> dict[str, bool]:
+    """Мгновенно завершает старый живой аудиопоток плеера."""
+    return {"stopped": audiocache.stop_stream(request.sid)}
+
+
 @router.get("/audio-stream")
-async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingResponse:
-    """Мгновенный поток выбранной звуковой дорожки с нужной секунды (MP3, 0 байт на диск)."""
+async def audio_stream(
+    path: str,
+    track: int,
+    start: float = 0.0,
+    sid: str = "",
+) -> StreamingResponse:
+    """Быстрый живой поток выбранной дорожки с нужной секунды (WAV без пересжатия).
+
+    Используется только пока на большом файле готовится кэшированный файл дорожки.
+    Новый запрос с тем же ``sid`` мгновенно убивает прошлый процесс ``ffmpeg``,
+    чтобы при листании стрелками не копились очереди.
+    """
     try:
         target = fsutil.safe_path(path)
     except (PermissionError, FileNotFoundError, ValueError) as exc:
@@ -249,10 +315,10 @@ async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingRe
         *pre_seek,
         "-i", str(target),
         *post_seek,
-        "-vn", "-sn", "-map", f"0:a:{track}",
-        "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2",
-        "-write_xing", "0", "-flush_packets", "1",
-        "-f", "mp3", "pipe:1",
+        "-vn", "-sn", "-dn", "-map", f"0:a:{track}",
+        "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000",
+        "-flush_packets", "1",
+        "-f", "wav", "pipe:1",
     ]
     proc = await asyncio.create_subprocess_exec(
         *args,
@@ -261,16 +327,18 @@ async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingRe
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
     )
+    audiocache.register_stream(sid, proc)
 
     async def stream() -> AsyncIterator[bytes]:
         assert proc.stdout is not None
         try:
             while True:
-                chunk = await proc.stdout.read(8192)
+                chunk = await proc.stdout.read(16384)
                 if not chunk:
                     break
                 yield chunk
         finally:
+            audiocache.release_stream(sid, proc)
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, OSError):
                     proc.kill()
@@ -279,7 +347,7 @@ async def audio_stream(path: str, track: int, start: float = 0.0) -> StreamingRe
 
     return StreamingResponse(
         stream(),
-        media_type="audio/mpeg",
+        media_type="audio/wav",
         headers={"Cache-Control": "no-store"},
     )
 

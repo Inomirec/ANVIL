@@ -424,6 +424,16 @@ export const api = {
       { sources, overrides },
     ),
 
+  /** Готовит кэшированную перематываемую звуковую дорожку для плеера. */
+  prepareAudioTrack: (path: string, track: number, sid: string, signal?: AbortSignal) =>
+    request<{ state: 'ready' | 'working' | 'error'; url?: string; detail?: string; key: string }>(
+      '/api/media/audio-track',
+      { method: 'POST', body: JSON.stringify({ path, track, sid }), signal },
+    ),
+  /** Мгновенно останавливает живой поток альтернативной дорожки плеера. */
+  stopAudioStream: (sid: string) =>
+    post<{ stopped: boolean }>('/api/media/audio-stream/stop', { sid }),
+
   download: (payload: unknown) =>
     post<{ jobs: Job[]; errors: { url: string; error: string }[] }>('/api/download', payload),
   probeLink: (url: string) => post<Record<string, any>>('/api/download/probe', { url }),
@@ -449,15 +459,16 @@ export const fileStamp = (file: { modified?: number; size?: number } | null | un
 export const mediaUrl = (path: string, stamp?: string | number) =>
   `/api/media/raw?path=${encodeURIComponent(path)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
-/** URL потоковой звуковой дорожки с нужной секунды (MP3, без записи на диск). */
+/** URL быстрого живого аудиопотока с нужной секунды (WAV, пока собирается кэш). */
 export const audioStreamUrl = (
   path: string,
   track: number,
   start: number,
   nonce: number,
+  sid: string,
   stamp?: string | number,
 ) =>
-  `/api/media/audio-stream?path=${encodeURIComponent(path)}&track=${track}&start=${Math.max(0, start).toFixed(3)}&n=${nonce}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+  `/api/media/audio-stream?path=${encodeURIComponent(path)}&track=${track}&start=${Math.max(0, start).toFixed(3)}&n=${nonce}&sid=${encodeURIComponent(sid)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
 /** URL оригинальных ASS-субтитров (встроенных или внешнего файла) для рендера через libass. */
 export const subtitleAssUrl = (

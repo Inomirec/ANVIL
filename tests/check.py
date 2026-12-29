@@ -262,6 +262,57 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             ])
             check("подбор ffmpeg игнорирует master-сборку", only_master is None, str(only_master))
 
+            # Кэш звуковой дорожки и быстрый поток плеера.
+            audio_ws = WORK / "audio-test"
+            audio_ws.mkdir(parents=True, exist_ok=True)
+            audio_mkv = audio_ws / "sample.mkv"
+            run([
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=black:s=160x90:r=24:d=2",
+                "-f", "lavfi", "-i", "sine=f=440:d=2",
+                "-f", "lavfi", "-i", "sine=f=880:d=2",
+                "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                "-c:v", "libx264", "-preset", "ultrafast",
+                "-c:a:0", "aac", "-c:a:1", "ac3",
+                str(audio_mkv),
+            ])
+            server.call("POST", "/api/settings/workspaces/add", {"path": str(audio_ws)})
+            status, _ = server.call(
+                "POST", "/api/media/audio-track",
+                {"path": str(audio_mkv), "track": 1, "sid": "chk"},
+                headers={"Origin": "http://evil.example"},
+            )
+            check("кэш дорожки с чужой страницы — отказ", status == 403, f"код {status}")
+            status, _ = server.call("GET", "/api/media/audio-track/..%2Fconfig.json")
+            check("кэш дорожки не пускает за свою папку", status == 404, f"код {status}")
+            track_url = ""
+            for _ in range(25):
+                status, data = server.call(
+                    "POST", "/api/media/audio-track",
+                    {"path": str(audio_mkv), "track": 1, "sid": "chk"},
+                )
+                if status == 200 and isinstance(data, dict) and data.get("state") == "ready":
+                    track_url = str(data.get("url") or "")
+                    break
+                time.sleep(0.15)
+            check("кэш AC-3 дорожки собирается в .m4a", track_url.endswith(".m4a"), track_url or str(data))
+            if track_url:
+                req_r = urllib.request.Request(server.base + track_url, headers={"Range": "bytes=0-255"})
+                with urllib.request.urlopen(req_r, timeout=5) as resp_r:
+                    part = resp_r.read()
+                    check("кэшированная дорожка отдаётся с Range (206)",
+                          resp_r.status == 206 and len(part) == 256, f"код {resp_r.status}, {len(part)} Б")
+            stream_url = (
+                f"{server.base}/api/media/audio-stream?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "track": 1, "start": 0.5, "sid": "chk"})
+            )
+            with urllib.request.urlopen(stream_url, timeout=5) as resp_s:
+                head = resp_s.read(16)
+                check("живой аудиопоток плеера отдаёт WAV",
+                      resp_s.status == 200 and head[:4] == b"RIFF" and head[8:12] == b"WAVE", repr(head))
+            status, data = server.call("POST", "/api/media/audio-stream/stop", {"sid": "chk"})
+            check("остановка живого аудиопотока отвечает 200", status == 200 and isinstance(data, dict), str(data))
+
         if "encode" in groups:
             _server_encode_checks(server, media)
 

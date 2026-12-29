@@ -21,7 +21,7 @@ from ..paths import data_dir
 
 #: Группы запасов: (имя, подпись, папки внутри data).
 GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
-    ("library", "Миниатюры, кадры и волны файлов", ("thumbnails", "scenes", "filmstrips", "waveforms", "stream-strips", "preview")),
+    ("library", "Миниатюры, кадры и волны файлов", ("thumbnails", "scenes", "filmstrips", "waveforms", "stream-strips", "preview", "audio-preview")),
     ("texts", "Надписи, заливки и маски монтажа", ("texts", "text", "fills", "masks", "luts", "commands")),
     ("drafts", "Собранный просмотр монтажа", ("compose",)),
     ("stabilized", "Копии стабилизатора", ("stabilized",)),
