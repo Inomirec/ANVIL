@@ -754,7 +754,7 @@ export function ExportPanel({
         )}
 
         <Section
-          title={gif ? 'Перевести GIF' : 'Пресеты сжатия'}
+          title={gif ? 'Перевести GIF' : 'Шаблоны'}
           id="export.presets"
           summary={activePreset?.label ?? 'свои настройки'}
           hint={

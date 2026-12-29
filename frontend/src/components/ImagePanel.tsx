@@ -462,7 +462,7 @@ export function ImagePanel({
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
         <Section
-          title="Пресеты сжатия"
+          title="Шаблоны"
           id="image.presets"
           summary={activePreset?.label ?? 'свои настройки'}
         >
