@@ -1091,6 +1091,7 @@ export function MediaEditor({
             {builtInAudioTracks.length >= 2 && (
               <Dropdown
                 value={String(audioTrack)}
+                searchable
                 title="Звуковая дорожка в плеере и на волне таймлайна (на настройки обработки не влияет)"
                 options={builtInAudioTracks.map((item) => ({
                   value: String(item.index),
@@ -1132,10 +1133,11 @@ export function MediaEditor({
                 {previewSubOptions.length >= 2 && (
                   <Dropdown
                     value={playerSub ?? '__off__'}
+                    searchable
                     title="Выбрать субтитры для просмотра в плеере"
                     className="flex h-6 w-3.5 items-center justify-center text-ink-faint hover:text-ink"
                     options={[
-                      { value: '__off__', label: 'Выкл' },
+                      { value: '__off__', label: 'Выкл', skipOnSearch: true },
                       ...previewSubOptions,
                     ]}
                     onChange={(next) => {

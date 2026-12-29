@@ -156,46 +156,97 @@ def _base_stem(stem: str) -> str:
     return cleaned.lower() if cleaned else stem.lower()
 
 
-def _nearby_files(video: Path, exts: set[str], limit: int = 30) -> list[dict[str, Any]]:
-    """Ищет в папке с видео файлы субтитров или звука.
+def _iter_nearby_dirs(root: Path, max_depth: int = 2, max_dirs: int = 60) -> list[tuple[int, Path]]:
+    """Собирает саму папку и любые её подпапки до глубины ``max_depth`` в ширину.
+
+    Игнорирует служебные и скрытые папки, а лимит ``max_dirs`` не даёт
+    тормозить в огромных корневых папках вроде «Загрузки».
+    """
+    result: list[tuple[int, Path]] = [(0, root)]
+    queue: list[tuple[int, Path]] = [(0, root)]
+    visited = 0
+    while queue:
+        depth, current = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted(
+                (p for p in current.iterdir() if p.is_dir()),
+                key=lambda p: p.name.lower(),
+            )
+        except OSError:
+            continue
+        for child in children:
+            if child.name in fsutil.SKIP_DIRS or child.name.startswith("."):
+                continue
+            visited += 1
+            if visited > max_dirs:
+                return result
+            result.append((depth + 1, child))
+            if depth + 1 < max_depth:
+                queue.append((depth + 1, child))
+    return result
+
+
+def _nearby_files(
+    video: Path,
+    exts: set[str],
+    limit: int = 100,
+    max_depth: int = 2,
+) -> list[dict[str, Any]]:
+    """Ищет файлы субтитров или звука рядом с видео и в любых подпапках (до 2 уровней).
 
     Сначала идут файлы с тем же началом имени (в том числе если у видео
-    приписано ``_anvil_качество (3)``), ниже — остальные подходящие файлы из
-    той же папки, чтобы можно было выбрать их без открытия проводника.
+    приписано ``_anvil_качество (3)``), ниже — остальные подходящие файлы.
+    Для файлов из подпапок в ``name`` показывается короткий путь с подпапкой
+    (например, ``Subs / 01.ass``), чтобы сразу было видно источник и работал поиск.
     """
     stem = video.stem.lower()
     base = _base_stem(video.stem)
-    found: list[tuple[int, str, Path]] = []
-    try:
-        entries = list(video.parent.iterdir())
-    except OSError:
-        return []
-    for entry in entries:
-        if entry == video or not entry.is_file():
+    root = video.parent
+    found: list[tuple[int, int, str, str, Path]] = []
+    for depth, directory in _iter_nearby_dirs(root, max_depth=max_depth):
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
             continue
-        suffix = entry.suffix.lower()
-        if suffix not in exts:
-            continue
-        other = entry.stem.lower()
-        rank = 2
-        for prefix in (stem, base):
-            if not prefix:
+        for entry in entries:
+            if entry == video or not entry.is_file():
                 continue
-            if other == prefix:
-                rank = 0
-                break
-            if other.startswith(prefix) and len(other) > len(prefix) and other[len(prefix)] in {".", "_", "-", " ", "("}:
-                rank = min(rank, 1)
-        found.append((rank, entry.name.lower(), entry))
-    found.sort(key=lambda item: (item[0], item[1]))
+            suffix = entry.suffix.lower()
+            if suffix not in exts:
+                continue
+            other = entry.stem.lower()
+            rank = 2
+            for prefix in (stem, base):
+                if not prefix:
+                    continue
+                if other == prefix:
+                    rank = 0
+                    break
+                if (
+                    other.startswith(prefix)
+                    and len(other) > len(prefix)
+                    and other[len(prefix)] in {".", "_", "-", " ", "(", "["}
+                ):
+                    rank = min(rank, 1)
+            if depth == 0:
+                display = entry.name
+            else:
+                try:
+                    display = " / ".join(entry.relative_to(root).parts)
+                except ValueError:
+                    display = entry.name
+            found.append((rank, depth, display.lower(), display, entry))
+    found.sort(key=lambda item: (item[0], item[1], item[2]))
     return [
         {
             "path": str(item),
-            "name": item.name,
+            "name": display,
             "ext": item.suffix.lstrip(".").lower(),
             "matched": rank < 2,
         }
-        for rank, _, item in found[:limit]
+        for rank, _, _, display, item in found[:limit]
     ]
 
 

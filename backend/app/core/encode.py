@@ -178,25 +178,70 @@ def _subtitle_filter_path(path: str) -> str:
 
 
 _FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
-_FONT_DIR_NAMES = ("Fonts", "fonts", "Шрифты", "шрифты")
 
 
-def _find_fonts_dir(sub_path: Path) -> Path | None:
-    """Ищет папку со шрифтами рядом с внешним файлом субтитров (Fonts / Шрифты / та же папка)."""
-    parent = sub_path.parent
-    for name in _FONT_DIR_NAMES:
-        cand = parent / name
-        if cand.is_dir():
-            try:
-                if any(p.is_file() and p.suffix.lower() in _FONT_EXTS for p in cand.iterdir()):
-                    return cand
-            except OSError:
-                pass
+def _has_font_files(directory: Path) -> bool:
     try:
-        if any(p.is_file() and p.suffix.lower() in _FONT_EXTS for p in parent.iterdir()):
-            return parent
+        return any(p.is_file() and p.suffix.lower() in _FONT_EXTS for p in directory.iterdir())
     except OSError:
-        pass
+        return False
+
+
+def _find_fonts_dir(
+    sub_path: Path,
+    video_path: Path | None = None,
+    max_depth: int = 2,
+    max_dirs: int = 60,
+) -> Path | None:
+    """Ищет папку со шрифтами рядом с субтитрами или видео (в любых подпапках до 2 уровней)."""
+    from . import fsutil
+
+    roots = [sub_path.parent]
+    if video_path is not None and video_path.parent != sub_path.parent:
+        roots.append(video_path.parent)
+
+    seen: set[Path] = set()
+    scanned = 0
+    for root in roots:
+        try:
+            resolved_root = root.resolve()
+        except OSError:
+            continue
+        if not resolved_root.is_dir():
+            continue
+        queue: list[tuple[int, Path]] = [(0, resolved_root)]
+        while queue:
+            depth, current = queue.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            if depth > 0 and _has_font_files(current):
+                return current
+            if depth < max_depth:
+                try:
+                    children = sorted(
+                        (p for p in current.iterdir() if p.is_dir()),
+                        key=lambda p: (
+                            0 if ("font" in p.name.lower() or "шрифт" in p.name.lower()) else 1,
+                            p.name.lower(),
+                        ),
+                    )
+                except OSError:
+                    children = []
+                for child in children:
+                    if child.name in fsutil.SKIP_DIRS or child.name.startswith("."):
+                        continue
+                    scanned += 1
+                    if scanned > max_dirs:
+                        break
+                    try:
+                        resolved_child = child.resolve()
+                    except OSError:
+                        continue
+                    if resolved_child not in seen:
+                        queue.append((depth + 1, resolved_child))
+        if _has_font_files(resolved_root):
+            return resolved_root
     return None
 
 
@@ -211,7 +256,7 @@ def _burn_subtitle_filter(
     if ext_subs:
         sub_file = Path(ext_subs[0])
         base = f"subtitles=filename='{_subtitle_filter_path(ext_subs[0])}'"
-        fonts_dir = _find_fonts_dir(sub_file)
+        fonts_dir = _find_fonts_dir(sub_file, Path(request.source) if request.source else None)
         if fonts_dir is not None:
             base += f":fontsdir='{_subtitle_filter_path(str(fonts_dir))}'"
     else:

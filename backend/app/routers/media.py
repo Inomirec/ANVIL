@@ -421,24 +421,70 @@ async def subtitle_ass(
     )
 
 
-_FONT_FOLDER_NAMES = ("Fonts", "fonts", "Шрифты", "шрифты")
+def _is_font_folder_hint(name: str) -> bool:
+    low = name.lower()
+    return "font" in low or "шрифт" in low
 
 
-def _folder_fonts(video: Path, sub_file: Path | None = None, limit: int = 80) -> list[Path]:
-    """Ищет внешние файлы шрифтов рядом с видео/субтитрами и в папках Fonts / Шрифты."""
+def _folder_fonts(
+    video: Path,
+    sub_file: Path | None = None,
+    limit: int = 120,
+    max_depth: int = 2,
+    max_dirs: int = 60,
+) -> list[Path]:
+    """Ищет внешние файлы шрифтов рядом с видео/субтитрами и в любых подпапках (до 2 уровней)."""
+    roots: list[Path] = []
+    if sub_file:
+        roots.append(sub_file.parent)
+    roots.append(video.parent)
+
     dirs: list[Path] = []
     seen_dirs: set[Path] = set()
-    roots = [sub_file.parent] if sub_file else []
-    roots.append(video.parent)
-    for root in roots:
-        for candidate in [*(root / name for name in _FONT_FOLDER_NAMES), root]:
+    scanned = 0
+
+    def enqueue_tree(root: Path) -> None:
+        nonlocal scanned
+        try:
+            resolved_root = root.resolve()
+        except OSError:
+            return
+        if not resolved_root.is_dir():
+            return
+        queue: list[tuple[int, Path]] = [(0, resolved_root)]
+        while queue:
+            depth, current = queue.pop(0)
+            if current not in seen_dirs:
+                seen_dirs.add(current)
+                dirs.append(current)
+            if depth >= max_depth:
+                continue
             try:
-                resolved = candidate.resolve()
+                children = sorted(
+                    (p for p in current.iterdir() if p.is_dir()),
+                    key=lambda p: (0 if _is_font_folder_hint(p.name) else 1, p.name.lower()),
+                )
             except OSError:
                 continue
-            if resolved not in seen_dirs and resolved.is_dir():
-                seen_dirs.add(resolved)
-                dirs.append(resolved)
+            for child in children:
+                if child.name in fsutil.SKIP_DIRS or child.name.startswith("."):
+                    continue
+                scanned += 1
+                if scanned > max_dirs:
+                    return
+                try:
+                    resolved = child.resolve()
+                except OSError:
+                    continue
+                if resolved not in seen_dirs:
+                    queue.append((depth + 1, resolved))
+
+    for root in roots:
+        enqueue_tree(root)
+
+    # Папки, в имени которых есть font/шрифт, проверяем первыми.
+    dirs.sort(key=lambda d: (0 if _is_font_folder_hint(d.name) else 1))
+
     found: list[Path] = []
     seen_files: set[Path] = set()
     for directory in dirs:

@@ -1166,77 +1166,80 @@ function ManualSection({
   // пресете, а настраивая вручную, раздел и так держат открытым.
   return (
     <Section title="Ручные настройки" id="export.manual" defaultFolded>
-      <div className={`space-y-3 ${disabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
-      <span className="label">Видео</span>
-      <Segmented
-        columns={3}
-        value={codec}
-        options={VIDEO_CODECS.map((item) => ({
-          ...item,
-          // В WebM кладётся только AV1 — с остальными файл соберётся в MP4.
-          title: item.title + (webmVideo(item.value) ? '' : '. В WebM не кладётся — файл соберётся в MP4'),
-        }))}
-        onChange={pickCodec}
-      />
-      {byBitrate ? (
-        <SliderNumber
-          stacked
-          label={modeButton}
-          unit="кбит/с"
-          value={video.bitrate_kbps ?? 0}
-          min={range.min}
-          max={range.max}
-          step={range.step}
-          reset={bitrateNormal(codec, frame)}
-          marks={bitrateMarks(codec, frame)}
-          entryLimits={[1, 200000]}
-          onChange={(bitrate) => setVideo({ bitrate_kbps: Math.max(1, Math.round(bitrate)) })}
-        />
-      ) : (
-        <SliderNumber
-          stacked
-          label={modeButton}
-          unit="crf"
-          shown={{ to: flip, from: flip }}
-          entryLimits={[flip(codec === 'av1_svt' ? 63 : 51), flip(0)]}
-          value={flip(video.crf)}
-          min={scale.best}
-          max={scale.worst}
-          reset={flip(scale.marks[1].crf)}
-          marks={scale.marks.map((mark) => ({ value: flip(mark.crf), label: mark.label, hint: mark.hint }))}
-          onChange={(position) => setVideo({ crf: Math.round(flip(position)) })}
-        />
-      )}
-
-      {hasAudio && (
-        <div className={`space-y-3 pt-1 ${audioDisabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
-          <span className="label">Звук</span>
+      <div className={`space-y-2.5 ${disabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
+        <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+          <span className="label">Видео</span>
           <Segmented
-            columns={5}
-            value={sound.value}
-            options={SOUND_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
-            onChange={(value) => {
-              const next = SOUND_CODECS.find((item) => item.value === value)!
-              setAudio({ codec: value, ...(next.normal ? { bitrate_kbps: next.normal } : {}) })
-            }}
+            columns={3}
+            value={codec}
+            options={VIDEO_CODECS.map((item) => ({
+              ...item,
+              // В WebM кладётся только AV1 — с остальными файл соберётся в MP4.
+              title: item.title + (webmVideo(item.value) ? '' : '. В WebM не кладётся — файл соберётся в MP4'),
+            }))}
+            onChange={pickCodec}
           />
-          {sound.max > 0 && (
+          {byBitrate ? (
             <SliderNumber
               stacked
-              label="Битрейт звука"
+              label={modeButton}
               unit="кбит/с"
-              value={audio.bitrate_kbps}
-              min={sound.min}
-              max={sound.max}
-              step={8}
-              reset={sound.normal}
-              marks={sound.marks}
-              entryLimits={[1, sound.max]}
-              onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
+              value={video.bitrate_kbps ?? 0}
+              min={range.min}
+              max={range.max}
+              step={range.step}
+              reset={bitrateNormal(codec, frame)}
+              marks={bitrateMarks(codec, frame)}
+              entryLimits={[1, 200000]}
+              onChange={(bitrate) => setVideo({ bitrate_kbps: Math.max(1, Math.round(bitrate)) })}
+            />
+          ) : (
+            <SliderNumber
+              stacked
+              label={modeButton}
+              unit="crf"
+              shown={{ to: flip, from: flip }}
+              entryLimits={[flip(codec === 'av1_svt' ? 63 : 51), flip(0)]}
+              value={flip(video.crf)}
+              min={scale.best}
+              max={scale.worst}
+              reset={flip(scale.marks[1].crf)}
+              marks={scale.marks.map((mark) => ({ value: flip(mark.crf), label: mark.label, hint: mark.hint }))}
+              onChange={(position) => setVideo({ crf: Math.round(flip(position)) })}
             />
           )}
         </div>
-      )}
+
+        {hasAudio && (
+          <div className={`space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5 ${audioDisabled ? 'pointer-events-none select-none opacity-45' : ''}`}>
+            <span className="label">Звук</span>
+            <Segmented
+              fit
+              columns={5}
+              value={sound.value}
+              options={SOUND_CODECS.map((item) => ({ value: item.value, label: item.label, title: item.title }))}
+              onChange={(value) => {
+                const next = SOUND_CODECS.find((item) => item.value === value)!
+                setAudio({ codec: value, ...(next.normal ? { bitrate_kbps: next.normal } : {}) })
+              }}
+            />
+            {sound.max > 0 && (
+              <SliderNumber
+                stacked
+                label="Битрейт звука"
+                unit="кбит/с"
+                value={audio.bitrate_kbps}
+                min={sound.min}
+                max={sound.max}
+                step={8}
+                reset={sound.normal}
+                marks={sound.marks}
+                entryLimits={[1, sound.max]}
+                onChange={(bitrate_kbps) => setAudio({ bitrate_kbps: Math.max(1, Math.round(bitrate_kbps)) })}
+              />
+            )}
+          </div>
+        )}
       </div>
     </Section>
   )

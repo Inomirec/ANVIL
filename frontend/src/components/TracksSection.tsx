@@ -236,6 +236,7 @@ function MultiChoice({
         onToggle={onToggle}
         footerAction={footerAction}
         single={single}
+        searchable
         className="flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface-3/60 px-2.5 text-[12px] text-ink-soft hover:border-line hover:text-ink"
       >
         <span className="min-w-0 truncate">{summary}</span>
@@ -314,6 +315,7 @@ export function TracksSection({
         value: ALL_BUILTIN,
         label: 'Все встроенные',
         checked: allBuiltInAudioChecked,
+        skipOnSearch: true,
       })
     }
     for (const track of audio) {
@@ -330,6 +332,7 @@ export function TracksSection({
           label: 'Все из папки',
           checked: allFolderAudioChecked,
           separatorBefore: audio.length > 0,
+          skipOnSearch: true,
         })
       }
       audioExtList.forEach((item, idx) => {
@@ -427,6 +430,7 @@ export function TracksSection({
         value: ALL_BUILTIN,
         label: 'Все встроенные',
         checked: allBuiltInSubsChecked,
+        skipOnSearch: true,
       })
     }
     for (const track of subs) {
@@ -444,6 +448,7 @@ export function TracksSection({
           label: 'Все из папки',
           checked: allFolderSubsChecked,
           separatorBefore: subs.length > 0,
+          skipOnSearch: true,
         })
       }
       subExtList.forEach((item, idx) => {
@@ -503,6 +508,18 @@ export function TracksSection({
   const needsSubFilePick =
     subMode === 'embed' && !hasBuiltInSubs && subExtList.length === 0
 
+  const audioUnchanged =
+    hasBuiltInAudio &&
+    audioMode === 'embed' &&
+    allBuiltInAudioChecked &&
+    value.audioExternals.length === 0
+  const subUnchanged =
+    hasBuiltInSubs &&
+    subMode === 'embed' &&
+    !effectiveBurn &&
+    allBuiltInSubsChecked &&
+    value.subExternals.length === 0
+
   return (
     <Section title="Звук и субтитры" id="export.tracks" defaultFolded>
       <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
@@ -518,7 +535,17 @@ export function TracksSection({
         ) : (
           <>
             <div className="space-y-1.5">
-              <span className="label">Звук</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="label">Звук</span>
+                {audioUnchanged && (
+                  <span
+                    className="text-[10.5px] text-ink-faint"
+                    title="Все встроенные звуковые дорожки останутся на месте, внешние не добавляются"
+                  >
+                    Без изменений
+                  </span>
+                )}
+              </div>
               {hasBuiltInAudio ? (
                 <Segmented
                   fit
@@ -619,7 +646,17 @@ export function TracksSection({
       {!isAudio && (
         <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
           <div className="space-y-1.5">
-            <span className="label">Субтитры</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="label">Субтитры</span>
+              {subUnchanged && (
+                <span
+                  className="text-[10.5px] text-ink-faint"
+                  title="Все встроенные субтитры останутся на месте, внешние не добавляются"
+                >
+                  Без изменений
+                </span>
+              )}
+            </div>
             {hasBuiltInSubs ? (
               <Segmented
                 fit

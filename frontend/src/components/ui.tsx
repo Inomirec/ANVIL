@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, MoreHorizontal, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, MoreHorizontal, Search, X, type LucideIcon } from 'lucide-react'
 
 /* Мелкие переиспользуемые элементы интерфейса. */
 
@@ -589,6 +589,13 @@ export function Modal({
  * Кнопку рисует тот, кто вызывает: где-то это значок со стрелкой, где-то
  * подпись с нынешним значением.
  */
+function matchesSearch(label: string, title: string | undefined, query: string): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return true
+  const hay = `${label} ${title ?? ''}`.toLowerCase()
+  return tokens.every((token) => hay.includes(token))
+}
+
 export function Dropdown<T extends string>({
   value,
   options,
@@ -596,24 +603,51 @@ export function Dropdown<T extends string>({
   children,
   align = 'left',
   title,
+  searchable = false,
   className = '',
 }: {
   value: T
   /** ``title`` — пояснение пункта при наведении. */
   /** ``disabled`` — пункт виден, но выбрать его нельзя. */
   /** ``preview`` — образец перед названием: что получится, видно сразу. */
-  options: { value: T; label: string; hint?: string; title?: string; disabled?: boolean; preview?: ReactNode }[]
+  options: {
+    value: T
+    label: string
+    hint?: string
+    title?: string
+    disabled?: boolean
+    preview?: ReactNode
+    /** Прятать служебный пункт (например, «Выкл») при вводе поиска. */
+    skipOnSearch?: boolean
+  }[]
   onChange: (value: T) => void
   /** Кнопка, по которой список открывается. */
   children: ReactNode
   align?: 'left' | 'right'
   title?: string
+  /** Показать компактную строку поиска вверху всплывающего списка. */
+  searchable?: boolean
   className?: string
 }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const queryRef = useRef('')
+  queryRef.current = query
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [place, setPlace] = useState({ left: 0, top: 0 })
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('')
+      return
+    }
+    if (searchable) {
+      const id = window.setTimeout(() => searchInput.current?.focus(), 0)
+      return () => window.clearTimeout(id)
+    }
+  }, [open, searchable])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -640,7 +674,13 @@ export function Dropdown<T extends string>({
       ) {
         return
       }
-      if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return
+      if (event.type === 'keydown') {
+        if ((event as KeyboardEvent).key !== 'Escape') return
+        if (queryRef.current) {
+          setQuery('')
+          return
+        }
+      }
       setOpen(false)
     }
     window.addEventListener('mousedown', close)
@@ -652,6 +692,11 @@ export function Dropdown<T extends string>({
       window.removeEventListener('resize', close)
     }
   }, [open])
+
+  const filtering = searchable && query.trim().length > 0
+  const visible = filtering
+    ? options.filter((item) => !item.skipOnSearch && matchesSearch(item.label, item.title, query))
+    : options
 
   return (
     <>
@@ -671,38 +716,73 @@ export function Dropdown<T extends string>({
       {open && createPortal(
         <div
           ref={list}
-          className="fixed z-50 max-h-[min(320px,calc(100vh-16px))] min-w-[150px] max-w-[min(340px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
+          className="fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] min-w-[150px] max-w-[min(340px,calc(100vw-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl"
           style={place}
           // Нажатия по списку не всплывают к окну, рядом с которым он открыт.
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {options.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              title={item.title}
-              disabled={item.disabled}
+          {searchable && (
+            <div
+              className="flex shrink-0 items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5"
               onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => {
-                onChange(item.value)
-                setOpen(false)
-              }}
-              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                item.value === value
-                  ? 'bg-accent/20 text-accent-soft'
-                  : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
-              }`}
             >
-              <span className="w-3 shrink-0">
-                {item.value === value && <Check size={12} />}
-              </span>
-              {item.preview}
-              <span className="flex-1 truncate">{item.label}</span>
-              {item.hint && (
-                <span className="shrink-0 font-mono text-[10px] text-ink-faint">{item.hint}</span>
+              <Search size={12} className="shrink-0 text-ink-faint" />
+              <input
+                ref={searchInput}
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Поиск…"
+                className="min-w-0 flex-1 bg-transparent text-[12px] text-ink placeholder:text-ink-faint focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  title="Очистить поиск"
+                  onClick={() => {
+                    setQuery('')
+                    searchInput.current?.focus()
+                  }}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-faint hover:bg-surface-3 hover:text-ink"
+                >
+                  <X size={11} />
+                </button>
               )}
-            </button>
-          ))}
+            </div>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            {visible.length === 0 ? (
+              <div className="px-2.5 py-2 text-center text-[11.5px] text-ink-faint">Ничего не найдено</div>
+            ) : (
+              visible.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  title={item.title ?? item.label}
+                  disabled={item.disabled}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={() => {
+                    onChange(item.value)
+                    setOpen(false)
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                    item.value === value
+                      ? 'bg-accent/20 text-accent-soft'
+                      : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
+                  }`}
+                >
+                  <span className="w-3 shrink-0">
+                    {item.value === value && <Check size={12} />}
+                  </span>
+                  {item.preview}
+                  <span className="flex-1 truncate">{item.label}</span>
+                  {item.hint && (
+                    <span className="shrink-0 font-mono text-[10px] text-ink-faint">{item.hint}</span>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
         </div>,
         document.body,
       )}
@@ -718,10 +798,12 @@ export interface MultiDropdownOption {
   disabled?: boolean
   /** Отделитель сверху — например между встроенными дорожками и файлами папки. */
   separatorBefore?: boolean
+  /** Прятать служебный пункт («Все встроенные», «Все из папки») при поиске. */
+  skipOnSearch?: boolean
 }
 
 /**
- * Выпадающий список с галочками-квадратиками и прокруткой.
+ * Выпадающий список с галочками-квадратиками, поиском и прокруткой.
  * При клике по пункту остаётся открытым, чтобы можно было отметить сразу
  * несколько дорожек или файлов; закрывается кликом мимо или клавишей Escape.
  */
@@ -730,6 +812,7 @@ export function MultiDropdown({
   onToggle,
   footerAction,
   single = false,
+  searchable = false,
   children,
   align = 'right',
   title,
@@ -740,15 +823,32 @@ export function MultiDropdown({
   footerAction?: { label: string; onClick: () => void; icon?: ReactNode }
   /** Одиночный выбор (например, для вжигания субтитров в кадр): закрывается по клику. */
   single?: boolean
+  /** Показать компактную строку поиска вверху всплывающего списка. */
+  searchable?: boolean
   children: ReactNode
   align?: 'left' | 'right'
   title?: string
   className?: string
 }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const queryRef = useRef('')
+  queryRef.current = query
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [place, setPlace] = useState({ left: 0, top: 0 })
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('')
+      return
+    }
+    if (searchable) {
+      const id = window.setTimeout(() => searchInput.current?.focus(), 0)
+      return () => window.clearTimeout(id)
+    }
+  }, [open, searchable])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -764,7 +864,7 @@ export function MultiDropdown({
         Math.min(from.bottom + 4, window.innerHeight - size.height - gap),
       ),
     })
-  }, [open, align, options.length])
+  }, [open, align])
 
   useEffect(() => {
     if (!open) return
@@ -775,7 +875,13 @@ export function MultiDropdown({
       ) {
         return
       }
-      if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return
+      if (event.type === 'keydown') {
+        if ((event as KeyboardEvent).key !== 'Escape') return
+        if (queryRef.current) {
+          setQuery('')
+          return
+        }
+      }
       setOpen(false)
     }
     window.addEventListener('mousedown', close)
@@ -787,6 +893,11 @@ export function MultiDropdown({
       window.removeEventListener('resize', close)
     }
   }, [open])
+
+  const filtering = searchable && query.trim().length > 0
+  const visible = filtering
+    ? options.filter((item) => !item.skipOnSearch && matchesSearch(item.label, item.title, query))
+    : options
 
   return (
     <>
@@ -802,50 +913,84 @@ export function MultiDropdown({
       {open && createPortal(
         <div
           ref={list}
-          className="fixed z-50 max-h-[min(320px,calc(100vh-16px))] min-w-[200px] max-w-[min(340px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-line bg-surface-2 p-1 shadow-xl"
+          className="fixed z-50 flex max-h-[min(320px,calc(100vh-16px))] min-w-[200px] max-w-[min(340px,calc(100vw-16px))] flex-col rounded-xl border border-line bg-surface-2 shadow-xl"
           style={place}
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {options.map((item) => (
-            <div key={item.value}>
-              {item.separatorBefore && <div className="my-1 border-t border-line-soft" />}
-              <button
-                type="button"
-                title={item.title ?? item.label}
-                disabled={item.disabled}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => {
-                  onToggle(item.value)
-                  if (single) setOpen(false)
-                }}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                  item.checked
-                    ? 'bg-accent/15 text-ink'
-                    : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
-                }`}
-              >
-                {single ? (
-                  <span className="w-3 shrink-0 text-accent-soft">
-                    {item.checked && <Check size={12} />}
-                  </span>
-                ) : (
-                  <span
-                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+          {searchable && (
+            <div
+              className="flex shrink-0 items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5"
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <Search size={12} className="shrink-0 text-ink-faint" />
+              <input
+                ref={searchInput}
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Поиск…"
+                className="min-w-0 flex-1 bg-transparent text-[12px] text-ink placeholder:text-ink-faint focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  title="Очистить поиск"
+                  onClick={() => {
+                    setQuery('')
+                    searchInput.current?.focus()
+                  }}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-faint hover:bg-surface-3 hover:text-ink"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            {visible.length === 0 ? (
+              <div className="px-2.5 py-2 text-center text-[11.5px] text-ink-faint">Ничего не найдено</div>
+            ) : (
+              visible.map((item) => (
+                <div key={item.value}>
+                  {!filtering && item.separatorBefore && <div className="my-1 border-t border-line-soft" />}
+                  <button
+                    type="button"
+                    title={item.title ?? item.label}
+                    disabled={item.disabled}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={() => {
+                      onToggle(item.value)
+                      if (single) setOpen(false)
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                       item.checked
-                        ? 'border-accent bg-accent text-[#0d1413]'
-                        : 'border-line bg-surface text-transparent'
+                        ? 'bg-accent/15 text-ink'
+                        : 'text-ink-dim hover:bg-surface-3 hover:text-ink'
                     }`}
                   >
-                    <Check size={10} strokeWidth={3} />
-                  </span>
-                )}
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              </button>
-            </div>
-          ))}
+                    {single ? (
+                      <span className="w-3 shrink-0 text-accent-soft">
+                        {item.checked && <Check size={12} />}
+                      </span>
+                    ) : (
+                      <span
+                        className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                          item.checked
+                            ? 'border-accent bg-accent text-[#0d1413]'
+                            : 'border-line bg-surface text-transparent'
+                        }`}
+                      >
+                        <Check size={10} strokeWidth={3} />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
           {footerAction && (
-            <>
-              {options.length > 0 && <div className="my-1 border-t border-line-soft" />}
+            <div className="shrink-0 border-t border-line-soft p-1">
               <button
                 type="button"
                 onMouseDown={(event) => event.stopPropagation()}
@@ -858,7 +1003,7 @@ export function MultiDropdown({
                 {footerAction.icon && <span className="shrink-0">{footerAction.icon}</span>}
                 <span className="min-w-0 flex-1 truncate">{footerAction.label}</span>
               </button>
-            </>
+            </div>
           )}
         </div>,
         document.body,

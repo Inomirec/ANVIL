@@ -313,6 +313,29 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             status, data = server.call("POST", "/api/media/audio-stream/stop", {"sid": "chk"})
             check("остановка живого аудиопотока отвечает 200", status == 200 and isinstance(data, dict), str(data))
 
+            # Поиск субтитров, озвучек и шрифтов в любых подпапках до 2 уровней.
+            sub_d2 = audio_ws / "Любая папка" / "Внутри"
+            fnt_d2 = audio_ws / "Буквы" / "Набор"
+            sub_d3 = audio_ws / "a" / "b" / "c"
+            for d in (sub_d2, fnt_d2, sub_d3):
+                d.mkdir(parents=True, exist_ok=True)
+            (sub_d2 / "sample_rus.ass").write_text("[Script Info]\n", encoding="utf-8")
+            (sub_d2 / "sample_dub.opus").write_bytes(b"0000")
+            (fnt_d2 / "AnyFont.ttf").write_bytes(b"0000")
+            (sub_d3 / "too_deep.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nx\n", encoding="utf-8")
+            status, info_d = server.call("GET", "/api/library/info?" + urllib.parse.urlencode({"path": str(audio_mkv)}))
+            sub_names = [x["name"] for x in (info_d.get("nearbySubtitles") or [])] if isinstance(info_d, dict) else []
+            aud_names = [x["name"] for x in (info_d.get("nearbyAudio") or [])] if isinstance(info_d, dict) else []
+            check("подхватываются субтитры и звук из любых подпапок до 2 уровней",
+                  "Любая папка / Внутри / sample_rus.ass" in sub_names
+                  and "Любая папка / Внутри / sample_dub.opus" in aud_names
+                  and not any("too_deep" in n for n in sub_names),
+                  f"subs={sub_names}, aud={aud_names}")
+            status, fnt_d = server.call("GET", "/api/media/subtitle-fonts?" + urllib.parse.urlencode({"path": str(audio_mkv)}))
+            fnt_urls = (fnt_d.get("fonts") or []) if isinstance(fnt_d, dict) else []
+            check("подхватываются шрифты из любых подпапок до 2 уровней",
+                  any("AnyFont.ttf" in u for u in fnt_urls), str(fnt_urls))
+
         if "encode" in groups:
             _server_encode_checks(server, media)
 
