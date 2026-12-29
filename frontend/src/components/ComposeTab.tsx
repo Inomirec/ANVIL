@@ -1435,7 +1435,7 @@ export function ComposeTab() {
                     muted
                     playsInline
                     onError={() => {
-                      if (player.shown === index) player.stop()
+                      if (player.playing && player.shown === index) player.stop()
                     }}
                   />
                 ))}
@@ -1598,7 +1598,7 @@ export function ComposeTab() {
         {/* «Настройки / Инструменты» — когда ничего не выбрано: инструменты
             (субтитры, поиск по речи) про весь монтаж, а не про клип. */}
         {wholeMontage && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden px-4 py-4">
           {/* Пока выделена надпись, здесь её настройки, а не кадра: так их
               не надо искать, и экран просмотра остаётся открытым — цвет и
               тень подбирают, глядя на кадр. */}

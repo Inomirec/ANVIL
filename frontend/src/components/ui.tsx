@@ -532,6 +532,7 @@ export function Modal({
   wide,
   sidebar,
   steady,
+  fit,
 }: {
   open: boolean
   onClose: () => void
@@ -546,6 +547,8 @@ export function Modal({
    * прокручивается внутри. Иначе окно с длинным списком прыгало по экрану.
    */
   steady?: boolean
+  /** Подстраивает ширину окна под содержимое (например, чтобы кнопки не переносились на две строки). */
+  fit?: boolean
 }) {
   useEffect(() => {
     if (!open) return
@@ -563,8 +566,10 @@ export function Modal({
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
       <div
-        className={`animate-in-up flex max-h-[86vh] w-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl ${
-          sidebar ? 'max-w-2xl' : wide ? 'max-w-4xl' : 'max-w-lg'
+        className={`animate-in-up flex max-h-[86vh] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl ${
+          fit
+            ? 'w-fit min-w-[min(460px,calc(100vw-3rem))] max-w-[min(640px,calc(100vw-3rem))]'
+            : `w-full ${sidebar ? 'max-w-2xl' : wide ? 'max-w-4xl' : 'max-w-lg'}`
         } ${steady ? 'h-[86vh]' : ''}`}
       >
         <header className="flex items-center justify-between border-b border-line-soft px-5 py-3.5">

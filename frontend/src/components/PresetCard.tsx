@@ -86,7 +86,7 @@ export function PresetCard({
         }
       }}
       title={disabled ? 'Этот способ недоступен на вашем компьютере' : hint}
-      className={`group flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+      className={`group flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-xl border px-2.5 py-2 text-left transition-colors ${
         disabled
           ? 'cursor-not-allowed opacity-35'
           : 'cursor-pointer'
@@ -96,7 +96,7 @@ export function PresetCard({
           : 'border-line-soft bg-surface-2 hover:border-line hover:bg-surface-3'
       }`}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 overflow-hidden">
         {editing ? (
           <input
             ref={inputRef}
@@ -121,19 +121,16 @@ export function PresetCard({
               setEditing(true)
             }}
             title={canRename ? `${hint ? `${hint}\n` : ''}Двойной клик — переименовать` : hint}
-            className="flex items-center gap-1 text-[12.5px] font-medium leading-tight text-ink"
+            className="block truncate text-[12.5px] font-medium leading-tight text-ink"
           >
-            <span className="truncate">{label}</span>
-            {!isCustom && isModified && (
-              <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-soft"
-                title="Шаблон изменён пользователем"
-              />
-            )}
+            {label}
           </span>
         )}
         {tech && !disabled && (
-          <span className="mt-0.5 block truncate font-mono text-[10px] leading-tight text-ink-faint/70">
+          <span
+            title={tech}
+            className="mt-0.5 block truncate font-mono text-[10px] leading-tight text-ink-faint/70"
+          >
             {tech}
           </span>
         )}
@@ -141,7 +138,7 @@ export function PresetCard({
 
       {editable && !disabled && (
         <div
-          className="flex shrink-0 items-center gap-0.5"
+          className="flex shrink-0 flex-col items-center justify-center gap-0.5"
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
         >
@@ -150,9 +147,9 @@ export function PresetCard({
               type="button"
               onClick={onUpdate}
               title="Изменить — записать текущие «Ручные настройки» в этот шаблон"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-surface-3 hover:text-accent-soft"
+              className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-accent-soft"
             >
-              <Save size={12} />
+              <Save size={11} />
             </button>
           )}
           {isCustom ? (
@@ -161,9 +158,9 @@ export function PresetCard({
                 type="button"
                 onClick={onDelete}
                 title="Удалить пользовательский шаблон"
-                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-danger/15 hover:text-danger"
+                className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-danger/15 hover:text-danger"
               >
-                <Trash2 size={12} />
+                <Trash2 size={11} />
               </button>
             )
           ) : (
@@ -177,9 +174,9 @@ export function PresetCard({
                     ? 'Сбросить шаблон до стоковых настроек и названия'
                     : 'Шаблон уже со стоковыми настройками'
                 }
-                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-ink-faint"
+                className="flex h-[18px] w-[18px] items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-ink-faint"
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={11} />
               </button>
             )
           )}

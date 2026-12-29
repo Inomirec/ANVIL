@@ -279,6 +279,71 @@ interface Graph {
   right: AnalyserNode
 }
 
+/**
+ * Загружает кусок в `<video>`, дожидается метаданных, точно перематывает на
+ * `offset` и ждёт готовности кадра. Пока `readyState === 0`, Chromium
+ * игнорирует присваивание `currentTime` — из-за этого видео раньше начинало
+ * играть с 0.0, пока звук шёл с `offset`, а экран мигал чёрным.
+ */
+async function waitVideoReady(
+  target: HTMLVideoElement,
+  url: string,
+  offset: number,
+  isCancelled: () => boolean,
+): Promise<boolean> {
+  const waitEvent = (events: string[], doneCheck: () => boolean, timeoutMs: number) =>
+    new Promise<void>((resolve) => {
+      if (isCancelled() || doneCheck()) {
+        resolve()
+        return
+      }
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        for (const name of events) target.removeEventListener(name, onEvent)
+        resolve()
+      }
+      const onEvent = () => {
+        if (isCancelled() || doneCheck()) finish()
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      for (const name of events) target.addEventListener(name, onEvent)
+    })
+
+  const needsReload = target.dataset.chunk !== url || Boolean(target.error) || target.readyState === 0
+  if (needsReload) {
+    target.dataset.chunk = url
+    target.preload = 'auto'
+    target.src = url
+    target.load()
+  }
+
+  await waitEvent(['loadedmetadata', 'loadeddata', 'canplay', 'error'], () => target.readyState >= 1 || Boolean(target.error), 4000)
+  if (isCancelled() || target.error) return false
+
+  const safeOffset =
+    Number.isFinite(target.duration) && target.duration > 0
+      ? Math.min(Math.max(offset, 0), Math.max(0, target.duration - 0.02))
+      : Math.max(offset, 0)
+  if (Math.abs(target.currentTime - safeOffset) > 0.01) {
+    target.currentTime = safeOffset
+    if (target.seeking) {
+      await waitEvent(['seeked', 'error'], () => !target.seeking || Boolean(target.error), 2000)
+    }
+  }
+  if (isCancelled() || target.error) return false
+
+  if (target.readyState < 2) {
+    await waitEvent(['loadeddata', 'canplay', 'error'], () => target.readyState >= 2 || Boolean(target.error), 3000)
+  }
+  if (isCancelled() || target.error) return false
+
+  target.playbackRate = 1
+  return true
+}
+
 /** Снимает звук куска с очереди звуковой карты. */
 function silence(slot: Slot | null) {
   if (!slot?.source) return
@@ -465,6 +530,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       const edit = usePreviewReady.getState().edit
       try {
         const asked = qualityRef.current
+        const activeSignal = signal ?? aborter.current.signal
         const proj = snapshot(at, Math.min(length, (loopRange(from)?.end ?? Infinity) - at))
         const data = await api.composeDraft(
           {
@@ -477,11 +543,15 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
           compare: compareRef.current,
           useGpu: loadPrefs().composeGpuPreview === true,
           },
-          signal ?? aborter.current.signal,
+          activeSignal,
         )
         let sound: AudioBuffer | null = null
         if (data.audio && !skipAudio) {
-          const bytes = await (await fetch(data.audio)).arrayBuffer()
+          const audioRes = await fetch(data.audio, { signal: activeSignal })
+          if (!audioRes.ok) {
+            throw new Error(`Не удалось загрузить звук просмотра (${audioRes.status})`)
+          }
+          const bytes = await audioRes.arrayBuffer()
           // С вкладки ушли, пока кусок собирался, — звуковой граф уже закрыт,
           // и заводить новый незачем.
           if (!alive.current) return null
@@ -574,12 +644,26 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     (index: number, chunk: Chunk, offset: number) => {
       const target = element(index)
       if (!target) return
-      if (target.dataset.chunk !== chunk.url) {
+      const needsReload =
+        target.dataset.chunk !== chunk.url || Boolean(target.error) || target.readyState === 0
+      if (needsReload) {
         target.dataset.chunk = chunk.url
         target.preload = 'auto'
         target.src = chunk.url
+        target.load()
+        if (offset > 0.01) {
+          const applyOffset = () => {
+            if (target.dataset.chunk === chunk.url && Math.abs(target.currentTime - offset) > 0.01) {
+              target.currentTime = offset
+            }
+          }
+          target.addEventListener('loadedmetadata', applyOffset, { once: true })
+        }
+        return
       }
-      if (Math.abs(target.currentTime - offset) > 0.01) target.currentTime = offset
+      if (target.readyState >= 1 && Math.abs(target.currentTime - offset) > 0.01) {
+        target.currentTime = offset
+      }
     },
     [element],
   )
@@ -802,7 +886,13 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     current.current = next
     upcoming.current = null
     const target = element(next.index)
-    void target?.play().catch(() => undefined)
+    if (target) {
+      target.playbackRate = 1
+      if (target.readyState >= 1 && target.currentTime > 0.25) {
+        target.currentTime = 0
+      }
+      void target.play().catch(() => undefined)
+    }
     // Следующий кусок ещё не вывел ни кадра — пусть до того стоит последний
     // кадр прежнего: открой мы пустое видео сразу, на стыке мигал бы чёрный.
     // Следующий за ним кусок грузится в прежнее видео — тоже только после
@@ -845,6 +935,10 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     // Играет то, что под иглой. Метки I и O сюда не вмешиваются: они только
     // для готового файла.
     const finish = state.duration()
+    if (finish <= 0) {
+      if (mine === run.current) setPreparing(false)
+      return
+    }
     let at = state.playhead
     // Игла осталась в самом конце — начинаем сначала, как любой плеер.
     if (at >= finish - 0.05) at = 0
@@ -864,11 +958,25 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     let first: Chunk | null
     const early = prebuilt.current
     if (plan.ready) {
+      // Отзываем фоновую предсборку, чтобы не занимала очередь сборок.
+      early?.control.abort()
+      prebuilt.current = null
       first = await fetchChunk(plan.ready.at, mine, at, plan.ready.span)
+      // Если закэшированный кусок успел удалиться с диска или повредиться —
+      // сбрасываем его из списка готовых и пересобираем с текущей точки.
+      if (!first && alive.current && mine === run.current) {
+        usePreviewReady.getState().dirty([[plan.ready.at, plan.ready.at + plan.ready.span]])
+        setError(null)
+        first = await fetchChunk(at, mine, at, plan.span)
+      }
     } else if (early && early.key === pieceKey(at, plan.span)) {
       first = await early.promise
+      if (prebuilt.current === early) prebuilt.current = null
       // Сборка заранее могла оборваться — тогда собираем как обычно.
-      if (!first && mine === run.current) first = await fetchChunk(at, mine, at, plan.span)
+      if (!first && alive.current && mine === run.current) {
+        setError(null)
+        first = await fetchChunk(at, mine, at, plan.span)
+      }
     } else {
       // Заранее собиралось не то — отзываем, иначе сервер занят им, а не
       // нужным куском.
@@ -882,26 +990,49 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     }
     const { ctx } = graph()
     await ctx.resume()
+    if (!alive.current || mine !== run.current) {
+      if (mine === run.current) setPreparing(false)
+      return
+    }
     const index = shownRef.current
     const offset = Math.max(0, at - first.at)
-    load(index, first, offset)
     const target = element(index)
+    const cancelled = () => !alive.current || mine !== run.current
+    if (!target) {
+      if (mine === run.current) setPreparing(false)
+      return
+    }
     try {
+      const ready = await waitVideoReady(target, first.url, offset, cancelled)
+      if (cancelled()) {
+        if (mine === run.current) setPreparing(false)
+        return
+      }
+      if (!ready) throw new DOMException('Video failed to load', 'NotSupportedError')
       try {
-        await target?.play()
+        await target.play()
       } catch (problem) {
-        // Плеер не открыл кусок («no supported sources»): файл куска мог
-        // пропасть или прийти битым. Один раз пробуем открыть его заново,
-        // и только потом говорим об ошибке.
-        if ((problem as Error).name !== 'NotSupportedError' || !target) throw problem
+        if (cancelled()) {
+          if (mine === run.current) setPreparing(false)
+          return
+        }
+        // Плеер не открыл кусок или залип на старом состоянии элемента: один
+        // раз полностью сбрасываем `<video>` и пробуем заново.
         delete target.dataset.chunk
         target.removeAttribute('src')
         target.load()
-        load(index, first, offset)
+        const retried = await waitVideoReady(target, first.url, offset, cancelled)
+        if (cancelled()) {
+          if (mine === run.current) setPreparing(false)
+          return
+        }
+        if (!retried) throw problem
         await target.play()
       }
     } catch (problem) {
       if (mine === run.current) {
+        delete target.dataset.chunk
+        usePreviewReady.getState().dirty([[first.at, first.at + first.span]])
         setPreparing(false)
         setError(
           (problem as Error).name === 'NotSupportedError'
@@ -911,8 +1042,9 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       }
       return
     }
-    if (mine !== run.current) {
-      target?.pause()
+    if (cancelled()) {
+      target.pause()
+      if (mine === run.current) setPreparing(false)
       return
     }
     setPreparing(false)
@@ -926,7 +1058,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     useCompose.getState().setPlayback(true)
     setPlaying(true)
     void fill()
-  }, [fetchChunk, graph, load, element, sound, reveal, fill, firstPiece, pieceKey, warm, loopRange])
+  }, [fetchChunk, graph, element, sound, reveal, fill, firstPiece, pieceKey, warm, loopRange, dropRequests])
 
   /** Пока играет — двигаем иглу, держим видео вровень со звуком, снимаем уровень. */
   useEffect(() => {
@@ -972,6 +1104,13 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       const into = slot.offset + (now - slot.begin)
       const ended = into >= slot.chunk.span
       if (ended && !upcoming.current) {
+        if (queue.current.length > 0) {
+          schedule()
+          if (upcoming.current) {
+            swap()
+            return
+          }
+        }
         // Следующего куска нет: либо конец монтажа, либо он ещё собирается.
         if (nextStart() === null && !filling.current && !queue.current.length) {
           useCompose.getState().moveHead(slot.chunk.at + slot.chunk.span)
@@ -1005,7 +1144,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       clearInterval(timer)
       if (swapTimer) clearTimeout(swapTimer)
     }
-  }, [playing, volume, element, graph, swap, nextStart, stop, fill])
+  }, [playing, volume, element, graph, schedule, swap, nextStart, pause, fill])
 
   /**
    * Громкость монтажа и выравнивание слышны сразу.

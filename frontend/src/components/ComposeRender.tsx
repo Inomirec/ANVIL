@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { ArrowLeftRight, AudioLines, ChevronDown, Zap } from 'lucide-react'
 import { SliderNumber } from './ComposeTextPanel'
 import { useCompose } from '../composeStore'
-import { useStore } from '../store'
 import {
   addCustomPreset,
   composePresetTech,
@@ -513,7 +512,6 @@ export function ComposeRenderPanel({
     </button>
   )
 
-  const toast = useStore((state) => state.toast)
   const scopeStore = useScopePresets<SavedComposePresetData>('compose')
   const [pickedId, setPickedId] = useState<string | null>(null)
   const allPresets = useMemo<(RenderPreset & { _custom?: boolean; _modified?: boolean; _stock?: RenderPreset })[]>(() => {
@@ -585,7 +583,7 @@ export function ComposeRenderPanel({
   return (
     <>
     <Section title="Шаблоны" id="compose.render" summary={activePreset?.label ?? 'Свои настройки'}>
-      <div className="grid gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1.5">
         {allPresets.map((preset) => (
           <PresetCard
             key={preset.id}
@@ -603,7 +601,6 @@ export function ComposeRenderPanel({
                 savePresetOverride('compose', preset.id, { data })
               }
               setPickedId(preset.id)
-              toast(`Шаблон «${preset.label}» обновлён`, 'ok')
             }}
             onReset={
               !preset._custom
@@ -612,7 +609,6 @@ export function ComposeRenderPanel({
                     if (activePreset?.id === preset.id && preset._stock) {
                       applyComposePreset(preset._stock)
                     }
-                    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
                   }
                 : undefined
             }
@@ -639,7 +635,6 @@ export function ComposeRenderPanel({
               const created = addCustomPreset('compose', currentSnapshot())
               if (!created) return
               setPickedId(created.id)
-              toast(`Создан шаблон «${created.label}»`, 'ok')
             }}
             hint={`Создать свой шаблон из текущих «Ручных настроек» (доступно ещё ${
               MAX_CUSTOM_PRESETS - scopeStore.custom.length

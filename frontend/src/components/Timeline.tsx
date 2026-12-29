@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Magnet, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { timecode } from '../lib/format'
@@ -138,8 +138,8 @@ export function Timeline({
   framesOff?: boolean
 }) {
   const trackRef = useRef<HTMLDivElement>(null)
+  const hoverLineRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<Drag>(null)
-  const [hover, setHover] = useState<number | null>(null)
   // Меню формы затухания — по правой кнопке на уголке.
   const [fadeMenu, setFadeMenu] = useState<{ x: number; y: number; lane: Lane; side: 'in' | 'out' } | null>(null)
   const [zoom, setZoom] = useState(1)
@@ -416,12 +416,34 @@ export function Timeline({
   const startDrag = (event: React.PointerEvent, mode: Drag) => {
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
+    if (hoverLineRef.current) hoverLineRef.current.style.display = 'none'
     setDrag(mode)
+  }
+
+  const updateHover = (clientX: number) => {
+    const line = hoverLineRef.current
+    if (!line) return
+    if (drag) {
+      line.style.display = 'none'
+      return
+    }
+    const ratio = toRatio(timeAt(clientX))
+    if (ratio < 0 || ratio > 1) {
+      line.style.display = 'none'
+      return
+    }
+    line.style.display = ''
+    line.style.left = `${ratio * 100}%`
+  }
+
+  const clearHover = () => {
+    if (hoverLineRef.current) hoverLineRef.current.style.display = 'none'
   }
 
   const seekFromRuler = (event: React.PointerEvent) => {
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
+    clearHover()
     setDrag({ kind: 'playhead' })
     onSeek(withPlayheadSnap(timeAt(event.clientX)))
   }
@@ -491,8 +513,8 @@ export function Timeline({
           <div
             className="relative h-7 cursor-pointer overflow-hidden border-b border-line-soft bg-surface"
             onPointerDown={seekFromRuler}
-            onPointerMove={(event) => setHover(timeAt(event.clientX))}
-            onPointerLeave={() => setHover(null)}
+            onPointerMove={(event) => updateHover(event.clientX)}
+            onPointerLeave={clearHover}
             title="Нажмите или тяните — игла пойдёт сюда"
           >
             {/* Отрезок между метками — подсветкой и верхней линией, как в монтаже. */}
@@ -611,11 +633,12 @@ export function Timeline({
                 setDrag({ kind: 'out' })
                 return
               }
+              clearHover()
               setDrag({ kind: 'playhead' })
               onSeek(withPlayheadSnap(time))
             }}
-            onPointerMove={(event) => setHover(timeAt(event.clientX))}
-            onPointerLeave={() => setHover(null)}
+            onPointerMove={(event) => updateHover(event.clientX)}
+            onPointerLeave={clearHover}
           >
             {fadeMenu && onFadesChange && (
               <FadeCurveMenu
@@ -749,13 +772,12 @@ export function Timeline({
             />
           </div>
 
-          {/* Позиция курсора мыши — через линейку и дорожки. */}
-          {hover !== null && !drag && (
-            <div
-              className="pointer-events-none absolute inset-y-0 w-px bg-ink/25"
-              style={{ left: `${toRatio(hover) * 100}%` }}
-            />
-          )}
+          {/* Позиция курсора мыши — через линейку и дорожки (обновляется напрямую без перерисовки React). */}
+          <div
+            ref={hoverLineRef}
+            className="pointer-events-none absolute inset-y-0 w-px bg-ink/25"
+            style={{ display: 'none' }}
+          />
 
           {/* Игла воспроизведения — красная, как в монтаже: тонкая линия через
               линейку и дорожки и квадратная головка сверху на линейке. */}
@@ -767,19 +789,20 @@ export function Timeline({
           </div>
         </div>
 
-        {/* Полоса прокрутки — появляется, только когда есть куда ехать */}
-        {zoomed && (
-          <div
-            className="relative mt-1 h-2 cursor-grab bg-surface-2"
-            onPointerDown={(event) => {
-              // Клик мимо ползунка переносит окно туда, куда ткнули.
-              const rect = event.currentTarget.getBoundingClientRect()
-              const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1)
-              setViewStart(
-                clamp(ratio * safeDuration - span / 2, 0, Math.max(safeDuration - span, 0)),
-              )
-            }}
-          >
+        {/* Полоса прокрутки — место зарезервировано заранее, чтобы интерфейс не прыгал при масштабировании */}
+        <div
+          className={`relative mt-1 h-2 ${zoomed ? 'cursor-grab bg-surface-2' : 'pointer-events-none'}`}
+          onPointerDown={(event) => {
+            if (!zoomed) return
+            // Клик мимо ползунка переносит окно туда, куда ткнули.
+            const rect = event.currentTarget.getBoundingClientRect()
+            const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1)
+            setViewStart(
+              clamp(ratio * safeDuration - span / 2, 0, Math.max(safeDuration - span, 0)),
+            )
+          }}
+        >
+          {zoomed && (
             <div
               className="absolute inset-y-0 bg-line transition-colors hover:bg-surface-3"
               style={{
@@ -792,8 +815,8 @@ export function Timeline({
                 setDrag({ kind: 'pan', grabX: event.clientX, startAt: start })
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   )
@@ -1006,7 +1029,7 @@ interface View {
  * лента растягивается и сдвигается вместе с дорожкой, поэтому под иглой
  * остаётся тот же кадр, что и был.
  */
-function FilmStrip({
+const FilmStrip = memo(function FilmStrip({
   strip,
   height,
   view,
@@ -1045,14 +1068,14 @@ function FilmStrip({
       </div>
     </div>
   )
-}
+})
 
 /**
  * Осциллограмма одной заливкой: строим верхнюю огибающую слева направо,
  * затем возвращаемся справа налево по нижней — получается симметричная
  * фигура, которую браузер рисует одним путём, а не тысячей прямоугольников.
  */
-function Waveform({
+const Waveform = memo(function Waveform({
   peaks,
   loading,
   view,
@@ -1116,7 +1139,7 @@ function Waveform({
       <path d={path} fill="var(--color-ink-dim)" opacity="0.55" />
     </svg>
   )
-}
+})
 
 function Handle({
   side,

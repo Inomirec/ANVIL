@@ -266,7 +266,6 @@ export function ImagePanel({
       savePresetOverride('image', preset.id, { data })
     }
     setPickedPresetId(preset.id)
-    toast(`Шаблон «${preset.label}» обновлён`, 'ok')
   }
 
   function resetImageTemplate(preset: Preset & { _stock?: Preset }) {
@@ -274,7 +273,6 @@ export function ImagePanel({
     if (activePreset?.id === preset.id && preset._stock) {
       applyImagePreset(preset._stock)
     }
-    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
   }
 
   function renameImageTemplate(preset: Preset & { _custom?: boolean }, nextLabel: string) {
@@ -289,7 +287,6 @@ export function ImagePanel({
     const created = addCustomPreset('image', currentImageSnapshot())
     if (!created) return
     setPickedPresetId(created.id)
-    toast(`Создан шаблон «${created.label}»`, 'ok')
   }
 
   function removeCustomImageTemplate(preset: Preset) {
@@ -611,13 +608,13 @@ export function ImagePanel({
   return (
     <QuietHints>
     <div className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden px-4 py-4">
         <Section
           title="Шаблоны"
           id="image.presets"
           summary={activePreset?.label ?? 'свои настройки'}
         >
-          <div className="grid gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             {imagePresets.map((preset) => (
               <PresetCard
                 key={preset.id}

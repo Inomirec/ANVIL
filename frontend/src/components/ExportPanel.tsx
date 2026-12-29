@@ -407,7 +407,6 @@ export function ExportPanel({
           ? { audioPreset: preset.id }
           : { videoPreset: preset.id },
     )
-    toast(`Шаблон «${preset.label}» обновлён`, 'ok')
   }
 
   function resetTemplate(preset: Preset & { _stock?: Preset }) {
@@ -415,7 +414,6 @@ export function ExportPanel({
     if (presetId === preset.id && preset._stock) {
       applyPreset(preset._stock)
     }
-    toast(`Шаблон «${preset._stock?.label ?? preset.label}» сброшен`, 'ok')
   }
 
   function renameTemplate(preset: Preset & { _custom?: boolean }, nextLabel: string) {
@@ -438,7 +436,6 @@ export function ExportPanel({
           ? { audioPreset: created.id }
           : { videoPreset: created.id },
     )
-    toast(`Создан шаблон «${created.label}»`, 'ok')
   }
 
   function removeCustomTemplate(preset: Preset) {
@@ -799,8 +796,6 @@ export function ExportPanel({
     label: value === 2160 ? '2160p (4K)' : `${value}p`,
     title: resolutionHint(value),
   }))
-  const summaryResolution =
-    (video.max_height ? `${video.max_height}p` : 'Оригинал') + (fpsCap ? ` · ${fpsLabel(fpsCap)} к/с` : '')
   // Частоты ниже, чем у файла: повышать частоту программа не берётся —
   // кадров от этого не прибавится, только веса.
   const sourceFps = file?.media?.fps ?? 0
@@ -816,7 +811,7 @@ export function ExportPanel({
     <QuietHints>
     <div className="flex h-full flex-col">
       {!gif && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden px-4 py-4">
         {tools ? (
           <>
           {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}
@@ -834,7 +829,6 @@ export function ExportPanel({
           <Section
             title="Разрешение"
             id="export.resolution"
-            summary={summaryResolution}
             action={
               sourceFps > 0 && fpsOptions.length > 0 ? (
                 <Dropdown
@@ -920,7 +914,7 @@ export function ExportPanel({
               : undefined
           }
         >
-          <div className="grid gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             {kindPresets.map((preset) => {
               const isSystemLocked = Boolean(preset.options.stream_copy) || preset.id === GIF_WEBP.id
               return (

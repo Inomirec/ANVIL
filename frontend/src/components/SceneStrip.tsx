@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { sampleAt } from '../lib/scenes'
 import type { SceneInfo } from '../lib/types'
 
@@ -51,7 +51,7 @@ function loadSpriteImage(url: string, onReady: (img: HTMLImageElement) => void):
  * При `info.partial === true` рисует только уже дошедшие слева кадры —
  * лента плавно заполняется слева направо по мере сканирования видео.
  */
-export function SceneStrip({
+export const SceneStrip = memo(function SceneStrip({
   info,
   from,
   to,
@@ -190,4 +190,4 @@ export function SceneStrip({
       />
     </div>
   )
-}
+})

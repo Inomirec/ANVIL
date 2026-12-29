@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Volume2, VolumeX } from 'lucide-react'
+import { HeadphoneOff, Headphones } from 'lucide-react'
 import { IconButton } from './ui'
 
 /**
@@ -84,7 +84,7 @@ export function VolumeControl({
         className={small ? 'h-7 w-7' : ''}
         title={title ?? `Громкость просмотра ${Math.round(shown * 100)}% — на файл не влияет. Нажмите, чтобы ${muted ? 'включить' : 'выключить'} (M)`}
       >
-        {shown === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+        {shown === 0 ? <HeadphoneOff size={14} /> : <Headphones size={14} />}
       </IconButton>
       {(open || dragging) && (
         <span className={`absolute bottom-full left-1/2 z-40 -translate-x-1/2 px-2 pb-2 ${popupClassName}`}>

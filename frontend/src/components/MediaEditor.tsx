@@ -18,7 +18,7 @@ import {
 import JASSUB from 'jassub'
 import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl } from '../lib/api'
 import { humanSize, parentDir, timecode } from '../lib/format'
-import { cutTimes, frameCode, useFrames } from '../lib/scenes'
+import { cutTimes, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
 import { useStore } from '../store'
 import { useZoomPan } from '../lib/zoomPan'
@@ -145,6 +145,9 @@ const UNPLAYABLE =
  * предпросмотр совпадает с результатом.
  */
 function fadeGain(time: number, from: number, to: number, fade: LaneFade, sound: boolean): number {
+  // Вне обрезанного отрезка видео и звук показываются как есть — без
+  // потемнения и без тишины, чтобы можно было свободно осматривать весь ролик.
+  if (time < from || time > to) return 1
   let gain = 1
   if (fade.in > 0 && time < from + fade.in) {
     gain = Math.min(gain, fadeInGain(fade.inCurve ?? '', (time - from) / fade.in, sound))
@@ -153,6 +156,19 @@ function fadeGain(time: number, from: number, to: number, fade: LaneFade, sound:
     gain = Math.min(gain, fadeOutGain(fade.outCurve ?? '', (to - time) / fade.out, sound))
   }
   return Math.min(Math.max(gain, 0), 1)
+}
+
+/** Время в формате M:SS.XX (или H:MM:SS.XX), где миллисекунды приглушены. */
+function SplitTime({ seconds, dimClass = 'text-ink-faint/65' }: { seconds: number; dimClass?: string }) {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  const whole = Math.floor(safe)
+  const cs = Math.min(99, Math.floor((safe - whole) * 100 + 1e-6))
+  return (
+    <>
+      <span>{timecode(whole)}</span>
+      <span className={dimClass}>.{String(cs).padStart(2, '0')}</span>
+    </>
+  )
 }
 
 /** Плеер с таймлайном и метками In/Out для видео и аудио. */
@@ -179,6 +195,8 @@ export function MediaEditor({
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
+  const pendingSeekRef = useRef<number | null>(null)
+  const seekFallbackRef = useRef<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -764,17 +782,18 @@ export function MediaEditor({
       const level = muted ? 0 : Math.min(1, Math.max(0, volume * trackVolume * audioGain))
       const alt = altAudioRef.current
       if (useAltAudio && alt) {
-        media.muted = true
-        alt.muted = muted
-        alt.volume = level
+        if (!media.muted) media.muted = true
+        if (alt.muted !== muted) alt.muted = muted
+        if (Math.abs(alt.volume - level) > 0.002) alt.volume = level
       } else {
-        media.volume = level
+        if (Math.abs(media.volume - level) > 0.002) media.volume = level
       }
       // Затемнение — прямо в разметке, без перерисовки всего окна: во время
       // воспроизведения оно меняется на каждом кадре.
       if (media instanceof HTMLVideoElement) {
         const dim = 1 - fadeGain(at, from, to, fades.video, false)
-        media.style.filter = dim > 0.001 ? `brightness(${1 - dim})` : ''
+        const nextFilter = dim > 0.001 ? `brightness(${(1 - dim).toFixed(3)})` : ''
+        if (media.style.filter !== nextFilter) media.style.filter = nextFilter
       }
     },
     [trim.in, trim.out, duration, fades, volume, trackVolume, muted, useAltAudio],
@@ -782,43 +801,51 @@ export function MediaEditor({
 
   const isStandaloneLive = needsStandaloneCache && !standaloneAudioUrl
 
-  // Пока играет — затухание пересчитываем на каждом кадре, а мелкий рассинхрон
-  // альтернативной озвучки плавно гасим микро-подстройкой playbackRate,
-  // не перезапуская поток и не создавая провалов тишины.
+  const hasActiveFades =
+    fades.audio.in > 0 || fades.audio.out > 0 || fades.video.in > 0 || fades.video.out > 0
+
+  // Пока играет — затухание пересчитываем на кадрах отрисовки, а мелкий
+  // рассинхрон альтернативной озвучки плавно гасим микро-подстройкой
+  // playbackRate. Если ни затуханий, ни альтернативной озвучки нет — лишний
+  // цикл вообще не гоняем.
   useEffect(() => {
-    if (!playing) return
-    const timer = setInterval(() => {
+    if (!playing || (!hasActiveFades && !useAltAudio)) return
+    let rafId = 0
+    const step = () => {
       const media = mediaRef.current
-      if (!media || media.paused) return
-      const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
-      applyFades(media, pos)
-      const alt = altAudioRef.current
-      if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
-        if (altCachedUrlRef.current) {
-          const drift = media.currentTime - alt.currentTime
-          if (Math.abs(drift) > 0.35) {
-            alt.currentTime = Math.min(media.currentTime, alt.duration || media.currentTime)
-            alt.playbackRate = 1
-          } else if (Math.abs(drift) > 0.05) {
-            alt.playbackRate = Math.max(0.94, Math.min(1.06, 1 + drift * 0.3))
-          } else if (alt.playbackRate !== 1) {
-            alt.playbackRate = 1
-          }
-        } else {
-          const audioPos = altStreamStartRef.current + alt.currentTime
-          const drift = media.currentTime - audioPos
-          if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
-            startAltStream(media.currentTime, true, true)
-          } else if (Math.abs(drift) > 0.06) {
-            alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
-          } else if (alt.playbackRate !== 1) {
-            alt.playbackRate = 1
+      if (media && !media.paused) {
+        const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
+        if (hasActiveFades) applyFades(media, pos)
+        const alt = altAudioRef.current
+        if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
+          if (altCachedUrlRef.current) {
+            const drift = media.currentTime - alt.currentTime
+            if (Math.abs(drift) > 0.35) {
+              alt.currentTime = Math.min(media.currentTime, alt.duration || media.currentTime)
+              alt.playbackRate = 1
+            } else if (Math.abs(drift) > 0.05) {
+              alt.playbackRate = Math.max(0.94, Math.min(1.06, 1 + drift * 0.3))
+            } else if (alt.playbackRate !== 1) {
+              alt.playbackRate = 1
+            }
+          } else {
+            const audioPos = altStreamStartRef.current + alt.currentTime
+            const drift = media.currentTime - audioPos
+            if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
+              startAltStream(media.currentTime, true, true)
+            } else if (Math.abs(drift) > 0.06) {
+              alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
+            } else if (alt.playbackRate !== 1) {
+              alt.playbackRate = 1
+            }
           }
         }
       }
-    }, 16)
-    return () => clearInterval(timer)
-  }, [playing, applyFades, useAltAudio, startAltStream, isStandaloneLive])
+      rafId = requestAnimationFrame(step)
+    }
+    rafId = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(rafId)
+  }, [playing, hasActiveFades, applyFades, useAltAudio, startAltStream, isStandaloneLive])
 
   // Альтернативная озвучка (если движок окна не открыл дорожку нативно):
   // один раз готовим перематываемый файл в кэше; если файл большой и сборка
@@ -913,6 +940,7 @@ export function MediaEditor({
     return () => {
       if (altSeekTimerRef.current !== null) window.clearTimeout(altSeekTimerRef.current)
       if (altResumeGuardRef.current !== null) window.clearTimeout(altResumeGuardRef.current)
+      if (seekFallbackRef.current !== null) window.clearTimeout(seekFallbackRef.current)
       void api.stopAudioStream(sid).catch(() => {})
     }
   }, [])
@@ -945,28 +973,13 @@ export function MediaEditor({
 
   const fps = isVideo ? file.media?.fps || 30 : 100
   const frameOf = useCallback((value: number) => Math.floor(value * fps + 1e-3) / fps, [fps])
-  const seek = useCallback(
-    (value: number) => {
-      if (isStandaloneLive) {
-        const end = duration || value
-        const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
-        standaloneTargetRef.current = target
-        setTime(target)
-        const media = mediaRef.current
-        const active = Boolean(standaloneAutoPlayRef.current || (media && !media.paused))
-        if (active) {
-          launchStandaloneLive(target, true, false)
-        } else {
-          abortStandaloneElement()
-          setStandaloneLive(null)
-        }
-        return
+  const commitMediaSeek = useCallback(
+    (media: HTMLVideoElement | HTMLAudioElement, at: number) => {
+      pendingSeekRef.current = null
+      if (seekFallbackRef.current !== null) {
+        window.clearTimeout(seekFallbackRef.current)
+        seekFallbackRef.current = null
       }
-      const media = mediaRef.current
-      if (!media) return
-      const end = media.duration || value
-      const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
-      const at = Math.min(target + 0.25 / fps, end)
       media.currentTime = at
       if (useAltAudio) {
         if (altCachedUrlRef.current) {
@@ -994,9 +1007,54 @@ export function MediaEditor({
           ),
         ).catch(() => {})
       }
-      setTime(target)
     },
-    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, useAltAudio, startAltStream, stopAltStream],
+    [useAltAudio, startAltStream, stopAltStream],
+  )
+  const flushPendingSeek = useCallback(() => {
+    const at = pendingSeekRef.current
+    const media = mediaRef.current
+    if (at === null || !media) return
+    commitMediaSeek(media, at)
+  }, [commitMediaSeek])
+  const seek = useCallback(
+    (value: number) => {
+      if (isStandaloneLive) {
+        const end = duration || value
+        const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
+        standaloneTargetRef.current = target
+        setTime(target)
+        const media = mediaRef.current
+        const active = Boolean(standaloneAutoPlayRef.current || (media && !media.paused))
+        if (active) {
+          launchStandaloneLive(target, true, false)
+        } else {
+          abortStandaloneElement()
+          setStandaloneLive(null)
+        }
+        return
+      }
+      const media = mediaRef.current
+      if (!media) return
+      const end = media.duration || value
+      const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
+      const at = Math.min(target + 0.25 / fps, end)
+      setTime(target)
+      // Пока видеодекодер ещё перематывается на предыдущий кадр — не
+      // сбиваем его на каждом пикселе мыши: запоминаем последнюю цель и
+      // применяем её, как только текущий seek завершится.
+      if (media instanceof HTMLVideoElement && media.seeking) {
+        pendingSeekRef.current = at
+        if (seekFallbackRef.current === null) {
+          seekFallbackRef.current = window.setTimeout(() => {
+            seekFallbackRef.current = null
+            flushPendingSeek()
+          }, 120)
+        }
+        return
+      }
+      commitMediaSeek(media, at)
+    },
+    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, commitMediaSeek, flushPendingSeek],
   )
 
   const togglePlay = useCallback(() => {
@@ -1288,32 +1346,23 @@ export function MediaEditor({
   const left = (
     <>
       <span className="shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim">
-        <span title={isVideo ? 'Минуты, секунды и номер кадра в секунде' : undefined}>
-          {isVideo ? frameCode(time, fps) : timecode(time, true)}
-        </span>
+        <SplitTime seconds={time} />
         <span className="text-ink-faint"> / {timecode(duration)}</span>
       </span>
 
-      {selectionLength !== null && (
+      {cutting && selectionLength !== null && (
         <>
           <span className="mx-0.5 h-4 w-px shrink-0 bg-line-soft" />
-          {/* Длина отрезка видна всегда, а выделена — только когда метки и
-              правда что-то отрезают. На широкой панели показывает и границы. */}
           <button
             type="button"
             onClick={() => onTrimChange({ in: 0, out: duration })}
             title={`Отрезок ${timecode(trim.in ?? 0, true)} → ${timecode(trim.out ?? duration, true)}. Нажмите, чтобы вернуть метки на края файла`}
-            className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-mono text-[11px] tabular-nums transition-colors ${
-              cutting ? 'bg-accent/15 text-accent-soft hover:bg-accent/25' : 'text-ink-faint hover:bg-surface-3 hover:text-ink-dim'
-            }`}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-accent/15 px-2 font-mono text-[11px] tabular-nums text-accent-soft transition-colors hover:bg-accent/25"
           >
             <Scissors size={11} className="shrink-0" />
-            {cutting && (
-              <span className="hidden opacity-75 @[780px]:inline">
-                {timecode(trim.in ?? 0, true)}–{timecode(trim.out ?? duration, true)} ·
-              </span>
-            )}
-            <span>{timecode(Math.max(selectionLength, 0), true)}</span>
+            <span>
+              <SplitTime seconds={Math.max(selectionLength, 0)} dimClass="opacity-60" />
+            </span>
           </button>
         </>
       )}
@@ -1507,6 +1556,7 @@ export function MediaEditor({
           <video
             ref={mediaRef as React.RefObject<HTMLVideoElement>}
             src={mediaUrl(file.path, stamp)}
+            preload="auto"
             className="max-h-full max-w-full bg-black shadow-xl ring-1 ring-line"
             // Затухание картинки — потемнением самого кадра: вуаль поверх
             // всего окна закрасила бы и поле вокруг.
@@ -1527,6 +1577,7 @@ export function MediaEditor({
               setMetadataReady(true)
             }}
             onTimeUpdate={onTimeUpdate}
+            onSeeked={flushPendingSeek}
             onPlay={() => {
               setPlaying(true)
               const videoEl = mediaRef.current
