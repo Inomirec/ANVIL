@@ -752,14 +752,14 @@ export function MediaEditor({
     }
   }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio])
 
-  /** Держит громкость и затемнение в соответствии с нарисованными затуханиями. */
+  /** Держит громкость и затемнение в соответствии с шторкой громкости и затуханиями. */
   const applyFades = useCallback(
     (media: HTMLVideoElement | HTMLAudioElement, at: number) => {
       const from = trim.in ?? 0
       const to = trim.out ?? duration ?? 0
       // Те же формы, что у обработки: звук и картинка — каждый своей.
       const audioGain = fadeGain(at, from, to, fades.audio, true)
-      const level = muted ? 0 : volume * audioGain
+      const level = muted ? 0 : Math.min(1, Math.max(0, volume * trackVolume * audioGain))
       const alt = altAudioRef.current
       if (useAltAudio && alt) {
         media.muted = true
@@ -775,7 +775,7 @@ export function MediaEditor({
         media.style.filter = dim > 0.001 ? `brightness(${1 - dim})` : ''
       }
     },
-    [trim.in, trim.out, duration, fades, volume, muted, useAltAudio],
+    [trim.in, trim.out, duration, fades, volume, trackVolume, muted, useAltAudio],
   )
 
   const isStandaloneLive = needsStandaloneCache && !standaloneAudioUrl

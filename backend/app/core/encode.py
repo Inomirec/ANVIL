@@ -459,11 +459,6 @@ def build_audio_filters(
         if abs(remaining - 1.0) > 1e-6:
             filters.append(f"atempo={remaining:.6g}")
 
-    # Громкость двигаем до выравнивания: иначе loudnorm вернул бы её обратно,
-    # и ползунок не делал бы ничего.
-    if abs(options.volume - 1.0) > 1e-6:
-        filters.append(f"volume={options.volume:.3g}")
-
     if options.loudnorm:
         params = [
             f"I={options.loudnorm_i:g}",
@@ -476,6 +471,11 @@ def build_audio_filters(
         # программы такой файл читали неверно: звук повторялся и не сходился
         # с картинкой по длине. Возвращаем частоту исходника.
         filters.append(f"aresample={normal_rate(sample_rate)}")
+
+    # Громкость двигаем ПОСЛЕ выравнивания: иначе loudnorm тут же подтянул бы
+    # убавленный шторкой звук обратно вверх, и ползунок не работал бы.
+    if abs(options.volume - 1.0) > 1e-6:
+        filters.append(f"volume={options.volume:.3g}")
 
     # curve=qsin — четверть синусоиды: громкость по ней уходит равномерно на
     # слух, а не «проваливается» в конце, как при линейном затухании. Именно

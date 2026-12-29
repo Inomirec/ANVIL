@@ -357,6 +357,11 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                   and "512k" in opus512_st
                   and "256k" in opus512_mono
                   and "256k" in opus512_1ch)
+            af = _encode.build_audio_filters(_AudioOptions(codec="opus", loudnorm=True, volume=0.4), duration=10.0)
+            i_ln = next((i for i, f in enumerate(af) if f.startswith("loudnorm=")), -1)
+            i_vol = next((i for i, f in enumerate(af) if f.startswith("volume=")), -1)
+            check("громкость дорожки применяется после выравнивания (loudnorm)",
+                  i_ln >= 0 and i_vol > i_ln, str(af))
 
         if "encode" in groups:
             _server_encode_checks(server, media)
