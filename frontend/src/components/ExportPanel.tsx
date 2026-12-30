@@ -811,7 +811,7 @@ export function ExportPanel({
     <QuietHints>
     <div className="flex h-full flex-col">
       {!gif && <ColumnTabs value={columnTab} onChange={setColumnTab} />}
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden px-4 py-4">
+      <div className="side-scroll min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden py-4">
         {tools ? (
           <>
           {/* Субтитры по речи — у видео и звука, отмеченным пачкой, как обработка. */}

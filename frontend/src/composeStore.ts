@@ -541,8 +541,12 @@ export const DEFAULT_IMAGE_SECONDS = 3
 export const DEFAULT_TEXT_SECONDS = 7.5
 /** Заливка — шире картинки: узкую неудобно растягивать за края. */
 export const DEFAULT_FILL_SECONDS = 7.5
-/** Короче этого клип не тянется — иначе он исчезает под курсором. */
-export const MIN_CLIP_SECONDS = 0.2
+/** Короче этого клип не тянется и не режется — один кадр проекта. */
+export const MIN_CLIP_SECONDS = 0.02
+
+export function minClipSeconds(fps: number): number {
+  return 1 / Math.max(1, fps || 30)
+}
 
 /**
  * Качество и форма кадра — две разные настройки.
@@ -2532,7 +2536,7 @@ export const useCompose = create<State>((set, get) => ({
                       speed: speed ?? clip.speed ?? 1,
                     }),
                     start: Math.max(0, start),
-                    duration: Math.max(MIN_CLIP_SECONDS, duration),
+                    duration: Math.max(minClipSeconds(state.fps), duration),
                     sourceIn: Math.max(0, sourceIn),
                     // Скорость у картинки и звука ролика одна: иначе губы и
                     // голос разошлись бы с первой же секунды.
@@ -2560,12 +2564,15 @@ export const useCompose = create<State>((set, get) => ({
     const at = before.playhead
     const hadSelection = before.selected.length > 0
     const targets = hadSelection ? new Set(withGroups(before.tracks, before.selected)) : null
+    // Разрез возможен вплоть до одного кадра от края клипа.
+    const minLen = minClipSeconds(before.fps)
+    const eps = 1e-4
     const canSplit = before.tracks.some((track) =>
       track.clips.some(
         (clip) =>
           (!targets || targets.has(clip.id)) &&
-          at > clip.start + MIN_CLIP_SECONDS &&
-          at < clip.start + clip.duration - MIN_CLIP_SECONDS,
+          at >= clip.start + minLen - eps &&
+          at <= clip.start + clip.duration - minLen + eps,
       ),
     )
     if (!canSplit) return
@@ -2579,8 +2586,8 @@ export const useCompose = create<State>((set, get) => ({
           const allowed = !targets || targets.has(clip.id)
           const inside =
             allowed &&
-            at > clip.start + MIN_CLIP_SECONDS &&
-            at < clip.start + clip.duration - MIN_CLIP_SECONDS
+            at >= clip.start + minLen - eps &&
+            at <= clip.start + clip.duration - minLen + eps
           if (!inside) {
             next.push(clip)
             continue

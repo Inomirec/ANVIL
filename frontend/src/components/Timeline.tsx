@@ -435,7 +435,13 @@ export function Timeline({
       return
     }
     line.style.display = ''
-    line.style.left = `${ratio * 100}%`
+    if (trackWidth > 0) {
+      const dpr = window.devicePixelRatio || 1
+      line.style.left = `${Math.round(ratio * trackWidth * dpr) / dpr}px`
+      line.style.width = `${Math.max(1, Math.round(dpr)) / dpr}px`
+    } else {
+      line.style.left = `${ratio * 100}%`
+    }
   }
 
   const clearHover = () => {
@@ -783,13 +789,29 @@ export function Timeline({
           />
 
           {/* Игла воспроизведения — красная, как в монтаже: тонкая линия через
-              линейку и дорожки и квадратная головка сверху на линейке. */}
-          <div
-            className="pointer-events-none absolute inset-y-0 z-30 w-px -translate-x-1/2 bg-danger"
-            style={{ left: `${toRatio(currentTime) * 100}%`, display: currentTime < start || currentTime > end ? 'none' : undefined }}
-          >
-            <span className="absolute top-0 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-b-sm bg-danger" />
-          </div>
+              линейку и дорожки и квадратная головка сверху на линейке. Привязана
+              к физическим пикселям экрана, чтобы ширина не прыгала на 1 px при движении. */}
+          {(() => {
+            const dpr = window.devicePixelRatio || 1
+            const ratio = toRatio(currentTime)
+            const left =
+              trackWidth > 0
+                ? Math.round(ratio * trackWidth * dpr) / dpr
+                : `${ratio * 100}%`
+            const lineWidth = Math.max(1, Math.round(dpr)) / dpr
+            return (
+              <div
+                className="pointer-events-none absolute inset-y-0 z-30 bg-danger"
+                style={{
+                  left,
+                  width: lineWidth,
+                  display: currentTime < start || currentTime > end ? 'none' : undefined,
+                }}
+              >
+                <span className="absolute top-0 -left-[4px] h-2.5 w-[9px] rounded-b-sm bg-danger" />
+              </div>
+            )
+          })()}
         </div>
 
         {/* Полоса прокрутки — тонкая скруглённая, как в монтаже; место

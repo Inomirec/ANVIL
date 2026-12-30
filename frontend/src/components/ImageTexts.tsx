@@ -352,12 +352,7 @@ function TextItem({
   const stroke = v.strokeOn && v.stroke > 0
   const shadow = v.shadowOn && v.shadowAlpha > 0
   const pad = 6 / zoom
-  // Выравнивание задаёт, какая точка надписи стоит в x: левый край,
-  // середина или правый. У программы в x — край самих букв, а не поля
-  // вокруг них и не подложки: выносим рамку за x на этот отступ.
-  const edge = pad + (v.box ? px(v.boxPad) : 0)
-  const shiftX = v.align === 'left' ? '0%' : v.align === 'right' ? '-100%' : '-50%'
-  const nudge = v.align === 'left' ? -edge : v.align === 'right' ? edge : 0
+  // x и y всегда задают середину блока текста; выравнивание влияет только на строки внутри.
   const svgReady = ink.line > 0 && boxSize.w > 0 && boxSize.h > 0
   const lines = mark.text.split('\n')
   const boxPad = v.box ? px(v.boxPad) : 0
@@ -375,10 +370,10 @@ function TextItem({
       style={{
         // Поле вокруг букв — за него таскают и во время набора.
         padding: pad,
-        left: `calc(${(mark.x / natural.width) * 100}% + ${nudge}px)`,
+        left: `${(mark.x / natural.width) * 100}%`,
         top: `${(mark.y / natural.height) * 100}%`,
         marginTop: ink.shift,
-        transform: `translate(${shiftX}, -50%)`,
+        transform: 'translate(-50%, -50%)',
         zIndex,
         pointerEvents: interactive ? 'auto' : 'none',
         // Рамка — контуром: он не занимает места и не сдвигает буквы.

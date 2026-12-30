@@ -608,7 +608,7 @@ export function ImagePanel({
   return (
     <QuietHints>
     <div className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden px-4 py-4">
+      <div className="side-scroll min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden py-4">
         <Section
           title="Шаблоны"
           id="image.presets"

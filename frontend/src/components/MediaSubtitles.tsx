@@ -54,10 +54,10 @@ export function MediaSubtitles({
 
   const title =
     status?.activeBackend === 'gigaam'
-      ? 'Субтитры · GigaAM'
+      ? 'Транскрибация · GigaAM'
       : status?.ready
-        ? 'Субтитры · Whisper'
-        : 'Субтитры по речи'
+        ? 'Транскрибация · Whisper'
+        : 'Транскрибация речи'
 
   return (
     <Section

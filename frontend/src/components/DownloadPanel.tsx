@@ -551,7 +551,7 @@ export function DownloadPanel() {
 
       <QuietHints>
       <SideColumn side="right" min={260} max={340} className="flex shrink-0 flex-col border-l border-line-soft bg-surface">
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5">
+        <div className="side-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden py-5">
           <Section
             title="Что скачать"
             action={

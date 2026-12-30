@@ -598,14 +598,9 @@ export function ComposeTextOverlay({
       const area = frame.getBoundingClientRect()
       const width = node.offsetWidth / frame.offsetWidth
       const height = node.offsetHeight / frame.offsetHeight
-      const align = v.align
       // Прилипают и края надписи, и её середина — как у картинок.
-      const across =
-        align === 'left'
-          ? [held.x, held.x + width / 2, held.x + width]
-          : align === 'right'
-            ? [held.x - width, held.x - width / 2, held.x]
-            : [held.x - width / 2, held.x, held.x + width / 2]
+      // x всегда задаёт середину блока текста, выравнивание влияет только на строки внутри.
+      const across = [held.x - width / 2, held.x, held.x + width / 2]
       const guides = guidesOf(grid)
       const others = clipGuides(clip.id)
       const axis = moveAxis()
@@ -652,7 +647,7 @@ export function ComposeTextOverlay({
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', drop)
     }
-  }, [clip.id, grid, v.align])
+  }, [clip.id, grid])
 
   const begin = (event: React.MouseEvent) => {
     if (event.button !== 0) return
@@ -667,16 +662,8 @@ export function ComposeTextOverlay({
     }
   }
 
-  // Выравнивание у программы задаёт, какая точка надписи стоит в x: левый
-  // край, середина или правый край. Здесь то же самое.
-  const shiftX = v.align === 'left' ? '0%' : v.align === 'right' ? '-100%' : '-50%'
-  // Но в x стоит край самих букв, а не пунктирной рамки вокруг них: между
-  // ними отступ рамки, её линия и подложка. Программа ставит в x буквы, а
-  // подложку рисует наружу, — поэтому при выравнивании по краю рамку
-  // выносим за x ровно на этот отступ. Иначе надпись в окне стояла левее
-  // (или правее), чем в готовом кадре.
-  const edge = `calc(${FRAME_PAD + 1}px + ${v.box ? v.boxPad : 0} * 100cqh)`
-  const nudge = v.align === 'left' ? `calc(-1 * ${edge})` : v.align === 'right' ? edge : '0px'
+  // x и y всегда задают середину блока текста (как у картинок); выравнивание
+  // влияет только на расположение строк внутри блока, не двигая сам блок.
 
   const stroke = v.strokeOn && v.stroke > 0
   const shadow = v.shadowOn && v.shadowAlpha > 0
@@ -730,11 +717,14 @@ export function ComposeTextOverlay({
       ref={box}
       className={`absolute z-10 ${passive ? 'pointer-events-none' : 'cursor-move'}`}
       style={{
-        left: `calc(${v.x * 100}% + ${nudge})`,
-        top: `${v.y * 100}%`,
-        marginTop: lift,
-        transform: `translate(${shiftX}, -50%)${angle ? ` rotate(${angle}deg)` : ''}`,
+        // Положение двигаем через композитный transform (translate3d + will-change),
+        // а не через layout-координаты left/top: иначе при мелком сдвиге браузер
+        // округляет базовые линии строк по отдельности, и одна из строк едет раньше остальных.
+        left: 0,
+        top: 0,
+        transform: `translate3d(calc(${v.x * 100}cqw), calc(${v.y * 100}cqh + ${lift}px), 0) translate(-50%, -50%)${angle ? ` rotate(${angle}deg)` : ''}`,
         transformOrigin: 'center center',
+        willChange: 'transform',
         opacity,
         // Рамка чуть шире букв: за неё надпись и таскают, когда в неё уже
         // пишут и нажатие внутри ставит курсор.

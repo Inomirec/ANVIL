@@ -1248,6 +1248,34 @@ def _server_compose_checks(server: Server, media: dict[str, Path]) -> None:
               len(gap_heights) == 2 and gap_heights[0] > 0 and gap_heights[1] > 0 and gap_heights[1] < gap_heights[0] - 12,
               f"высота без сжатия={gap_heights[0]}px, со сжатой пустой строкой={gap_heights[1]}px")
 
+        async def _measure_align_centers():
+            centers = {}
+            for al in ("left", "center", "right"):
+                clp = _RTClip(
+                    id=f"al_{al}", source="", kind="text", start=0.0, duration=1.0,
+                    text="Hi\nVery Long Middle Line\nEnd", x=0.5, y=0.5,
+                    font="Arial", font_size=0.08, text_color="#ffffff", align=al,
+                )
+                chain = _comp.text_filter(clp, 640, 360)
+                proc = await _asyncio.create_subprocess_exec(
+                    _bin.ffmpeg(), "-v", "info", "-f", "lavfi", "-i",
+                    f"color=c=black:s=640x360:d=0.04,{chain},bbox=min_val=40",
+                    "-frames:v", "1", "-f", "null", "-",
+                    stdout=_asyncio.subprocess.DEVNULL, stderr=_asyncio.subprocess.PIPE,
+                    creationflags=_bin.CREATE_NO_WINDOW, env=_bin.subprocess_env(),
+                )
+                _, err = await proc.communicate()
+                m_x = _re.findall(r"x1:(\d+) x2:(\d+)", err.decode("utf-8", "replace"))
+                centers[al] = (int(m_x[-1][0]) + int(m_x[-1][1])) / 2.0 if m_x else -1.0
+            return centers
+
+        al_centers = _asyncio.run(_measure_align_centers())
+        check("смена выравнивания текста (left/center/right) не двигает сам блок в кадре",
+              all(v > 0 for v in al_centers.values())
+              and abs(al_centers["left"] - al_centers["center"]) <= 2.0
+              and abs(al_centers["right"] - al_centers["center"]) <= 2.0,
+              f"центры блока по x: {al_centers}")
+
 
 def survive_crash(server: Server, media: dict[str, Path]) -> None:
     """Пачка, оборванная вылетом программы, продолжается после запуска."""

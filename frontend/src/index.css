@@ -70,6 +70,10 @@
     width: 10px;
     height: 10px;
   }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
   ::-webkit-scrollbar-thumb {
     background: var(--color-line);
     border-radius: 999px;
@@ -252,6 +256,17 @@
     font-weight: 600;
     background: var(--color-surface-3);
     color: var(--color-ink-dim);
+  }
+
+  /* Прокрутка правой колонки живёт внутри уже отведённых 16 px правого отступа
+     (6 px отступа + 10 px дорожка ползунка), поэтому появление ползунка при
+     сжатии окна не сдвигает и не сжимает элементы колонки. */
+  .side-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+    scrollbar-gutter: stable;
+    padding-left: 16px;
+    padding-right: 6px;
   }
 }
 

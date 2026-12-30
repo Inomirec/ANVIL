@@ -40,9 +40,9 @@ import {
   type ComposeClip,
   type ComposeTrack,
   magnets,
+  minClipSeconds,
   MAX_SCALE,
   MAX_SPEED,
-  MIN_CLIP_SECONDS,
   MIN_SPEED,
   shareToVolume,
   snap,
@@ -923,7 +923,7 @@ export function ComposeTimeline({
           ((origin.sourceDuration || Infinity) - (origin.sourceIn + origin.duration * speed)) / speed
         if (current.side === 'right') {
           let end = place(at, points, nearby)
-          end = Math.max(end, origin.start + MIN_CLIP_SECONDS)
+          end = Math.max(end, origin.start + minClipSeconds(state.fps))
           end = Math.min(end, origin.start + origin.duration + origin.sourceIn / speed)
           const length = end - origin.start
           state.resizeClip(
@@ -935,7 +935,7 @@ export function ComposeTimeline({
           updateEdgeGuide(end)
         } else {
           let begin = place(at, points, nearby)
-          begin = Math.min(begin, origin.start + origin.duration - MIN_CLIP_SECONDS)
+          begin = Math.min(begin, origin.start + origin.duration - minClipSeconds(state.fps))
           begin = Math.max(begin, origin.start - tail, 0)
           state.resizeClip(current.id, begin, origin.duration - (begin - origin.start), origin.sourceIn)
           updateEdgeGuide(begin)
@@ -953,7 +953,7 @@ export function ComposeTimeline({
         updateEdgeGuide(end)
       } else {
         let begin = place(at, points, nearby)
-        begin = Math.min(begin, origin.start + origin.duration - MIN_CLIP_SECONDS)
+        begin = Math.min(begin, origin.start + origin.duration - minClipSeconds(state.fps))
         const shift = begin - origin.start
         // Тянем за левый край — у ролика вместе с началом уезжает и точка,
         // с которой он играет: иначе кусок «съезжал» бы по содержимому.
@@ -2551,13 +2551,19 @@ export function ComposeTimeline({
           />
           {/* Белая игла — откуда начали смотреть; во время просмотра
               нажатия по таймлайну двигают её, а не красную. */}
-          {cue !== null && (
-            <div
-              className="pointer-events-none absolute top-0 z-20 h-full w-px bg-white/85"
-              style={{ left: cue * scale }}
-              title="Отсюда начнётся просмотр после остановки"
-            />
-          )}
+          {cue !== null && (() => {
+            const dpr = window.devicePixelRatio || 1
+            return (
+              <div
+                className="pointer-events-none absolute top-0 z-20 h-full bg-white/85"
+                style={{
+                  left: Math.round(cue * scale * dpr) / dpr,
+                  width: Math.max(1, Math.round(dpr)) / dpr,
+                }}
+                title="Отсюда начнётся просмотр после остановки"
+              />
+            )
+          })()}
         </div>
       </div>
       </div>
@@ -2740,12 +2746,16 @@ function PlayheadLine({
     return null
   }
 
+  const dpr = window.devicePixelRatio || 1
+  const left = Math.round(playhead * scale * dpr) / dpr
+  const lineWidth = Math.max(1, Math.round(dpr)) / dpr
+
   return (
     <div
-      className="pointer-events-none absolute top-0 z-20 h-full w-px bg-danger"
-      style={{ left: playhead * scale }}
+      className="pointer-events-none absolute top-0 z-20 h-full bg-danger"
+      style={{ left, width: lineWidth }}
     >
-      {head && <div className="-ml-[5px] h-2.5 w-2.5 rounded-b-sm bg-danger" />}
+      {head && <div className="-ml-[4px] h-2.5 w-[9px] rounded-b-sm bg-danger" />}
       {onGrab && (
         <div
           onMouseMove={(event) => {

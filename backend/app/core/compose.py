@@ -781,12 +781,9 @@ def text_filter(
     if role == "box" and abs(clip.box_shift) > 1e-4:
         # Подложка — вокруг самих букв, а не их ячеек (`_ink_shift`).
         middle_x += f"+({clip.box_shift:.5f})*{size}"
-    if clip.align == "left":
-        parts.append(f"x='{middle_x}'")
-    elif clip.align == "right":
-        parts.append(f"x='{middle_x}-text_w'")
-    else:
-        parts.append(f"x='{middle_x}-text_w/2'")
+    # Блок текста всегда центрируется по clip.x; clip.align задаёт только
+    # выравнивание строк внутри блока (`text_align`).
+    parts.append(f"x='{middle_x}-text_w/2'")
     parts.append(f"y='{middle_y}-text_h/2'")
     return "drawtext=" + ":".join(parts)
 
@@ -928,6 +925,7 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
         )
 
     total_h = sum(line_steps)
+    max_lw = max(line_widths, default=0.0)
     center_x = clip.x * width
     center_y = clip.y * height
     cur_y = center_y - total_h / 2.0
@@ -944,9 +942,9 @@ async def _rich_text_chain(clip: ComposeClip, width: int, height: int) -> str:
         baseline_y = cur_y + tallest_px * baseline_r
         cur_y += lh
         cursor_x = (
-            center_x
+            center_x - max_lw / 2.0
             if clip.align == "left"
-            else center_x - lw
+            else center_x + max_lw / 2.0 - lw
             if clip.align == "right"
             else center_x - lw / 2.0
         )
@@ -1411,7 +1409,7 @@ async def _ink_shift(clip: ComposeClip) -> float:
     text = fonts.fit_glyphs(clip.text, fonts.glyph_swaps(where)) if where else clip.text
     if not where or not text.strip():
         return 0.0
-    key = (where, text)
+    key = (where, text, clip.align)
     if key in _ink_shifts:
         return _ink_shifts[key]
     lines = text.split(LINE_FEED)
@@ -1627,9 +1625,9 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
     starts = [0]
     for line in lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
-    # Какие ширины понадобятся: начало строки до каждой границы выделения и
-    # до соседних с ней знаков — по ним ищется середина пробела.
-    wanted: set[tuple[int, int]] = set()
+    # Какие ширины понадобятся: полная ширина каждой строки (чтобы знать ширину
+    # блока) и начало строки до каждой границы выделения и соседних знаков.
+    wanted: set[tuple[int, int]] = {(number, len(line)) for number, line in enumerate(lines)}
     pieces_of: list[list[tuple[int, int, int]]] = []
     for item in clip.highlights:
         found: list[tuple[int, int, int]] = []
@@ -1666,14 +1664,15 @@ async def _highlight_marks(clip: ComposeClip) -> list[HighlightMark]:
     step = fonts.line_height(where)
     count = len(lines)
     far = 1000.0
+    wide = max((advance[(number, len(line))] for number, line in enumerate(lines)), default=0.0)
 
     marks: list[HighlightMark] = []
     for index, (item, found) in enumerate(zip(clip.highlights, pieces_of)):
         for number, a, b in found:
             line = lines[number]
             full = advance[(number, len(line))]
-            # Начало строки относительно точки надписи — как кладёт drawtext.
-            left = 0.0 if clip.align == "left" else -full if clip.align == "right" else -full / 2
+            # Начало строки относительно середины блока надписи (блок [-wide/2..+wide/2]).
+            left = -wide / 2 if clip.align == "left" else wide / 2 - full if clip.align == "right" else -full / 2
             middle = (number - (count - 1) / 2) * step
             if item.color:
                 if a == 0:
@@ -2035,7 +2034,7 @@ def _text_target(clip: ComposeClip, width: int, height: int) -> Path:
         },
     )
     where = fonts.path_for(clip.font, clip.bold, clip.italic)
-    stamp = json.dumps(["v6", width, height, where, looks], sort_keys=True, default=str)
+    stamp = json.dumps(["v7", width, height, where, looks], sort_keys=True, default=str)
     folder = paths.data_dir() / "texts"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.png"
@@ -2128,14 +2127,6 @@ async def _text_chain_for(clip: ComposeClip, width: int, height: int) -> str:
     px = clip.x * width
     py = clip.y * height
     draw_x = 0.5
-    if clip.align != "center":
-        tw = await _text_width_px(clip, height)
-        if clip.align == "left":
-            px = clip.x * width + tw / 2.0
-            draw_x = 0.5 - (tw / 2.0) / width
-        else:
-            px = clip.x * width - tw / 2.0
-            draw_x = 0.5 + (tw / 2.0) / width
 
     centered = clip.model_copy(update={"x": draw_x, "y": 0.5, "angle": 0.0})
     inner = await _unrotated(centered)

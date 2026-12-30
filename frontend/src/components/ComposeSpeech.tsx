@@ -110,10 +110,10 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
 
   const title =
     status?.activeBackend === 'gigaam'
-      ? 'Субтитры · GigaAM'
+      ? 'Транскрибация · GigaAM'
       : status?.ready
-        ? 'Субтитры · Whisper'
-        : 'Субтитры по речи'
+        ? 'Транскрибация · Whisper'
+        : 'Транскрибация речи'
 
   return (
     <Section

@@ -210,8 +210,8 @@ export function drawTextToCanvas(ctx: CanvasRenderingContext2D, mark: ImageTextM
 
   const widths = lines.map((item) => ctx.measureText(item || ' ').width)
   const wide = Math.max(...widths)
+  const leftX = v.x - wide / 2
   if (v.box) {
-    const leftX = v.align === 'left' ? v.x : v.align === 'right' ? v.x - wide : v.x - wide / 2
     fillRoundedRect(
       ctx,
       leftX - v.boxPad,
@@ -223,7 +223,9 @@ export function drawTextToCanvas(ctx: CanvasRenderingContext2D, mark: ImageTextM
     )
   }
 
-  ctx.textAlign = v.align ?? 'center'
+  const align = v.align ?? 'center'
+  const drawX = align === 'left' ? leftX : align === 'right' ? leftX + wide : v.x
+  ctx.textAlign = align
   ctx.textBaseline = 'alphabetic'
   if (v.shadowOn && v.shadowAlpha > 0) {
     ctx.shadowColor = hexAlpha(v.shadowColor, v.shadowAlpha)
@@ -237,13 +239,13 @@ export function drawTextToCanvas(ctx: CanvasRenderingContext2D, mark: ImageTextM
     ctx.lineWidth = 2 * v.stroke
     ctx.strokeStyle = v.strokeColor
     for (let i = 0; i < lines.length; i += 1) {
-      ctx.strokeText(lines[i], v.x, topY + baseline + i * line)
+      ctx.strokeText(lines[i], drawX, topY + baseline + i * line)
     }
     resetShadow(ctx)
   }
   ctx.fillStyle = v.color
   for (let i = 0; i < lines.length; i += 1) {
-    ctx.fillText(lines[i], v.x, topY + baseline + i * line)
+    ctx.fillText(lines[i], drawX, topY + baseline + i * line)
   }
   resetShadow(ctx)
 }
