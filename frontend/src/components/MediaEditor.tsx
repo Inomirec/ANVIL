@@ -559,7 +559,10 @@ export function MediaEditor({
     holdTargetRef.current = null
     holdHasFrameRef.current = false
     holdVisibleRef.current = false
-    if (holdCanvasRef.current) holdCanvasRef.current.style.opacity = '0'
+    if (holdCanvasRef.current) {
+      holdCanvasRef.current.style.opacity = '0'
+      holdCanvasRef.current.style.visibility = 'hidden'
+    }
     setHoldVisible(false)
     liveTargetRef.current = 0
     lastSeekTargetRef.current = 0
@@ -949,6 +952,7 @@ export function MediaEditor({
     holdVisibleRef.current = false
     if (holdCanvasRef.current) {
       holdCanvasRef.current.style.opacity = '0'
+      holdCanvasRef.current.style.visibility = 'hidden'
     }
     setHoldVisible(false)
   }, [cancelClearHoldRaf])
@@ -1314,6 +1318,7 @@ export function MediaEditor({
       // Если уже держим прошлый чистый кадр в ожидании перемотки — не затираем
       // его пустым/полуперемотанным <video>.
       if (holdVisibleRef.current) {
+        canvas.style.visibility = 'visible'
         canvas.style.opacity = '1'
         return
       }
@@ -1329,6 +1334,7 @@ export function MediaEditor({
         // (он стоит на 0:00): если на canvas уже есть последний живой кадр,
         // просто снова показываем его.
         if (holdHasFrameRef.current) {
+          canvas.style.visibility = 'visible'
           canvas.style.opacity = '1'
           holdVisibleRef.current = true
           setHoldVisible(true)
@@ -1346,6 +1352,7 @@ export function MediaEditor({
         holdHasFrameRef.current = true
         // Синхронно поднимаем opacity прямо на DOM-узле до скрытия liveVideo,
         // чтобы между ними не было даже однокадрового просвета.
+        canvas.style.visibility = 'visible'
         canvas.style.opacity = '1'
         holdVisibleRef.current = true
         setHoldVisible(true)
@@ -2109,7 +2116,7 @@ export function MediaEditor({
                 ? undefined
                 : {
                     ...(fitSize ? { width: fitSize.width, height: fitSize.height } : {}),
-                    transform: zoom.transform,
+                    transform: zoom.transform ?? 'translateZ(0)',
                   }
             }
           >
@@ -2117,7 +2124,7 @@ export function MediaEditor({
               ref={mediaRef as React.RefObject<HTMLVideoElement>}
               src={mediaUrl(file.path, stamp)}
               preload="auto"
-              className={`${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}${nativeUnplayable || (useLiveVideo && (playing || live.visible)) ? ' opacity-0 pointer-events-none' : ''}`}
+              className={`h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'}${nativeUnplayable || (useLiveVideo && (playing || live.visible)) ? ' opacity-0 pointer-events-none' : ''}`}
               onLoadedMetadata={(event) => {
                 const videoEl = event.currentTarget
                 const total = videoEl.duration || 0
@@ -2205,9 +2212,9 @@ export function MediaEditor({
               <canvas
                 ref={holdCanvasRef}
                 aria-hidden
-                style={{ opacity: holdVisible ? 1 : 0 }}
-                className={`pointer-events-none absolute inset-0 z-[5] ${
-                  isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'
+                style={{ opacity: holdVisible ? 1 : 0, visibility: holdVisible ? 'visible' : 'hidden' }}
+                className={`pointer-events-none absolute inset-0 z-[5] h-full w-full ${
+                  isFullscreen || !fitSize ? 'object-contain' : 'object-fill'
                 }`}
               />
             )}
@@ -2234,7 +2241,7 @@ export function MediaEditor({
                     setTime(duration)
                   }
                 }}
-                className={`absolute inset-0 z-[6] ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                className={`absolute inset-0 z-[6] h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
               />
             )}
             {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
