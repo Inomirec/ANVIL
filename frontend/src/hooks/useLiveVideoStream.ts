@@ -353,18 +353,34 @@ export function useLiveVideoStream({
               const startPos = video.buffered.start(0)
               video.currentTime = startPos
               optsRef.current.onPreparePlay?.(video, safeStart + startPos)
-              // Показываем живое видео ровно в момент отрисовки первого кадра —
-              // под ним всё это время лежит точный стоп-кадр, без чёрной вспышки.
+              // Показываем живое видео ровно в момент отрисовки первого кадра при
+              // readyState >= 2 — иначе аппаратный композитор может показать
+              // прозрачный `<video>` на 1 кадр до фактической выдачи текстуры.
               let shown = false
               const showOnce = () => {
                 if (shown || mine !== runSeqRef.current) return
                 shown = true
                 reveal()
               }
-              if (typeof video.requestVideoFrameCallback === 'function') {
-                video.requestVideoFrameCallback(() => showOnce())
+              const waitPainted = () => {
+                if (shown || mine !== runSeqRef.current) return
+                if (video.readyState >= 2 && video.videoWidth > 0) {
+                  showOnce()
+                } else if (typeof video.requestVideoFrameCallback === 'function') {
+                  video.requestVideoFrameCallback(() => waitPainted())
+                }
               }
-              window.setTimeout(showOnce, 400)
+              if (typeof video.requestVideoFrameCallback === 'function') {
+                video.requestVideoFrameCallback(() => waitPainted())
+              }
+              video.addEventListener('loadeddata', () => {
+                if (typeof video.requestVideoFrameCallback === 'function') {
+                  video.requestVideoFrameCallback(() => waitPainted())
+                } else {
+                  showOnce()
+                }
+              }, { once: true, signal: ac.signal })
+              window.setTimeout(showOnce, 450)
               void video.play().catch(() => {})
             }
           }

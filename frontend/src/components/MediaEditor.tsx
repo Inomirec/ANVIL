@@ -203,6 +203,8 @@ export function MediaEditor({
   const liveTargetRef = useRef(0)
   const lastSeekTargetRef = useRef(0)
   const holdTargetRef = useRef<number | null>(null)
+  const holdHasFrameRef = useRef(false)
+  const clearHoldRafRef = useRef<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const playingRef = useRef(false)
@@ -550,8 +552,14 @@ export function MediaEditor({
     setHevcBugDetected(false)
     setNativeUnplayable(false)
     setFallbackFrameAt(0)
+    if (clearHoldRafRef.current !== null) {
+      window.cancelAnimationFrame(clearHoldRafRef.current)
+      clearHoldRafRef.current = null
+    }
     holdTargetRef.current = null
+    holdHasFrameRef.current = false
     holdVisibleRef.current = false
+    if (holdCanvasRef.current) holdCanvasRef.current.style.opacity = '0'
     setHoldVisible(false)
     liveTargetRef.current = 0
     lastSeekTargetRef.current = 0
@@ -928,14 +936,22 @@ export function MediaEditor({
     }
   }, [nativeUnplayable])
 
+  const cancelClearHoldRaf = useCallback(() => {
+    if (clearHoldRafRef.current !== null) {
+      window.cancelAnimationFrame(clearHoldRafRef.current)
+      clearHoldRafRef.current = null
+    }
+  }, [])
+
   const clearHoldFrame = useCallback(() => {
+    cancelClearHoldRaf()
     holdTargetRef.current = null
     holdVisibleRef.current = false
     if (holdCanvasRef.current) {
       holdCanvasRef.current.style.opacity = '0'
     }
     setHoldVisible(false)
-  }, [])
+  }, [cancelClearHoldRaf])
 
   const live = useLiveVideoStream({
     enabled: useLiveVideo,
@@ -953,8 +969,18 @@ export function MediaEditor({
     },
     onShow: (streamStart) => {
       // Живой слой стоит выше holdCanvas (z-[6] > z-[5]): снимаем заморозку
-      // на следующем кадре отрисовки, когда liveVideo уже гарантированно на экране.
-      window.requestAnimationFrame(() => clearHoldFrame())
+      // только через 2 кадра отрисовки, когда DirectComposition точно вывел
+      // liveVideo поверх, и только если за это время не начался новый клик.
+      cancelClearHoldRaf()
+      clearHoldRafRef.current = window.requestAnimationFrame(() => {
+        clearHoldRafRef.current = window.requestAnimationFrame(() => {
+          clearHoldRafRef.current = null
+          const liveEl = liveVideoRef.current
+          if (liveEl && liveEl.readyState >= 2 && liveEl.videoWidth > 0) {
+            clearHoldFrame()
+          }
+        })
+      })
       syncJassubToLive(streamStart)
       if (useAltAudio) {
         const liveEl = liveVideoRef.current
@@ -1280,20 +1306,35 @@ export function MediaEditor({
     commitMediaSeek(media, at)
   }, [commitMediaSeek])
   const captureHoldFrame = useCallback(
-    (targetAt: number) => {
+    (targetAt: number, allowNativeFallback = true) => {
+      cancelClearHoldRaf()
       holdTargetRef.current = targetAt
-      // Если уже держим прошлый чистый кадр в ожидании перемотки — не затираем
-      // его полуперемотанным нативным <video>.
-      if (holdVisibleRef.current) return
       const canvas = holdCanvasRef.current
       if (!canvas) return
-      const source =
-        live.visible && liveVideoRef.current && liveVideoRef.current.readyState >= 2 && liveVideoRef.current.videoWidth > 0
-          ? liveVideoRef.current
-          : mediaRef.current instanceof HTMLVideoElement && mediaRef.current.readyState >= 2 && mediaRef.current.videoWidth > 0
-            ? mediaRef.current
-            : null
-      if (!source) return
+      // Если уже держим прошлый чистый кадр в ожидании перемотки — не затираем
+      // его пустым/полуперемотанным <video>.
+      if (holdVisibleRef.current) {
+        canvas.style.opacity = '1'
+        return
+      }
+      const liveEl = liveVideoRef.current
+      const liveReady = Boolean(live.visible && liveEl && liveEl.readyState >= 2 && liveEl.videoWidth > 0)
+      const nativeEl = mediaRef.current instanceof HTMLVideoElement ? mediaRef.current : null
+      const nativeReady = Boolean(
+        allowNativeFallback && nativeEl && nativeEl.readyState >= 2 && nativeEl.videoWidth > 0,
+      )
+      const source: HTMLVideoElement | null = liveReady ? liveEl : nativeReady ? nativeEl : null
+      if (!source) {
+        // Во время воспроизведения никогда не откатываемся к нативному <video>
+        // (он стоит на 0:00): если на canvas уже есть последний живой кадр,
+        // просто снова показываем его.
+        if (holdHasFrameRef.current) {
+          canvas.style.opacity = '1'
+          holdVisibleRef.current = true
+          setHoldVisible(true)
+        }
+        return
+      }
       if (canvas.width !== source.videoWidth || canvas.height !== source.videoHeight) {
         canvas.width = source.videoWidth
         canvas.height = source.videoHeight
@@ -1302,6 +1343,7 @@ export function MediaEditor({
       if (!ctx) return
       try {
         ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+        holdHasFrameRef.current = true
         // Синхронно поднимаем opacity прямо на DOM-узле до скрытия liveVideo,
         // чтобы между ними не было даже однокадрового просвета.
         canvas.style.opacity = '1'
@@ -1311,7 +1353,7 @@ export function MediaEditor({
         /* игнорируем, если кадр ещё не готов к копированию */
       }
     },
-    [live.visible],
+    [live.visible, cancelClearHoldRaf],
   )
 
   const handleNativeSeeked = useCallback(() => {
@@ -1399,10 +1441,10 @@ export function MediaEditor({
         }
         if (playingRef.current) {
           // Во время воспроизведения держим замороженный текущий кадр на holdCanvas
-          // и запускаем сразу живой MSE-поток — нативный <video> не дёргаем,
-          // поэтому он не мелькает старым/битым кадром и не конкурирует за диск.
+          // и запускаем сразу живой MSE-поток — нативный <video> не дёргаем и
+          // не копируем (он стоит на 0:00), поэтому первый кадр не может проскочить.
           if (!nativeUnplayable) {
-            captureHoldFrame(at)
+            captureHoldFrame(at, !holdHasFrameRef.current && !live.visible)
           } else {
             if (fallbackFrameTimerRef.current !== null) window.clearTimeout(fallbackFrameTimerRef.current)
             fallbackFrameTimerRef.current = window.setTimeout(() => {
@@ -1554,6 +1596,11 @@ export function MediaEditor({
         setTime(0)
       }
       setPlaying(true)
+      // Фиксируем текущий кадр перед стартом живого потока, пока nativeEl
+      // уходит в opacity-0 на время воспроизведения — исключает чёрную вспышку.
+      if (!nativeUnplayable && !live.visible) {
+        captureHoldFrame(startAt, true)
+      }
       live.resumeFrom(startAt)
       return
     }
@@ -1601,7 +1648,7 @@ export function MediaEditor({
     }
   }, [
     isStandaloneLive, useLiveVideo, nativeUnplayable, currentPos, frameOf, fps, duration,
-    launchStandaloneLive, applyFades, loopSelection, trim.in, trim.out,
+    launchStandaloneLive, applyFades, captureHoldFrame, loopSelection, trim.in, trim.out,
     useAltAudio, altStream, startAltStream, stopAltStream, live,
   ])
 
@@ -2070,7 +2117,7 @@ export function MediaEditor({
               ref={mediaRef as React.RefObject<HTMLVideoElement>}
               src={mediaUrl(file.path, stamp)}
               preload="auto"
-              className={`${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}${nativeUnplayable ? ' opacity-0 pointer-events-none' : ''}`}
+              className={`${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}${nativeUnplayable || (useLiveVideo && (playing || live.visible)) ? ' opacity-0 pointer-events-none' : ''}`}
               onLoadedMetadata={(event) => {
                 const videoEl = event.currentTarget
                 const total = videoEl.duration || 0
