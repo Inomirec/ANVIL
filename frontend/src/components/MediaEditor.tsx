@@ -191,12 +191,14 @@ export function MediaEditor({
   streamCopy?: boolean
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
+  const videoWrapRef = useRef<HTMLDivElement | null>(null)
   const fadeOverlayRef = useRef<HTMLDivElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
   const pendingSeekRef = useRef<number | null>(null)
   const seekFallbackRef = useRef<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(file.media?.duration ?? 0)
   const [volume, setVolume] = useState(() => Number(localStorage.getItem(VOLUME_KEY) ?? '1'))
@@ -308,11 +310,20 @@ export function MediaEditor({
   const zoom = useZoomPan(file.path, isVideo ? 8 : 1, isVideo ? 0.4 : 1)
   zoomTransformRef.current = zoom.transform ?? ''
   // Синхронизируем масштаб/сдвиг с холстом libass-субтитров.
+  // Отслеживаем выход/вход в полный экран, чтобы убрать зум окна в fullscreen
+  // и пересчитать размер слоя субтитров.
   useEffect(() => {
-    if (jassubRef.current?._canvas) {
-      jassubRef.current._canvas.style.transform = zoom.transform ?? ''
+    const onFs = () => {
+      const active = Boolean(videoWrapRef.current && document.fullscreenElement === videoWrapRef.current)
+      setIsFullscreen(active)
+      if (jassubRef.current) {
+        requestAnimationFrame(() => void jassubRef.current?.resize(true).catch(() => {}))
+      }
     }
-  }, [zoom.transform])
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
+
   // Сетка поверх ролика — как в монтаже, со своим запомненным выбором.
   const grid = useGridChoice('sgh.mediaGrid')
   // Для отдельного аудиофайла редкого формата (.eac3, .ac3, .dts, .mka, .wma)
@@ -338,13 +349,13 @@ export function MediaEditor({
   const [naturalAspect, setNaturalAspect] = useState<number | null>(null)
   const [videoBox, setVideoBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const measureVideo = useCallback(() => {
-    const element = mediaRef.current
-    if (!(element instanceof HTMLVideoElement)) return
+    const box = videoWrapRef.current
+    if (!box) return
     setVideoBox({
-      left: element.offsetLeft,
-      top: element.offsetTop,
-      width: element.offsetWidth,
-      height: element.offsetHeight,
+      left: box.offsetLeft,
+      top: box.offsetTop,
+      width: box.offsetWidth,
+      height: box.offsetHeight,
     })
     if (jassubRef.current) void jassubRef.current.resize(true).catch(() => {})
   }, [])
@@ -381,7 +392,7 @@ export function MediaEditor({
     }
   }, [isVideo, zoom.shell, naturalAspect, file.media?.width, file.media?.height, file.path])
   useEffect(() => {
-    const element = mediaRef.current
+    const element = videoWrapRef.current
     if (!isVideo || !element) return
     measureVideo()
     const watch = new ResizeObserver(measureVideo)
@@ -391,7 +402,7 @@ export function MediaEditor({
       watch.disconnect()
       window.removeEventListener('resize', measureVideo)
     }
-  }, [isVideo, file.path, fitSize, measureVideo])
+  }, [isVideo, file.path, fitSize, isFullscreen, measureVideo])
 
   /**
    * Метки должны существовать сразу, а не появляться после нажатия I/O:
@@ -712,9 +723,6 @@ export function MediaEditor({
           fonts,
           queryFonts: 'local',
         })
-        if (instance._canvas) {
-          instance._canvas.style.transform = zoomTransformRef.current
-        }
         jassubRef.current = instance
         await instance.ready
         if (cancelled || jassubRef.current !== instance) {
@@ -1452,7 +1460,7 @@ export function MediaEditor({
     <IconButton
       className="h-7 w-7"
       onClick={() => {
-        const element = mediaRef.current
+        const element = videoWrapRef.current ?? mediaRef.current
         if (document.fullscreenElement) void document.exitFullscreen()
         else void element?.requestFullscreen?.()
       }}
@@ -1559,74 +1567,91 @@ export function MediaEditor({
 
         {isVideo ? (
           <>
-          <video
-            ref={mediaRef as React.RefObject<HTMLVideoElement>}
-            src={mediaUrl(file.path, stamp)}
-            preload="auto"
-            className="max-h-full max-w-full bg-black shadow-xl ring-1 ring-line"
-            // Затухание картинки — потемнением самого кадра: вуаль поверх
-            // всего окна закрасила бы и поле вокруг.
-            style={{
-              ...(fitSize ? { width: fitSize.width, height: fitSize.height } : {}),
-              transform: zoom.transform,
-            }}
-            onLoadedMetadata={(event) => {
-              const videoEl = event.currentTarget
-              const total = videoEl.duration || 0
-              setDuration(total)
-              ensureTrim(total)
-              if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-                setNaturalAspect(videoEl.videoWidth / videoEl.videoHeight)
-              }
-              measureVideo()
-              setNativeTrackMap(mapNativeAudioTracks(videoEl, builtInAudioTracks))
-              setMetadataReady(true)
-            }}
-            onTimeUpdate={onTimeUpdate}
-            onSeeked={flushPendingSeek}
-            onPlay={() => {
-              setPlaying(true)
-              const videoEl = mediaRef.current
-              if (!useAltAudio || !videoEl) return
-              const alt = altAudioRef.current
-              if (altCachedUrlRef.current) {
-                if (alt) {
-                  alt.playbackRate = 1
-                  const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && videoEl.currentTime >= alt.duration - 0.05
-                  if (!pastEnd) {
-                    if (alt.readyState >= 1) {
-                      alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
-                    }
-                    applyFades(videoEl, videoEl.currentTime)
-                    void alt.play().catch(() => {})
+          {/* Общая обёртка видео и слоя затухания: в полный экран уходит она,
+              поэтому фейд картинки и субтитры работают и в полноэкранном режиме. */}
+          <div
+            ref={videoWrapRef}
+            className={`relative flex items-center justify-center bg-black ${
+              isFullscreen ? 'h-screen w-screen' : 'max-h-full max-w-full shadow-xl ring-1 ring-line'
+            }`}
+            style={
+              isFullscreen
+                ? undefined
+                : {
+                    ...(fitSize ? { width: fitSize.width, height: fitSize.height } : {}),
+                    transform: zoom.transform,
                   }
+            }
+          >
+            <video
+              ref={mediaRef as React.RefObject<HTMLVideoElement>}
+              src={mediaUrl(file.path, stamp)}
+              preload="auto"
+              className={isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}
+              onLoadedMetadata={(event) => {
+                const videoEl = event.currentTarget
+                const total = videoEl.duration || 0
+                setDuration(total)
+                ensureTrim(total)
+                if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+                  setNaturalAspect(videoEl.videoWidth / videoEl.videoHeight)
                 }
-                return
-              }
-              if (
-                altStream &&
-                alt &&
-                alt.readyState >= 2 &&
-                Math.abs(altStreamStartRef.current + alt.currentTime - videoEl.currentTime) < 0.25
-              ) {
-                alt.playbackRate = 1
-                applyFades(videoEl, videoEl.currentTime)
-                void alt.play().catch(() => {})
-              } else {
-                startAltStream(videoEl.currentTime, true, true)
-              }
-            }}
-            onPause={() => {
-              // Микропауза на ~70 мс пока буферизуется живой поток — не гасим кнопку Play.
-              if (!resumeAfterAltRef.current) {
-                setPlaying(false)
-              }
-              altAudioRef.current?.pause()
-            }}
-            onError={() => setError(UNPLAYABLE)}
-            onClick={togglePlay}
-            playsInline
-          />
+                measureVideo()
+                setNativeTrackMap(mapNativeAudioTracks(videoEl, builtInAudioTracks))
+                setMetadataReady(true)
+              }}
+              onTimeUpdate={onTimeUpdate}
+              onSeeked={flushPendingSeek}
+              onPlay={() => {
+                setPlaying(true)
+                const videoEl = mediaRef.current
+                if (!useAltAudio || !videoEl) return
+                const alt = altAudioRef.current
+                if (altCachedUrlRef.current) {
+                  if (alt) {
+                    alt.playbackRate = 1
+                    const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && videoEl.currentTime >= alt.duration - 0.05
+                    if (!pastEnd) {
+                      if (alt.readyState >= 1) {
+                        alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                      }
+                      applyFades(videoEl, videoEl.currentTime)
+                      void alt.play().catch(() => {})
+                    }
+                  }
+                  return
+                }
+                if (
+                  altStream &&
+                  alt &&
+                  alt.readyState >= 2 &&
+                  Math.abs(altStreamStartRef.current + alt.currentTime - videoEl.currentTime) < 0.25
+                ) {
+                  alt.playbackRate = 1
+                  applyFades(videoEl, videoEl.currentTime)
+                  void alt.play().catch(() => {})
+                } else {
+                  startAltStream(videoEl.currentTime, true, true)
+                }
+              }}
+              onPause={() => {
+                // Микропауза на ~70 мс пока буферизуется живой поток — не гасим кнопку Play.
+                if (!resumeAfterAltRef.current) {
+                  setPlaying(false)
+                }
+                altAudioRef.current?.pause()
+              }}
+              onError={() => setError(UNPLAYABLE)}
+              onClick={togglePlay}
+              playsInline
+            />
+            {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
+            <div
+              ref={fadeOverlayRef}
+              className="pointer-events-none absolute inset-0 z-10 bg-black will-change-[opacity]"
+              style={{ opacity: 0 }}
+            />
+          </div>
           {useAltAudio && altCachedUrl && (
             <audio
               key={`cached:${altCachedUrl}`}
@@ -1786,15 +1811,6 @@ export function MediaEditor({
               />
             )}
           </div>
-        )}
-
-        {/* Чёрный слой затухания поверх самого кадра (GPU opacity вместо CSS filter на <video>). */}
-        {isVideo && videoBox && (
-          <div
-            ref={fadeOverlayRef}
-            className="pointer-events-none absolute bg-black will-change-[opacity]"
-            style={{ ...videoBox, transform: zoom.transform, opacity: 0 }}
-          />
         )}
 
         {/* Сведения о файле — мелко по углам над кадром, как у картинок:
