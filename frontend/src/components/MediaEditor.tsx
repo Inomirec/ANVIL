@@ -374,9 +374,11 @@ export function MediaEditor({
   standaloneLiveRef.current = standaloneLive
   const standaloneAudioUrlRef = useRef<string | null>(null)
   standaloneAudioUrlRef.current = standaloneAudioUrl
-  // Вписанный размер кадра под сцену: мелкие ролики (360p/144p) на 100% масштабе
-  // занимают ту же площадь, что и HD, а не рисуются крошечным квадратиком.
-  const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null)
+  // Вписанный размер и точная позиция кадра под сцену: мелкие ролики (360p/144p)
+  // на 100% масштабе занимают ту же площадь, что и HD, а координаты привязаны
+  // к целым физическим пикселям экрана (на 125%/150% DPI не бывает 1-пиксельных
+  // скачков между аппаратным видеооверлеем Windows и композитором).
+  const [fitSize, setFitSize] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const [naturalAspect, setNaturalAspect] = useState<number | null>(null)
   const [videoBox, setVideoBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const measureVideo = useCallback(() => {
@@ -404,14 +406,44 @@ export function MediaEditor({
       return
     }
     const updateFit = () => {
-      // Отступы сцены: p-4 (16px по краям) и pt-11 (44px сверху под плашку).
-      const availW = Math.max(120, shell.clientWidth - 32)
-      const availH = Math.max(100, shell.clientHeight - 60)
+      // Отступы сцены: 16 px по краям и снизу, 44 px сверху под плашку.
+      // Все 4 координаты привязываем к целым физическим пикселям экрана
+      // (по абсолютному rect.left/rect.top сцены), чтобы на дробном масштабе
+      // Windows (125% / 150%) DirectComposition и Skia не расходились на 1 px.
+      const dpr = window.devicePixelRatio || 1
+      const snap = (px: number) => Math.round(px * dpr) / dpr
+      const rect = shell.getBoundingClientRect()
+      const padX = 16
+      const padTop = 44
+      const padBottom = 16
+      const availW = Math.max(120, rect.width - padX * 2)
+      const availH = Math.max(100, rect.height - padTop - padBottom)
+      let width: number
+      let height: number
       if (availW / availH > aspect) {
-        setFitSize({ width: Math.round(availH * aspect), height: Math.round(availH) })
+        height = snap(availH)
+        width = snap(height * aspect)
       } else {
-        setFitSize({ width: Math.round(availW), height: Math.round(availW / aspect) })
+        width = snap(availW)
+        height = snap(width / aspect)
       }
+      const screenLeft = snap(rect.left + padX + (availW - width) / 2)
+      const screenTop = snap(rect.top + padTop + (availH - height) / 2)
+      const next = {
+        left: screenLeft - rect.left,
+        top: screenTop - rect.top,
+        width,
+        height,
+      }
+      setFitSize((prev) =>
+        prev &&
+        Math.abs(prev.left - next.left) < 0.001 &&
+        Math.abs(prev.top - next.top) < 0.001 &&
+        Math.abs(prev.width - next.width) < 0.001 &&
+        Math.abs(prev.height - next.height) < 0.001
+          ? prev
+          : next,
+      )
     }
     updateFit()
     const watch = new ResizeObserver(updateFit)
@@ -2108,15 +2140,19 @@ export function MediaEditor({
               поэтому фейд картинки и субтитры работают и в полноэкранном режиме. */}
           <div
             ref={videoWrapRef}
-            className={`relative flex items-center justify-center bg-black ${
-              isFullscreen ? 'h-screen w-screen' : 'max-h-full max-w-full shadow-xl ring-1 ring-line'
+            className={`flex items-center justify-center bg-black ${
+              isFullscreen
+                ? 'relative h-screen w-screen'
+                : `${fitSize ? 'absolute' : 'relative max-h-full max-w-full'} shadow-xl ring-1 ring-line`
             }`}
             style={
               isFullscreen
                 ? undefined
                 : {
-                    ...(fitSize ? { width: fitSize.width, height: fitSize.height } : {}),
-                    transform: zoom.transform ?? 'translateZ(0)',
+                    ...(fitSize
+                      ? { left: fitSize.left, top: fitSize.top, width: fitSize.width, height: fitSize.height }
+                      : {}),
+                    transform: zoom.transform,
                   }
             }
           >
@@ -2241,8 +2277,7 @@ export function MediaEditor({
                     setTime(duration)
                   }
                 }}
-                style={{ opacity: live.visible ? 0.999 : 0 }}
-                className={`absolute inset-0 z-[6] h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'} ${live.visible ? '' : 'pointer-events-none'}`}
+                className={`absolute inset-0 z-[6] h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
               />
             )}
             {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
