@@ -122,6 +122,7 @@ export function useLiveVideoStream({
       setBuffering(false)
       const video = videoRef.current
       if (video) {
+        video.style.opacity = '0'
         video.pause()
         video.removeAttribute('src')
         video.load()
@@ -174,6 +175,7 @@ export function useLiveVideoStream({
           video.currentTime = clamped
           optsRef.current.onPreparePlay?.(video, streamStartRef.current + clamped)
           if (autoPlay) {
+            video.style.opacity = '1'
             setVisible(true)
             optsRef.current.onShow?.(streamStartRef.current)
             void video.play().catch(() => {})
@@ -215,6 +217,9 @@ export function useLiveVideoStream({
       eofRef.current = false
       streamStartRef.current = safeStart
       lastLaunchAtRef.current = performance.now()
+      // Синхронно прячем liveVideo ДО сброса video.src — иначе браузер на 1 кадр
+      // рисует чёрный прямоугольник поверх holdCanvas, пока React коммитит state.
+      video.style.opacity = '0'
       setVisible(false)
       setBuffering(true)
 
@@ -275,6 +280,7 @@ export function useLiveVideoStream({
 
           const reveal = () => {
             if (mine !== runSeqRef.current) return
+            video.style.opacity = '1'
             setBuffering(false)
             setVisible(true)
             optsRef.current.onShow?.(safeStart)
@@ -380,7 +386,9 @@ export function useLiveVideoStream({
                   showOnce()
                 }
               }, { once: true, signal: ac.signal })
-              window.setTimeout(showOnce, 450)
+              window.setTimeout(() => {
+                if (video.readyState >= 2 && video.videoWidth > 0) showOnce()
+              }, 450)
               void video.play().catch(() => {})
             }
           }
@@ -418,6 +426,7 @@ export function useLiveVideoStream({
           abortRef.current = null
         }
         hasBufferRef.current = false
+        if (videoRef.current) videoRef.current.style.opacity = '0'
         setVisible(false)
         setBuffering(true)
         videoRef.current?.pause()
@@ -478,6 +487,7 @@ export function useLiveVideoStream({
 
   /** Прячет слой живого видео, чтобы на паузе показывать точный кадр нативного плеера. */
   const hideForNative = useCallback(() => {
+    if (videoRef.current) videoRef.current.style.opacity = '0'
     if (visibleRef.current) setVisible(false)
     setBuffering(false)
     if (debounceTimerRef.current !== null) {

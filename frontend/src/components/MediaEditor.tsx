@@ -2160,7 +2160,7 @@ export function MediaEditor({
               ref={mediaRef as React.RefObject<HTMLVideoElement>}
               src={mediaUrl(file.path, stamp)}
               preload="auto"
-              className={`h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'}${nativeUnplayable || (useLiveVideo && (playing || live.visible)) ? ' opacity-0 pointer-events-none' : ''}`}
+              className={`h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'}${nativeUnplayable || (useLiveVideo && (live.visible || holdVisible)) ? ' opacity-0 pointer-events-none' : ''}`}
               onLoadedMetadata={(event) => {
                 const videoEl = event.currentTarget
                 const total = videoEl.duration || 0
@@ -2277,7 +2277,8 @@ export function MediaEditor({
                     setTime(duration)
                   }
                 }}
-                className={`absolute inset-0 z-[6] h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                style={{ opacity: live.visible ? 1 : 0 }}
+                className={`absolute inset-0 z-[6] h-full w-full ${isFullscreen || !fitSize ? 'object-contain' : 'object-fill'} ${live.visible ? '' : 'pointer-events-none'}`}
               />
             )}
             {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
