@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from .. import config
 from ..core import filmstrip, fsutil, scenes, thumbs, trash, waveform
@@ -475,6 +476,59 @@ async def audio_waveform(
         return await waveform.peaks(target, max(120, min(buckets, 12000)), raw, stereo, max(0, min(track, 31)))
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить звуковую волну: {exc}") from exc
+
+
+@router.get("/waveform/progress")
+async def audio_waveform_progress(
+    path: str,
+    buckets: int = waveform.DEFAULT_BUCKETS,
+    raw: bool = False,
+    stereo: bool = False,
+    track: int = 0,
+    sid: str = "",
+    wait: int = 260,
+) -> dict[str, Any]:
+    """Прогрессивная огибающая звука: отдаёт уже готовый левый край волны,
+    пока ffmpeg продолжает читать длинный файл, и сразу ``ready: true`` на
+    коротких файлах или из кэша."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    if fsutil.media_kind(target) not in {"audio", "video"}:
+        raise HTTPException(400, "У этого файла нет звуковой дорожки")
+
+    try:
+        return await waveform.progress(
+            target,
+            max(120, min(buckets, 12000)),
+            raw,
+            stereo,
+            max(0, min(track, 31)),
+            sid=sid[:48],
+            wait_ms=max(0, min(wait, 1000)),
+        )
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(500, f"Не удалось построить звуковую волну: {exc}") from exc
+
+
+class WaveformStopRequest(BaseModel):
+    sid: str = ""
+    path: str = ""
+    track: int = 0
+
+
+@router.post("/waveform/stop")
+async def audio_waveform_stop(payload: WaveformStopRequest) -> dict[str, bool]:
+    """Останавливает незавершённый расчёт звуковой волны текущей вкладки."""
+    target: Path | None = None
+    if payload.path:
+        try:
+            target = fsutil.safe_path(payload.path)
+        except (PermissionError, FileNotFoundError, ValueError):
+            return {"stopped": False}
+    return {"stopped": waveform.stop_session(payload.sid[:48], target, max(0, min(payload.track, 31)))}
 
 
 @router.post("/delete")

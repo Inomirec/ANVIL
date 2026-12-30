@@ -12,6 +12,7 @@ import type {
   ResolvedLink,
   SystemStatus,
   Waveform,
+  WaveformProgress,
 } from './types'
 
 /** Ошибка запроса с человекочитаемым текстом от бэкенда. */
@@ -190,6 +191,29 @@ export const api = {
         (stereo ? '&stereo=1' : '') +
         (track > 0 ? `&track=${track}` : ''),
     ),
+  /** Прогрессивная огибающая звука: отдаёт уже готовый край волны, пока ffmpeg читает длинный файл. */
+  waveformProgress: (
+    path: string,
+    buckets?: number,
+    raw = false,
+    stereo = false,
+    track = 0,
+    sid = '',
+    wait = 260,
+    signal?: AbortSignal,
+  ) =>
+    request<WaveformProgress>(
+      `/api/library/waveform/progress?path=${encodeURIComponent(path)}` +
+        (buckets ? `&buckets=${Math.round(buckets)}` : '') +
+        (raw ? '&raw=1' : '') +
+        (stereo ? '&stereo=1' : '') +
+        (track > 0 ? `&track=${track}` : '') +
+        (sid ? `&sid=${encodeURIComponent(sid)}` : '') +
+        `&wait=${Math.round(wait)}`,
+      signal ? { signal } : undefined,
+    ),
+  stopWaveform: (sid: string, path = '', track = 0) =>
+    post<{ stopped: boolean }>('/api/library/waveform/stop', { sid, path, track }),
   filmstrip: (path: string, frames?: number, height?: number) =>
     request<FilmstripInfo>(
       `/api/library/filmstrip?path=${encodeURIComponent(path)}${frames ? `&frames=${frames}` : ''}${height ? `&height=${height}` : ''}`,

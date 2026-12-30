@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..paths import data_dir
-from . import binaries
+from . import binaries, waveform
 from .probe import probe
 
 #: Высота одного кадра в спрайте. Ширина считается по пропорциям исходника.
@@ -83,6 +83,10 @@ async def build(source: Path, frames: int = DEFAULT_FRAMES, height: int = TILE_H
         tile_width = max(2, int(round(height * aspect / 2)) * 2)
 
         sprite.parent.mkdir(parents=True, exist_ok=True)
+
+        # Коротко уступаем диск активному расчёту звуковой волны этого же файла,
+        # чтобы 20 прыжков черновой ленты не сбивали чтение звука на HDD.
+        await waveform.yield_to_active(source, timeout=3.5)
 
         # Для роликов длиннее 30 с прыгаем прямо к точным моментам через -ss
         # перед -i (без -noaccurate_seek, иначе попадаем в соседнюю сцену за

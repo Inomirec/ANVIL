@@ -81,6 +81,7 @@ export function Timeline({
   onChangeIn,
   onChangeOut,
   peaks,
+  peaksTotal,
   peaksLoading,
   strip,
   stripLoading,
@@ -107,6 +108,7 @@ export function Timeline({
   onChangeIn: (time: number | null) => void
   onChangeOut: (time: number | null) => void
   peaks?: number[] | null
+  peaksTotal?: number
   peaksLoading?: boolean
   strip?: FilmstripInfo | null
   stripLoading?: boolean
@@ -741,6 +743,7 @@ export function Timeline({
               >
                 <Waveform
                   peaks={peaks}
+                  totalBuckets={peaksTotal}
                   loading={peaksLoading}
                   view={{ start, span, total: safeDuration }}
                 />
@@ -1080,35 +1083,59 @@ const FilmStrip = memo(function FilmStrip({
  */
 const Waveform = memo(function Waveform({
   peaks,
+  totalBuckets,
   loading,
   view,
 }: {
   peaks?: number[] | null
+  totalBuckets?: number
   loading?: boolean
   view: View
 }) {
   // При приближении берём только те отсчёты, что попали в видимый кусок —
   // иначе волна остаётся «мелкой» и по ней всё так же не прицелиться.
-  const visible = useMemo(() => {
+  // Пока длинный файл ещё читается (`peaks.length < total`), рисуем только
+  // уже готовую левую часть в её точных координатах (без растягивания).
+  const drawn = useMemo(() => {
     if (!peaks || peaks.length < 2) return null
-    const first = Math.floor((view.start / view.total) * peaks.length)
-    const last = Math.ceil(((view.start + view.span) / view.total) * peaks.length)
-    const slice = peaks.slice(Math.max(first, 0), Math.min(last, peaks.length))
-    return slice.length >= 2 ? slice : peaks
-  }, [peaks, view.start, view.span, view.total])
+    const total = Math.max(peaks.length, totalBuckets ?? peaks.length)
+    const first = Math.max(0, Math.floor((view.start / view.total) * total))
+    const lastView = Math.min(total, Math.ceil(((view.start + view.span) / view.total) * total))
+    const lastLoaded = Math.min(peaks.length, lastView)
+    if (lastLoaded - first < 2) return null
 
-  const path = useMemo(() => {
-    if (!visible) return null
+    let slice = peaks.slice(first, lastLoaded)
+    // Не плодим больше ~1000 вершин в SVG при отдалении на длинных файлах.
+    if (slice.length > 1000) {
+      const reduced: number[] = []
+      const ratio = slice.length / 1000
+      for (let i = 0; i < 1000; i++) {
+        const s = Math.floor(i * ratio)
+        const e = Math.max(s + 1, Math.floor((i + 1) * ratio))
+        let hi = 0
+        for (let j = s; j < e && j < slice.length; j++) {
+          if (slice[j] > hi) hi = slice[j]
+        }
+        reduced.push(hi)
+      }
+      slice = reduced
+    }
 
-    const width = 1000
+    const startRatio = ((first / total) * view.total - view.start) / view.span
+    const endRatio = ((lastLoaded / total) * view.total - view.start) / view.span
+    const x0 = Math.max(0, Math.min(1000, startRatio * 1000))
+    const x1 = Math.max(x0, Math.min(1000, endRatio * 1000))
+    const spanX = x1 - x0
+    if (spanX <= 0.5) return null
+
     const middle = 50
     const amplitude = 46
-    const step = width / (visible.length - 1)
+    const step = spanX / (slice.length - 1)
 
     const top: string[] = []
     const bottom: string[] = []
-    visible.forEach((value, index) => {
-      const x = (index * step).toFixed(2)
+    slice.forEach((value, index) => {
+      const x = (x0 + index * step).toFixed(2)
       // Совсем тихие места всё равно рисуем ниткой, иначе дорожка «рвётся».
       const height = Math.max(value * amplitude, 0.6)
       top.push(`${x},${(middle - height).toFixed(2)}`)
@@ -1116,9 +1143,9 @@ const Waveform = memo(function Waveform({
     })
 
     return `M${top.join('L')}L${bottom.reverse().join('L')}Z`
-  }, [visible])
+  }, [peaks, totalBuckets, view.start, view.span, view.total])
 
-  if (!path) {
+  if (!drawn) {
     return (
       <div
         className={`pointer-events-none absolute inset-0 opacity-[0.12] ${
@@ -1139,7 +1166,7 @@ const Waveform = memo(function Waveform({
       preserveAspectRatio="none"
       aria-hidden
     >
-      <path d={path} fill="var(--color-ink-dim)" opacity="0.55" />
+      <path d={drawn} fill="var(--color-ink-dim)" opacity="0.55" />
     </svg>
   )
 })

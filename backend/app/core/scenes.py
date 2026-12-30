@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import data_dir
-from . import binaries
+from . import binaries, waveform
 from .probe import probe
 
 #: Высота кадра в сетке; ширина — по форме ролика.
@@ -317,6 +317,11 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                     inflight.version += 1
                     last_flushed_count = safe_count
                     last_flush = time.monotonic()
+
+            # Если для этого же файла прямо сейчас считается звуковая волна —
+            # коротко уступаем ей диск (до 3.5 с), чтобы на HDD три процесса не
+            # дрались за головку, и волна появлялась раньше видеопревью.
+            await waveform.yield_to_active(source, timeout=3.5)
 
             # У длинных роликов (10+ минут) пропускаем промежуточные B-кадры:
             # это чисто процессорная оптимизация (видеокарта не нужна), ускоряет

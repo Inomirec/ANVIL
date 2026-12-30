@@ -363,6 +363,14 @@ export interface Waveform {
   hasAudio: boolean
 }
 
+export interface WaveformProgress extends Waveform {
+  ready: boolean
+  partial?: boolean
+  canceled?: boolean
+  totalBuckets?: number
+  loadedRatio?: number
+}
+
 /** Склейки ролика и кадры по сценам (`/api/library/scenes`). */
 export interface SceneInfo {
   url: string

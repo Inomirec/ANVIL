@@ -216,6 +216,7 @@ export function MediaEditor({
   const [loopSelection, setLoopSelection] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [peaks, setPeaks] = useState<number[] | null>(null)
+  const [peaksTotal, setPeaksTotal] = useState<number | undefined>(undefined)
   const [peaksLoading, setPeaksLoading] = useState(false)
   const [keyframes, setKeyframes] = useState<number[] | null>(null)
   const [grabbing, setGrabbing] = useState(false)
@@ -788,33 +789,69 @@ export function MediaEditor({
     }
   }, [isVideo, playerSub, file.path, stamp])
 
-  // Осциллограмму считает бэкенд и кэширует на диске: во второй раз она
-  // появляется мгновенно. Пока считается — на дорожке видна заглушка.
-  // При переключении озвучки (в том числе на внешний файл) волна перестраивается под неё.
+  // Осциллограмму считает бэкенд и кэширует в едином мастер-кэше: во второй раз
+  // она появляется мгновенно, а на длинных файлах рисуется слева направо прямо
+  // по мере чтения (с приоритетом перед разбором кадров видео). При смене файла
+  // или озвучки старый незавершённый процесс сразу отменяется по `sid`.
   useEffect(() => {
     if (!externalAudioPath && !file.media?.hasAudio) {
       setPeaks(null)
+      setPeaksTotal(undefined)
       return
     }
+    const sid = playerSidRef.current
+    const controller = new AbortController()
     let cancelled = false
     setPeaks(null)
+    setPeaksTotal(undefined)
     setPeaksLoading(true)
-    api
-      .waveform(audioSourcePath, undefined, false, false, audioSourceTrack)
-      .then((data) => {
-        if (!cancelled) setPeaks(data.peaks ?? null)
-      })
-      .catch(() => {
+    const buckets = Math.min(4000, Math.max(900, Math.round((file.media?.duration || 60) * 15)))
+
+    void (async () => {
+      try {
+        while (!cancelled) {
+          const data = await api.waveformProgress(
+            audioSourcePath,
+            buckets,
+            false,
+            false,
+            audioSourceTrack,
+            sid,
+            260,
+            controller.signal,
+          )
+          if (cancelled) return
+          if (data.ready) {
+            setPeaks(data.peaks ?? null)
+            setPeaksTotal(data.peaks?.length || undefined)
+            setPeaksLoading(false)
+            return
+          }
+          if (data.canceled) {
+            return
+          }
+          if (data.peaks && data.peaks.length >= 2) {
+            setPeaks(data.peaks)
+            setPeaksTotal(data.totalBuckets || buckets)
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 220))
+        }
+      } catch {
         // Волна — украшение, а не функциональность: молча остаёмся без неё.
-        if (!cancelled) setPeaks(null)
-      })
-      .finally(() => {
-        if (!cancelled) setPeaksLoading(false)
-      })
+        if (!cancelled) {
+          setPeaks(null)
+          setPeaksTotal(undefined)
+          setPeaksLoading(false)
+        }
+      }
+    })()
+
     return () => {
       cancelled = true
+      controller.abort()
+      void api.stopWaveform(sid, audioSourcePath, audioSourceTrack).catch(() => {})
     }
-  }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio])
+  }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio, file.media?.duration])
 
   /** Держит громкость и затемнение в соответствии с шторкой громкости и затуханиями. */
   const applyFades = useCallback(
@@ -2243,6 +2280,7 @@ export function MediaEditor({
         onChangeIn={(value) => onTrimChange({ ...trim, in: value })}
         onChangeOut={(value) => onTrimChange({ ...trim, out: value })}
         peaks={peaks}
+        peaksTotal={peaksTotal}
         peaksLoading={peaksLoading}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}

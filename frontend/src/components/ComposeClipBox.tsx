@@ -27,6 +27,7 @@ export interface WaveData {
   peaks: number[]
   left?: number[]
   right?: number[]
+  totalBuckets?: number
 }
 
 export const waveCache = new Map<string, WaveData | null>()
@@ -74,18 +75,37 @@ export function useWave(
       return
     }
     let alive = true
+    const buckets = wavePoints(seconds)
     // Пики как есть, без подгонки под файл: высоту задаёт общая шкала в
     // децибелах (`waveHeight`). При включённой настройке просим 2 канала.
-    api
-      .waveform(path, wavePoints(seconds), true, stereo, track)
-      .then((data) => {
-        const entry: WaveData | null = data.peaks
-          ? { peaks: data.peaks, left: data.left, right: data.right }
-          : null
-        waveCache.set(key, entry)
-        if (alive) setWave(entry)
-      })
-      .catch(() => waveCache.set(key, null))
+    // Прогрессивная загрузка: на длинных файлах волна рисуется слева направо.
+    void (async () => {
+      try {
+        while (alive) {
+          const data = await api.waveformProgress(path, buckets, true, stereo, track, '', 260)
+          if (!alive) return
+          if (data.ready) {
+            const entry: WaveData | null = data.peaks
+              ? { peaks: data.peaks, left: data.left, right: data.right }
+              : null
+            waveCache.set(key, entry)
+            setWave(entry)
+            return
+          }
+          if (data.peaks && data.peaks.length > 0) {
+            setWave({
+              peaks: data.peaks,
+              left: data.left,
+              right: data.right,
+              totalBuckets: data.totalBuckets || buckets,
+            })
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 260))
+        }
+      } catch {
+        waveCache.set(key, null)
+      }
+    })()
     return () => {
       alive = false
     }
@@ -93,11 +113,19 @@ export function useWave(
   return wave
 }
 
-function slicePeaks(clip: ComposeClip, peaks: number[]): number[] {
+function slicePeaks(clip: ComposeClip, peaks: number[], totalBuckets?: number): number[] {
   const whole = clip.sourceDuration || clip.duration
-  const from = Math.floor((clip.sourceIn / whole) * peaks.length)
-  const to = Math.ceil(((clip.sourceIn + clip.duration * speedOf(clip)) / whole) * peaks.length)
-  return peaks.slice(Math.max(0, from), Math.max(from + 1, to))
+  const total = Math.max(peaks.length, totalBuckets ?? peaks.length)
+  const from = Math.max(0, Math.floor((clip.sourceIn / whole) * total))
+  const to = Math.max(from + 1, Math.ceil(((clip.sourceIn + clip.duration * speedOf(clip)) / whole) * total))
+  const sliced = peaks.slice(from, Math.min(to, peaks.length))
+  const need = to - from
+  if (sliced.length < need) {
+    // Пока длинный файл догружается, незаполненный хвост справа оставляем нулями,
+    // чтобы готовая левая часть стояла точно по времени и не растягивалась.
+    return sliced.concat(new Array<number>(need - sliced.length).fill(0))
+  }
+  return sliced
 }
 
 /**
@@ -222,15 +250,15 @@ export function WaveFill({
   const { leftH, rightH, monoH } = useMemo(() => {
     if (stereoReady) {
       return {
-        leftH: slicePeaks(clip, wave.left!).map((value) => scaledWaveHeight(value, gain, floor)),
-        rightH: slicePeaks(clip, wave.right!).map((value) => scaledWaveHeight(value, gain, floor)),
+        leftH: slicePeaks(clip, wave.left!, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
+        rightH: slicePeaks(clip, wave.right!, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
         monoH: null,
       }
     }
     return {
       leftH: null,
       rightH: null,
-      monoH: slicePeaks(clip, wave.peaks).map((value) => scaledWaveHeight(value, gain, floor)),
+      monoH: slicePeaks(clip, wave.peaks, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
     }
   }, [stereoReady, wave, clip.sourceIn, clip.duration, clip.sourceDuration, speed, gain, floor])
 

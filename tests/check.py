@@ -343,6 +343,39 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                       resp_f.status == 200 and jpg[:3] == b"\xff\xd8\xff" and len(jpg) > 200,
                       f"код {resp_f.status}, len={len(jpg)}")
 
+            # Прогрессивная звуковая волна, единый кэш (моно/стерео/raw) и отмена по sid.
+            status, _ = server.call(
+                "POST", "/api/library/waveform/stop", {"sid": "wchk"},
+                headers={"Origin": "http://evil.example"},
+            )
+            check("остановка волны с чужой страницы — отказ", status == 403, f"код {status}")
+            wf_data = None
+            for _ in range(20):
+                status, wf_data = server.call(
+                    "GET",
+                    "/api/library/waveform/progress?"
+                    + urllib.parse.urlencode({"path": str(audio_mkv), "buckets": 240, "sid": "wchk", "wait": 400}),
+                )
+                if status == 200 and isinstance(wf_data, dict) and wf_data.get("ready"):
+                    break
+                time.sleep(0.1)
+            check("прогрессивная волна собирается и отдаёт ready=true",
+                  isinstance(wf_data, dict) and wf_data.get("ready") is True
+                  and len(wf_data.get("peaks") or []) == 240,
+                  str(wf_data)[:160])
+            # Повторный запрос в другом режиме (raw + другое число столбиков) мгновенно берёт единый кэш.
+            status, wf_raw = server.call(
+                "GET",
+                "/api/library/waveform/progress?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "buckets": 600, "raw": 1, "wait": 0}),
+            )
+            check("единый кэш волны сразу отдаёт другой размер и режим raw",
+                  status == 200 and isinstance(wf_raw, dict) and wf_raw.get("ready") is True
+                  and len(wf_raw.get("peaks") or []) == 600,
+                  str(wf_raw)[:160])
+            status, wstop = server.call("POST", "/api/library/waveform/stop", {"sid": "wchk"})
+            check("остановка волны отвечает 200", status == 200 and isinstance(wstop, dict), str(wstop))
+
             # Поиск субтитров, озвучек и шрифтов в любых подпапках до 2 уровней.
             sub_d2 = audio_ws / "Любая папка" / "Внутри"
             fnt_d2 = audio_ws / "Буквы" / "Набор"
