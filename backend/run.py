@@ -959,15 +959,22 @@ def launch_window(
         with contextlib.suppress(Exception):
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
-        # Включаем родное переключение звуковых дорожек внутри <video>
-        # (HTMLMediaElement.audioTracks): в окне WebView2 дорожки AAC/Opus/FLAC/MP3
-        # переключаются и перематываются мгновенно, без запуска ffmpeg.
-        flag = "--enable-blink-features=AudioVideoTracks"
-        current_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-        if flag not in current_args.split():
-            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-                f"{current_args} {flag}".strip()
-            )
+        # Флаги движка WebView2:
+        # - AudioVideoTracks: родное переключение звуковых дорожек внутри <video>
+        #   (AAC/Opus/FLAC/MP3 переключаются мгновенно без запуска ffmpeg).
+        # - disable-direct-composition-video-overlays: отключает отдельный MPO/YUV-оверлей
+        #   Windows для <video> (GPU-декодирование остаётся включённым, но видео всегда
+        #   рисуется в основном GPU-слое браузера — без 1-пиксельных скачков вверх-вниз
+        #   при дробном масштабе монитора 125%/150% и при приближении/отдалении кадра).
+        flags = (
+            "--enable-blink-features=AudioVideoTracks",
+            "--disable-direct-composition-video-overlays",
+        )
+        current_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").split()
+        for flag in flags:
+            if flag not in current_args:
+                current_args.append(flag)
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(current_args)
 
     title = f"ANVIL {__version__}"
     revealed = threading.Event()
