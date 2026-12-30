@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+from collections import OrderedDict
 import contextlib
 import ctypes
 import hashlib
@@ -132,9 +133,9 @@ def _master_path(source: Path, track: int = 0) -> Path:
 
 
 def _master_buckets_for(duration: float) -> int:
-    # 20 точек/с, минимум 1200, максимум 12000 — хватает и для «Обработки», и
-    # для сильного приближения в «Монтаже».
-    return min(12000, max(1200, int(round((duration or 30.0) * 20))))
+    # 60 точек/с, минимум 2000, максимум 24000 — чёткая базовая волна сразу при открытии,
+    # а на сильном приближении подключается точный пооконный разбор (`detail`).
+    return min(24000, max(2000, int(round((duration or 30.0) * 60))))
 
 
 def _is_verified_ssd(path: Path) -> bool:
@@ -953,4 +954,166 @@ async def _decode(
     loudest = max(result, default=0.0)
     if loudest > 0:
         result = [round(min(value / loudest, 1.0), 4) for value in result]
+    return result
+
+
+#: Ограничиваем параллельные детальные запросы, чтобы быстрый зум не плодил десятки ffmpeg.
+_detail_gate = asyncio.Semaphore(3)
+#: Компактный кэш недавних детальных участков в памяти (убирает повторные чтения при зуме/прокрутке).
+_detail_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_DETAIL_CACHE_MAX = 96
+
+
+def _pack_signed_channel(samples: array.array, columns: int) -> tuple[str, list[float]]:
+    """Сворачивает знаковые сэмплы int16 в режим ``line`` (живые отсчёты) или ``minmax``."""
+    n = len(samples)
+    if n == 0:
+        return "line", []
+    inv = 1.0 / 32768.0
+    if n <= int(columns * 1.6):
+        return "line", [round(v * inv, 4) for v in samples]
+    out: list[float] = []
+    ratio = n / columns
+    for i in range(columns):
+        a = int(i * ratio)
+        b = max(a + 1, int((i + 1) * ratio))
+        seg = samples[a:b]
+        if not seg:
+            out.append(0.0)
+            out.append(0.0)
+        else:
+            out.append(round(min(seg) * inv, 4))
+            out.append(round(max(seg) * inv, 4))
+    return "minmax", out
+
+
+async def detail(
+    source: Path,
+    start: float,
+    end: float,
+    columns: int = 1200,
+    stereo: bool = False,
+    track: int = 0,
+) -> dict[str, Any]:
+    """Точная знаковая волна для видимого короткого отрезка ``[start, end]``.
+
+    На крупном зуме отдаёт пары ``[min, max]`` по каждому столбцу пикселей, а
+    при приближении до отдельных колебаний — настоящие знаковые отсчёты звука
+    (``mode: "line"``), с точным позиционированием до миллисекунды.
+    """
+    t0 = max(0.0, float(start))
+    span = max(0.002, min(float(end) - t0, 15.0))
+    t1 = t0 + span
+    cols = max(64, min(int(columns), 2400))
+    trk = max(0, min(int(track), 31))
+
+    if span <= 0.35:
+        rate = 44100
+    elif span <= 1.5:
+        rate = 16000
+    elif span <= 5.0:
+        rate = 8000
+    else:
+        rate = 4000
+
+    try:
+        st = source.stat()
+        sig = f"{source}|{st.st_mtime_ns}|{st.st_size}"
+    except OSError:
+        sig = str(source)
+
+    want_stereo = bool(stereo)
+    if want_stereo:
+        cached_master = _load_master(_master_path(source, trk))
+        if cached_master is not None and cached_master.channels < 2:
+            want_stereo = False
+
+    cache_key = (sig, trk, want_stereo, round(t0, 4), round(t1, 4), cols, rate)
+    hit = _detail_cache.get(cache_key)
+    if hit is not None:
+        _detail_cache.move_to_end(cache_key)
+        return hit
+
+    # Небольшой предпроход перед `-i` + точный `-ss` после `-i` дают и быстрый
+    # прыжок в длинном файле, и точную синхронизацию сэмплов без сдвига кодека.
+    pre = min(t0, 0.25)
+    fast_seek = max(0.0, t0 - pre)
+    ch = 2 if want_stereo else 1
+
+    args = [binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if fast_seek > 1e-4:
+        args += ["-ss", f"{fast_seek:.6f}"]
+    args += ["-i", str(source)]
+    if pre > 1e-4:
+        args += ["-ss", f"{pre:.6f}"]
+    args += [
+        "-t", f"{span + 0.015:.6f}",
+        "-vn", "-sn", "-dn",
+        "-map", f"0:a:{trk}",
+        "-ac", str(ch),
+        "-ar", str(rate),
+        "-f", "s16le",
+        "-",
+    ]
+
+    async with _detail_gate:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            limit=4 * 1024 * 1024,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        assert process.stdout is not None
+        raw = await process.stdout.read()
+        await process.wait()
+
+    frame_bytes = 2 * ch
+    usable = (len(raw) // frame_bytes) * frame_bytes
+    if usable <= 0:
+        return {
+            "mode": "line",
+            "start": t0,
+            "end": t1,
+            "rate": rate,
+            "channels": ch,
+            "samples": [],
+        }
+
+    pcm = array.array("h")
+    pcm.frombytes(raw[:usable])
+    if sys.byteorder == "big":
+        pcm.byteswap()
+
+    expected = max(1, int(round(span * rate)))
+    if ch == 2:
+        left_s = pcm[0::2][:expected]
+        right_s = pcm[1::2][:expected]
+        mode, left_out = _pack_signed_channel(left_s, cols)
+        _, right_out = _pack_signed_channel(right_s, cols)
+        result: dict[str, Any] = {
+            "mode": mode,
+            "start": t0,
+            "end": t1,
+            "rate": rate,
+            "channels": 2,
+            "left": left_out,
+            "right": right_out,
+        }
+    else:
+        mono_s = pcm[:expected]
+        mode, mono_out = _pack_signed_channel(mono_s, cols)
+        result = {
+            "mode": mode,
+            "start": t0,
+            "end": t1,
+            "rate": rate,
+            "channels": 1,
+            ("samples" if mode == "line" else "minmax"): mono_out,
+        }
+
+    _detail_cache[cache_key] = result
+    if len(_detail_cache) > _DETAIL_CACHE_MAX:
+        _detail_cache.popitem(last=False)
     return result

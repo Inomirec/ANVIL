@@ -12,6 +12,7 @@ import type {
   ResolvedLink,
   SystemStatus,
   Waveform,
+  WaveformDetail,
   WaveformProgress,
 } from './types'
 
@@ -214,6 +215,24 @@ export const api = {
     ),
   stopWaveform: (sid: string, path = '', track = 0) =>
     post<{ stopped: boolean }>('/api/library/waveform/stop', { sid, path, track }),
+  /** Точная знаковая звуковая волна для короткого видимого участка при приближении. */
+  waveformDetail: (
+    path: string,
+    start: number,
+    end: number,
+    columns: number,
+    stereo = false,
+    track = 0,
+    signal?: AbortSignal,
+  ) =>
+    request<WaveformDetail>(
+      `/api/library/waveform/detail?path=${encodeURIComponent(path)}` +
+        `&start=${start.toFixed(6)}&end=${end.toFixed(6)}` +
+        `&columns=${Math.round(columns)}` +
+        (stereo ? '&stereo=1' : '') +
+        (track > 0 ? `&track=${track}` : ''),
+      signal ? { signal } : undefined,
+    ),
   filmstrip: (path: string, frames?: number, height?: number) =>
     request<FilmstripInfo>(
       `/api/library/filmstrip?path=${encodeURIComponent(path)}${frames ? `&frames=${frames}` : ''}${height ? `&height=${height}` : ''}`,

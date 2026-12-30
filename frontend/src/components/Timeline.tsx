@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Magnet, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { timecode } from '../lib/format'
-import type { FilmstripInfo, SceneInfo } from '../lib/types'
+import { loadPrefs, onPrefs } from '../lib/prefs'
+import type { FilmstripInfo, SceneInfo, WaveformDetail } from '../lib/types'
+import { drawSignedWave, useWaveDetail } from '../lib/waveDetail'
 import { SceneStrip } from './SceneStrip'
 import { IconButton } from './ui'
 import { FadeCurveMenu } from './FadeCurveMenu'
@@ -57,8 +59,8 @@ function loadTimelineExtra(): number {
     return 0
   }
 }
-/** Самый мелкий видимый кусок таймлайна. Мельче размечать уже нечего. */
-const MIN_VISIBLE_SECONDS = 0.4
+/** Самый мелкий видимый кусок таймлайна — вплоть до отдельных колебаний волны. */
+const MIN_VISIBLE_SECONDS = 0.02
 
 const clamp = (value: number, low: number, high: number) =>
   Math.min(Math.max(value, low), high)
@@ -83,6 +85,8 @@ export function Timeline({
   peaks,
   peaksTotal,
   peaksLoading,
+  audioPath,
+  audioTrack = 0,
   strip,
   stripLoading,
   scenes,
@@ -110,6 +114,10 @@ export function Timeline({
   peaks?: number[] | null
   peaksTotal?: number
   peaksLoading?: boolean
+  /** Путь к файлу звука для детальной волны при сильном приближении. */
+  audioPath?: string
+  /** Номер звуковой дорожки внутри файла (0 — первая). */
+  audioTrack?: number
   strip?: FilmstripInfo | null
   stripLoading?: boolean
   /** Кадры по сценам: если пришли, лента рисуется по ним. */
@@ -388,7 +396,7 @@ export function Timeline({
   // Деления шкалы считаем по видимому куску, а не по всей длине.
   const { ticks, tickStep } = useMemo(() => {
     const steps = [
-      0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600,
+      0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600,
     ]
     const width = trackWidth || 600
     const step = steps.find((candidate) => (candidate / span) * width >= 70) ?? 3600
@@ -399,8 +407,15 @@ export function Timeline({
     return { ticks: result, tickStep: step }
   }, [span, start, end, trackWidth])
 
-  const tickLabel = (value: number) =>
-    tickStep < 1 ? timecode(value, true) : timecode(value)
+  const tickLabel = (value: number) => {
+    if (tickStep < 0.01) {
+      const totalMs = Math.round(value * 1000)
+      const sec = Math.floor(totalMs / 1000)
+      const ms = totalMs % 1000
+      return `${timecode(sec)}.${String(ms).padStart(3, '0')}`
+    }
+    return tickStep < 1 ? timecode(value, true) : timecode(value)
+  }
 
   const selection = { from: toRatio(from), to: toRatio(to) }
   // Метки что-то отрезают — только тогда отрезок подсвечен на линейке.
@@ -752,6 +767,9 @@ export function Timeline({
                   peaks={peaks}
                   totalBuckets={peaksTotal}
                   loading={peaksLoading}
+                  audioPath={audioPath}
+                  audioTrack={audioTrack}
+                  trackWidth={trackWidth}
                   view={{ start, span, total: safeDuration }}
                 />
               </TrackLane>
@@ -1099,22 +1117,87 @@ const FilmStrip = memo(function FilmStrip({
   )
 })
 
+const DetailWaveCanvas = memo(function DetailWaveCanvas({
+  detail,
+  channelData,
+  visStart,
+  visEnd,
+  className = '',
+}: {
+  detail: WaveformDetail
+  channelData: number[]
+  visStart: number
+  visEnd: number
+  className?: string
+}) {
+  const ref = useRef<HTMLCanvasElement>(null)
+
+  useLayoutEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
+    const cssW = canvas.clientWidth || 600
+    const cssH = canvas.clientHeight || 40
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const cw = Math.max(1, Math.round(cssW * dpr))
+    const ch = Math.max(1, Math.round(cssH * dpr))
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw
+      canvas.height = ch
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, cw, ch)
+    const color = getComputedStyle(canvas).color || '#b5b5b5'
+    drawSignedWave(ctx, cw, ch, detail, channelData, visStart, visEnd, {
+      color,
+      alpha: 0.72,
+      gain: 1,
+      dpr,
+    })
+  }, [detail, channelData, visStart, visEnd])
+
+  return <canvas ref={ref} className={`pointer-events-none absolute inset-0 h-full w-full text-ink-dim ${className}`} />
+})
+
 /**
  * Осциллограмма одной заливкой: строим верхнюю огибающую слева направо,
  * затем возвращаемся справа налево по нижней — получается симметричная
  * фигура, которую браузер рисует одним путём, а не тысячей прямоугольников.
+ * При сильном приближении переключается на точную знаковую волну с реальными
+ * пиками и колебаниями звука.
  */
 const Waveform = memo(function Waveform({
   peaks,
   totalBuckets,
   loading,
+  audioPath,
+  audioTrack = 0,
+  trackWidth = 0,
   view,
 }: {
   peaks?: number[] | null
   totalBuckets?: number
   loading?: boolean
+  audioPath?: string
+  audioTrack?: number
+  trackWidth?: number
   view: View
 }) {
+  const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
+  useEffect(() => onPrefs(() => setStereoWave(loadPrefs().stereoWaveform === true)), [])
+
+  const overviewDensity = (totalBuckets ?? peaks?.length ?? 0) / Math.max(0.1, view.total)
+  const detail = useWaveDetail({
+    path: audioPath ?? '',
+    enabled: Boolean(audioPath && peaks && peaks.length > 0 && trackWidth > 0),
+    sourceStart: view.start,
+    sourceEnd: view.start + view.span,
+    sourceDuration: view.total,
+    pixelWidth: trackWidth,
+    overviewBucketsPerSec: overviewDensity,
+    stereo: stereoWave,
+    track: audioTrack,
+  })
   // При приближении берём только те отсчёты, что попали в видимый кусок —
   // иначе волна остаётся «мелкой» и по ней всё так же не прицелиться.
   // Пока длинный файл ещё читается (`peaks.length < total`), рисуем только
@@ -1195,6 +1278,35 @@ const Waveform = memo(function Waveform({
 
     return `M${top.join('L')}L${bottom.reverse().join('L')}Z`
   }, [peaks, totalBuckets, view.start, view.span, view.total])
+
+  if (detail) {
+    const visStart = view.start
+    const visEnd = view.start + view.span
+    if (stereoWave && detail.channels >= 2 && detail.left?.length && detail.right?.length) {
+      return (
+        <div className="pointer-events-none absolute inset-0" aria-hidden>
+          <div className="absolute inset-x-0 top-0 h-1/2">
+            <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+            <DetailWaveCanvas detail={detail} channelData={detail.left} visStart={visStart} visEnd={visEnd} />
+          </div>
+          <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
+          <div className="absolute inset-x-0 bottom-0 h-1/2">
+            <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+            <DetailWaveCanvas detail={detail} channelData={detail.right} visStart={visStart} visEnd={visEnd} />
+          </div>
+        </div>
+      )
+    }
+    const monoData = detail.samples ?? detail.minmax ?? detail.left ?? []
+    if (monoData.length > 0) {
+      return (
+        <div className="pointer-events-none absolute inset-0" aria-hidden>
+          <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+          <DetailWaveCanvas detail={detail} channelData={monoData} visStart={visStart} visEnd={visEnd} />
+        </div>
+      )
+    }
+  }
 
   if (!drawn) {
     return (

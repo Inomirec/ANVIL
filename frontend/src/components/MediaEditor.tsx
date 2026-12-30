@@ -856,7 +856,7 @@ export function MediaEditor({
     setPeaks(null)
     setPeaksTotal(undefined)
     setPeaksLoading(true)
-    const buckets = Math.min(4000, Math.max(900, Math.round((file.media?.duration || 60) * 15)))
+    const buckets = Math.min(8000, Math.max(1200, Math.round((file.media?.duration || 60) * 40)))
 
     void (async () => {
       try {
@@ -2520,6 +2520,8 @@ export function MediaEditor({
         peaks={peaks}
         peaksTotal={peaksTotal}
         peaksLoading={peaksLoading}
+        audioPath={audioSourcePath}
+        audioTrack={audioSourceTrack}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}
         draftScenes={draftScenes}

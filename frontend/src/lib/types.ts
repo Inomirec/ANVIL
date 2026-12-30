@@ -371,6 +371,18 @@ export interface WaveformProgress extends Waveform {
   loadedRatio?: number
 }
 
+export interface WaveformDetail {
+  mode: 'line' | 'minmax'
+  start: number
+  end: number
+  rate: number
+  channels: number
+  samples?: number[]
+  minmax?: number[]
+  left?: number[]
+  right?: number[]
+}
+
 /** Склейки ролика и кадры по сценам (`/api/library/scenes`). */
 export interface SceneInfo {
   url: string

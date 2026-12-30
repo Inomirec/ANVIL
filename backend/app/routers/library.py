@@ -530,9 +530,40 @@ async def audio_waveform(
         raise HTTPException(400, "У этого файла нет звуковой дорожки")
 
     try:
-        return await waveform.peaks(target, max(120, min(buckets, 12000)), raw, stereo, max(0, min(track, 31)))
+        return await waveform.peaks(target, max(120, min(buckets, 24000)), raw, stereo, max(0, min(track, 31)))
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить звуковую волну: {exc}") from exc
+
+
+@router.get("/waveform/detail")
+async def audio_waveform_detail(
+    path: str,
+    start: float = 0.0,
+    end: float = 1.0,
+    columns: int = 1200,
+    stereo: bool = False,
+    track: int = 0,
+) -> dict[str, Any]:
+    """Детальная знаковая звуковая волна для короткого видимого отрезка при приближении."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    if fsutil.media_kind(target) not in {"audio", "video"}:
+        raise HTTPException(400, "У этого файла нет звуковой дорожки")
+
+    try:
+        return await waveform.detail(
+            target,
+            start=start,
+            end=end,
+            columns=columns,
+            stereo=stereo,
+            track=track,
+        )
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(500, f"Не удалось построить детальную волну: {exc}") from exc
 
 
 @router.get("/waveform/progress")
@@ -559,7 +590,7 @@ async def audio_waveform_progress(
     try:
         return await waveform.progress(
             target,
-            max(120, min(buckets, 12000)),
+            max(120, min(buckets, 24000)),
             raw,
             stereo,
             max(0, min(track, 31)),

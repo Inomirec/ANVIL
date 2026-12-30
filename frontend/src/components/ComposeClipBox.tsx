@@ -8,6 +8,8 @@ import { api } from '../lib/api'
 import { plural, timecode } from '../lib/format'
 import { loadPrefs, onPrefs } from '../lib/prefs'
 import { useFrames } from '../lib/scenes'
+import type { WaveformDetail } from '../lib/types'
+import { drawSignedWave, invalidateWaveDetail, useWaveDetail } from '../lib/waveDetail'
 import { groupOf, hasKeys, KEY_NEAR, keyPlayhead, keyTimes, valueAt } from '../composeAnim'
 import { SceneStrip } from './SceneStrip'
 import {
@@ -34,6 +36,7 @@ export const waveCache = new Map<string, WaveData | null>()
 
 /** Сбрасывает кэш звуковой волны для заменённого файла. */
 export function invalidateWave(path: string) {
+  invalidateWaveDetail(path)
   for (const key of [...waveCache.keys()]) {
     if (key === path || key.startsWith(`${path}#`)) waveCache.delete(key)
   }
@@ -53,7 +56,7 @@ function useStereoWavePref(): boolean {
  * несколько ступенек. Считаем примерно по сорок точек на секунду.
  */
 export function wavePoints(seconds: number): number {
-  return Math.min(12000, Math.max(900, Math.round((seconds || 30) * 40)))
+  return Math.min(24000, Math.max(2000, Math.round((seconds || 30) * 60)))
 }
 
 export function useWave(
@@ -157,6 +160,12 @@ function WaveCanvas({
   viewToPx,
   muted,
   color,
+  detail,
+  detailChannel,
+  visStart,
+  visEnd,
+  detailGain = 1,
+  reverse = false,
   className = '',
 }: {
   heights: number[]
@@ -165,6 +174,12 @@ function WaveCanvas({
   viewToPx?: number
   muted: boolean
   color?: string
+  detail?: WaveformDetail | null
+  detailChannel?: number[] | null
+  visStart?: number
+  visEnd?: number
+  detailGain?: number
+  reverse?: boolean
   className?: string
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -189,7 +204,25 @@ function WaveCanvas({
     if (!color && !cachedOkColor) {
       cachedOkColor = getComputedStyle(canvas).color || '#4a9c94'
     }
-    ctx.fillStyle = color || cachedOkColor
+    const strokeColor = color || cachedOkColor
+    if (
+      detail &&
+      detailChannel &&
+      detailChannel.length > 0 &&
+      visStart !== undefined &&
+      visEnd !== undefined &&
+      visEnd > visStart
+    ) {
+      const drew = drawSignedWave(ctx, cw, ch, detail, detailChannel, visStart, visEnd, {
+        color: strokeColor,
+        alpha: muted ? 0.3 : 0.85,
+        gain: detailGain,
+        reverse,
+        dpr,
+      })
+      if (drew) return
+    }
+    ctx.fillStyle = strokeColor
     ctx.globalAlpha = muted ? 0.3 : 0.78
     const mid = ch / 2
     const maxAmp = ch * 0.46
@@ -210,7 +243,7 @@ function WaveCanvas({
         ctx.fillRect(col * colW, mid - amp, Math.max(colW, 1), amp * 2)
       }
     }
-  }, [heights, boxWidth, fromPx, drawW, muted, color])
+  }, [heights, boxWidth, fromPx, drawW, muted, color, detail, detailChannel, visStart, visEnd, detailGain, reverse])
 
   return (
     <canvas
@@ -247,6 +280,37 @@ export function WaveFill({
   const stereoReady = Boolean(stereo && wave.left?.length && wave.right?.length)
   const speed = speedOf(clip)
 
+  const fromPx = viewFromPx !== undefined ? Math.max(0, Math.floor(viewFromPx)) : 0
+  const toPx = viewToPx !== undefined ? Math.min(Math.ceil(boxWidth), Math.ceil(viewToPx)) : Math.ceil(boxWidth)
+  const drawW = Math.max(1, toPx - fromPx)
+  const safeBox = Math.max(1, boxWidth)
+  const share0 = Math.max(0, Math.min(1, fromPx / safeBox))
+  const share1 = Math.max(share0, Math.min(1, toPx / safeBox))
+  const clipSrcLen = clip.duration * speed
+  const visSrcStart = clip.reverse
+    ? clip.sourceIn + clipSrcLen - share1 * clipSrcLen
+    : clip.sourceIn + share0 * clipSrcLen
+  const visSrcEnd = clip.reverse
+    ? clip.sourceIn + clipSrcLen - share0 * clipSrcLen
+    : clip.sourceIn + share1 * clipSrcLen
+  const srcDur = clip.sourceDuration || clip.duration
+  const overviewDensity = (wave.totalBuckets ?? wave.peaks.length) / Math.max(0.1, srcDur)
+
+  const detail = useWaveDetail({
+    path: clip.source,
+    enabled: !silent && Boolean(clip.source) && drawW >= 32,
+    sourceStart: visSrcStart,
+    sourceEnd: visSrcEnd,
+    sourceDuration: srcDur,
+    pixelWidth: drawW,
+    overviewBucketsPerSec: overviewDensity,
+    stereo: stereoReady,
+    track: clip.audioTrack ?? 0,
+  })
+  // В детальном режиме усиление линейное (как в живой волне), а Ctrl+↑/↓
+  // по-прежнему меняет вертикальный масштаб волны.
+  const detailGain = gain * Math.pow(10, (-60 - floor) / 40)
+
   const { leftH, rightH, monoH } = useMemo(() => {
     if (stereoReady) {
       return {
@@ -264,26 +328,68 @@ export function WaveFill({
 
   if (stereoReady && leftH && rightH) {
     if (!leftH.length && !rightH.length) return null
+    const dLeft = detail?.left ?? detail?.samples ?? detail?.minmax ?? null
+    const dRight = detail?.right ?? detail?.samples ?? detail?.minmax ?? null
     return (
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
           <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
-          <WaveCanvas heights={leftH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
+          <WaveCanvas
+            heights={leftH}
+            boxWidth={boxWidth}
+            viewFromPx={viewFromPx}
+            viewToPx={viewToPx}
+            muted={clip.muted}
+            color={color}
+            detail={detail}
+            detailChannel={dLeft}
+            visStart={visSrcStart}
+            visEnd={visSrcEnd}
+            detailGain={detailGain}
+            reverse={Boolean(clip.reverse)}
+          />
         </div>
         <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
         <div className="absolute inset-x-0 bottom-0 h-1/2">
           <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
-          <WaveCanvas heights={rightH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
+          <WaveCanvas
+            heights={rightH}
+            boxWidth={boxWidth}
+            viewFromPx={viewFromPx}
+            viewToPx={viewToPx}
+            muted={clip.muted}
+            color={color}
+            detail={detail}
+            detailChannel={dRight}
+            visStart={visSrcStart}
+            visEnd={visSrcEnd}
+            detailGain={detailGain}
+            reverse={Boolean(clip.reverse)}
+          />
         </div>
       </div>
     )
   }
 
   if (!monoH || !monoH.length) return null
+  const dMono = detail?.samples ?? detail?.minmax ?? detail?.left ?? null
   return (
     <div className="pointer-events-none absolute inset-0">
       <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
-      <WaveCanvas heights={monoH} boxWidth={boxWidth} viewFromPx={viewFromPx} viewToPx={viewToPx} muted={clip.muted} color={color} />
+      <WaveCanvas
+        heights={monoH}
+        boxWidth={boxWidth}
+        viewFromPx={viewFromPx}
+        viewToPx={viewToPx}
+        muted={clip.muted}
+        color={color}
+        detail={detail}
+        detailChannel={dMono}
+        visStart={visSrcStart}
+        visEnd={visSrcEnd}
+        detailGain={detailGain}
+        reverse={Boolean(clip.reverse)}
+      />
     </div>
   )
 }

@@ -1355,6 +1355,13 @@ export function ComposeTimeline({
     return Math.max(0.05, Math.min(4, fit))
   }, [])
 
+  const maxScale = useCallback(() => {
+    const full = useCompose.getState().duration()
+    const liveSpan = Math.max(full + TAIL_SECONDS, 20)
+    // Не выходим за безопасный предел ширины полотна браузера (~14 млн px).
+    return Math.min(MAX_SCALE, Math.max(1500, Math.floor(14_000_000 / liveSpan)))
+  }, [])
+
   // Обработчики клипов — одним объектом в ссылке: каждый рендер кладёт туда
   // свежие (со свежими замыканиями), а сам объект-ссылка не меняется. Клип
   // завёрнут в `memo` и перерисовывается, только когда меняется он сам, —
@@ -1490,7 +1497,7 @@ export function ComposeTimeline({
     const el = scroller.current
     if (!el) return
     const state = useCompose.getState()
-    const clamped = Math.min(MAX_SCALE, Math.max(0.05, next))
+    const clamped = Math.min(maxScale(), Math.max(0.05, next))
     if (Math.abs(clamped - state.scale) < 1e-6) return
     const anchor = player.playing && state.cue !== null ? state.cue : state.playhead
     const viewWidth = el.clientWidth || 4000
@@ -1582,7 +1589,8 @@ export function ComposeTimeline({
     }
     // Уже в упоре масштаба — лишние щелчки колеса в ту же сторону игнорируем.
     const curScale = useCompose.getState().scale
-    if ((event.deltaY < 0 && curScale >= MAX_SCALE - 1e-6) || (event.deltaY > 0 && curScale <= minScale() + 1e-6)) {
+    const topScale = maxScale()
+    if ((event.deltaY < 0 && curScale >= topScale - 1e-6) || (event.deltaY > 0 && curScale <= minScale() + 1e-6)) {
       return
     }
     // Складываем быстрые щелчки колеса в один пересчёт за кадр, чтобы на
@@ -1594,7 +1602,7 @@ export function ComposeTimeline({
       const factor = wheelFactor.current
       wheelFactor.current = 1
       const state = useCompose.getState()
-      keepPlayhead(Math.min(MAX_SCALE, Math.max(minScale(), state.scale * factor)))
+      keepPlayhead(Math.min(maxScale(), Math.max(minScale(), state.scale * factor)))
     })
   }
   const wheelRef = useRef(onWheel)
@@ -1934,7 +1942,7 @@ export function ComposeTimeline({
           </IconButton>
           <IconButton className={TOOL}
             title="Приблизить (колесо мыши)"
-            onClick={() => keepPlayhead(Math.min(MAX_SCALE, scale * 1.4))}
+            onClick={() => keepPlayhead(Math.min(maxScale(), scale * 1.4))}
           >
             <ZoomIn size={14} />
           </IconButton>

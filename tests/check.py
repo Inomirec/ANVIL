@@ -376,6 +376,30 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             status, wstop = server.call("POST", "/api/library/waveform/stop", {"sid": "wchk"})
             check("остановка волны отвечает 200", status == 200 and isinstance(wstop, dict), str(wstop))
 
+            # Детальная знаковая волна: крупный зум (minmax) и предельный зум (line с колебаниями +/-).
+            st_mm, wf_mm = server.call(
+                "GET",
+                "/api/library/waveform/detail?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.0, "end": 1.0, "columns": 400}),
+            )
+            mm_vals = wf_mm.get("minmax") if isinstance(wf_mm, dict) else None
+            check("детальная волна (minmax) отдаёт знаковые пары min/max",
+                  st_mm == 200 and isinstance(wf_mm, dict) and wf_mm.get("mode") == "minmax"
+                  and isinstance(mm_vals, list) and len(mm_vals) == 800
+                  and min(mm_vals) < -0.05 and max(mm_vals) > 0.05,
+                  str(wf_mm)[:160])
+            st_ln, wf_ln = server.call(
+                "GET",
+                "/api/library/waveform/detail?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.1, "end": 0.13, "columns": 1200}),
+            )
+            ln_vals = wf_ln.get("samples") if isinstance(wf_ln, dict) else None
+            check("детальная волна (line) на предельном зуме отдаёт живые знаковые отсчёты",
+                  st_ln == 200 and isinstance(wf_ln, dict) and wf_ln.get("mode") == "line"
+                  and isinstance(ln_vals, list) and len(ln_vals) > 500
+                  and min(ln_vals) < -0.05 and max(ln_vals) > 0.05,
+                  str(wf_ln)[:160])
+
             # Прогрессивная редкая/черновая лента кадров (раз в ~30 с на длинных видео).
             from app.core import filmstrip as _filmstrip
             check("плотность редких кадров подбирается по длительности (~раз в 30 с)",
