@@ -50,7 +50,7 @@ DEFAULT_BUCKETS = 900
 LONG_FILE_SECONDS = 1800
 
 #: Версия формата мастер-кэша (единый на все размеры и режимы).
-CACHE_VERSION = "v2"
+CACHE_VERSION = "v3"
 
 #: Не больше двух одновременных декодеров волны, чтобы сброс пачки клипов в
 #: «Монтаже» не клал диск.
@@ -133,9 +133,9 @@ def _master_path(source: Path, track: int = 0) -> Path:
 
 
 def _master_buckets_for(duration: float) -> int:
-    # 60 точек/с, минимум 2000, максимум 24000 — чёткая базовая волна сразу при открытии,
-    # а на сильном приближении подключается точный пооконный разбор (`detail`).
-    return min(24000, max(2000, int(round((duration or 30.0) * 60))))
+    # 60 точек/с, минимум 2000, максимум 48000 — чёткая базовая волна сразу при открытии
+    # даже на часовых файлах, а при приближении подключаются PCM-плитки 2 / 8 / 44.1 кГц.
+    return min(48000, max(2000, int(round((duration or 30.0) * 60))))
 
 
 def _is_verified_ssd(path: Path) -> bool:
@@ -1146,8 +1146,16 @@ async def pcm_chunk(
     плитками по 8 с (44.1 кГц) или 30 с (8 кГц) с предзагрузкой соседей.
     """
     t0 = max(0.0, float(start))
-    out_rate = 44100 if int(rate) >= 20000 else 8000
-    max_dur = 30.0 if out_rate <= 8000 else 25.0
+    req_rate = int(rate)
+    if req_rate >= 20000:
+        out_rate = 44100
+        max_dur = 25.0
+    elif req_rate >= 5000:
+        out_rate = 8000
+        max_dur = 30.0
+    else:
+        out_rate = 2000
+        max_dur = 120.0
     dur = max(0.05, min(float(duration), max_dur))
     trk = max(0, min(int(track), 31))
 

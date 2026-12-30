@@ -2,19 +2,22 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 
 /**
- * Бинарный плиточный движок звуковой волны для «Обработки» и «Монтажа».
+ * Трёхуровневый бинарный плиточный движок звуковой волны для «Обработки» и «Монтажа».
  *
  * Как устроен:
  *  - короткие файлы (до 25 с) грузятся ОДНОЙ бинарной плиткой 44.1 кГц целиком —
  *    после этого любой зум, прокрутка и воспроизведение работают без единого
  *    повторного запроса и без миганий;
- *  - длинные файлы используют фиксированные выровненные плитки:
- *      · уровень 44.1 кГц по 8 с (для крупного и предельного зума);
- *      · уровень 8 кГц по 30 с (для среднего зума и мгновенной страховки);
+ *  - длинные файлы используют фиксированные выровненные плитки трёх уровней:
+ *      · уровень 44.1 кГц по 8 с  (крупный и предельный зум: span ≤ 2.8 с);
+ *      · уровень 8 кГц по 30 с    (средний зум: span ≤ 24 с);
+ *      · уровень 2 кГц по 120 с   (промежуточный зум: span ≤ 180 с);
  *    соседние плитки предзагружаются заранее, как только окно приближается к
- *    краю текущей плитки;
- *  - все режимы рисуются на одном `<canvas>` плавными векторными контурами:
- *      · обзор / средний зум — гладкий заполненный силуэт с чётким контуром;
+ *    краю текущей плитки — поэтому на любом масштабе от 2 часов до 0.02 с
+ *    всегда хватает реальных отсчётов на каждый пиксель, без «мыльных»
+ *    промежуточных состояний и сдвига краёв звука;
+ *  - все режимы рисуются на одном `<canvas>`:
+ *      · обзор / промежуточный / средний зум — чистый однородный силуэт без обводки;
  *      · крупный зум — тонкая чёткая осциллограмма верхних и нижних пиков;
  *      · предельный зум — плавная непрерывная кривая живых звуковых колебаний.
  */
@@ -32,6 +35,7 @@ export interface PcmTile {
 export interface WavePcmState {
   hi: PcmTile[]
   mid: PcmTile[]
+  lo: PcmTile[]
   channels: number
 }
 
@@ -40,7 +44,9 @@ const HI_RATE = 44100
 const HI_TILE_SEC = 8
 const MID_RATE = 8000
 const MID_TILE_SEC = 30
-const TILE_CACHE_LIMIT = 36
+const LO_RATE = 2000
+const LO_TILE_SEC = 120
+const TILE_CACHE_LIMIT = 48
 
 const tileCache = new Map<string, PcmTile>()
 const inFlight = new Map<string, Promise<PcmTile | null>>()
@@ -99,7 +105,6 @@ function ensureTile(
   const key = makeTileKey(sourceKey, rate, startSec, durSec)
   const hit = tileCache.get(key)
   if (hit) {
-    // Обновляем LRU-позицию.
     tileCache.delete(key)
     tileCache.set(key, hit)
     return
@@ -137,8 +142,10 @@ function ensureTile(
 function collectTiles(sourceKey: string, visStart: number, visEnd: number): WavePcmState | null {
   const hiPrefix = `${sourceKey}|${HI_RATE}|`
   const midPrefix = `${sourceKey}|${MID_RATE}|`
+  const loPrefix = `${sourceKey}|${LO_RATE}|`
   const hi: PcmTile[] = []
   const mid: PcmTile[] = []
+  const lo: PcmTile[] = []
   let channels = 0
 
   for (const [key, tile] of tileCache.entries()) {
@@ -150,13 +157,17 @@ function collectTiles(sourceKey: string, visStart: number, visEnd: number): Wave
     } else if (key.startsWith(midPrefix)) {
       mid.push(tile)
       if (tile.channels > channels) channels = tile.channels
+    } else if (key.startsWith(loPrefix)) {
+      lo.push(tile)
+      if (tile.channels > channels) channels = tile.channels
     }
   }
 
-  if (!hi.length && !mid.length) return null
+  if (!hi.length && !mid.length && !lo.length) return null
   if (hi.length > 1) hi.sort((a, b) => a.start - b.start)
   if (mid.length > 1) mid.sort((a, b) => a.start - b.start)
-  return { hi, mid, channels }
+  if (lo.length > 1) lo.sort((a, b) => a.start - b.start)
+  return { hi, mid, lo, channels }
 }
 
 /**
@@ -200,8 +211,8 @@ export function useWavePcm({
     span > 1e-4 &&
     clampedPx >= 24 &&
     (shortWholeFile
-      ? pxPerSec > Math.max(overviewBucketsPerSec * 0.75, 22) || span <= 16
-      : span <= 22.0 && pxPerSec > Math.max(overviewBucketsPerSec * 0.85, 24))
+      ? pxPerSec > Math.max(overviewBucketsPerSec * 0.65, 18) || span <= 25
+      : span <= 180.0 && pxPerSec > Math.max(overviewBucketsPerSec * 0.45, 5))
 
   const sourceKey = makeSourceKey(path, track, stereo, normalize)
   const [rev, setRev] = useState(0)
@@ -235,9 +246,18 @@ export function useWavePcm({
       return
     }
 
-    const wantHi = span <= 2.8 || pxPerSec >= 350
-    const rate = wantHi ? HI_RATE : MID_RATE
-    const tileDur = wantHi ? HI_TILE_SEC : MID_TILE_SEC
+    let rate: number
+    let tileDur: number
+    if (span <= 2.8 || pxPerSec >= 350) {
+      rate = HI_RATE
+      tileDur = HI_TILE_SEC
+    } else if (span <= 24.0 || pxPerSec >= 55) {
+      rate = MID_RATE
+      tileDur = MID_TILE_SEC
+    } else {
+      rate = LO_RATE
+      tileDur = LO_TILE_SEC
+    }
 
     const idx0 = Math.max(0, Math.floor(reqStart / tileDur))
     const idx1 = Math.min(idx0 + 2, Math.max(idx0, Math.floor(Math.max(0, reqEnd - 1e-5) / tileDur)))
@@ -286,7 +306,7 @@ export function useWavePcm({
   }, [wantPcm, sourceKey, sourceStart, sourceEnd, rev])
 }
 
-/** Находит лучшую загруженную плитку (сначала 44.1 кГц, потом 8 кГц) для момента `t`. */
+/** Находит лучшую загруженную плитку (44.1 кГц → 8 кГц → 2 кГц) для момента `t`. */
 function findTileForTime(pcm: WavePcmState, t: number): PcmTile | null {
   for (let i = 0; i < pcm.hi.length; i++) {
     const tile = pcm.hi[i]
@@ -295,6 +315,11 @@ function findTileForTime(pcm: WavePcmState, t: number): PcmTile | null {
   }
   for (let i = 0; i < pcm.mid.length; i++) {
     const tile = pcm.mid[i]
+    const eps = 1.5 / tile.rate
+    if (t >= tile.start - eps && t <= tile.end + eps) return tile
+  }
+  for (let i = 0; i < pcm.lo.length; i++) {
+    const tile = pcm.lo[i]
     const eps = 1.5 / tile.rate
     if (t >= tile.start - eps && t <= tile.end + eps) return tile
   }
@@ -310,7 +335,7 @@ function sampleAt(tile: PcmTile, frameIdx: number, channelIndex: 0 | 1): number 
   return (tile.samples[clamped] / 32768) * tile.scale
 }
 
-/** Вычисляет минимум и максимум PCM-сэмплов в интервале `[tA, tB]` across покрывающих плиток. */
+/** Вычисляет минимум и максимум PCM-сэмплов в интервале `[tA, tB]` по лучшим покрывающим плиткам. */
 function rangeMinMax(
   pcm: WavePcmState,
   tA: number,
@@ -348,12 +373,11 @@ function rangeMinMax(
     return hit ? [lo, hi] : null
   }
 
-  return collectFrom(pcm.hi) ?? collectFrom(pcm.mid)
+  return collectFrom(pcm.hi) ?? collectFrom(pcm.mid) ?? collectFrom(pcm.lo)
 }
 
 /**
- * Рисует гладкий векторный обзорный силуэт для временного окна `[visStart, visEnd]`
- * (при необходимости обрезанный до пиксельной области `[clipX0, clipX1]`).
+ * Рисует чистый однородный обзорный силуэт без внешней обводки для `[visStart, visEnd]`.
  */
 function drawOverviewSegment(
   ctx: CanvasRenderingContext2D,
@@ -411,7 +435,7 @@ function drawOverviewSegment(
       const idx = iStart + k
       const t = spanStart + ((idx + 0.5) / n) * ovSpan
       xs[k] = toX(t)
-      const amp = Math.max(heights[idx] * maxAmp, 0.45 * dpr)
+      const amp = Math.max(heights[idx] * maxAmp, 0.55 * dpr)
       topY[k] = mid - amp
       botY[k] = mid + amp
     }
@@ -442,7 +466,7 @@ function drawOverviewSegment(
         if (heights[b] > peak) peak = heights[b]
       }
       xs[col] = (x0 + x1) * 0.5
-      const amp = Math.max(peak * maxAmp, 0.45 * dpr)
+      const amp = Math.max(peak * maxAmp, 0.55 * dpr)
       topY[col] = mid - amp
       botY[col] = mid + amp
     }
@@ -455,9 +479,7 @@ function drawOverviewSegment(
     ctx.clip()
   }
   ctx.fillStyle = options.color
-  ctx.strokeStyle = options.color
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
+  ctx.globalAlpha = options.alpha
 
   ctx.beginPath()
   ctx.moveTo(xs[0], topY[0])
@@ -468,22 +490,16 @@ function drawOverviewSegment(
     ctx.lineTo(xs[i], botY[i])
   }
   ctx.closePath()
-  ctx.globalAlpha = options.alpha * 0.72
   ctx.fill()
-
-  ctx.globalAlpha = Math.min(1, options.alpha * 0.95)
-  ctx.lineWidth = Math.max(1, 0.9 * dpr)
-  ctx.stroke()
   ctx.restore()
 }
 
 /**
  * Единая функция отрисовки одного канала звуковой волны на `<canvas>`.
  *
- * Автоматически выбирает наилучшее разрешение из загруженных PCM-плиток,
- * бесшовно сшивает границы соседних плиток и мгновенно подставляет гладкий
- * обзорный силуэт на любом ещё не загруженном участке (экран никогда не
- * обрезается наполовину и не мигает).
+ * Автоматически выбирает наилучшее разрешение из загруженных PCM-плиток
+ * (44.1 / 8 / 2 кГц), бесшовно сшивает границы соседних плиток и мгновенно
+ * подставляет обзорный силуэт на любом ещё не загруженном участке.
  */
 export function drawWaveChannel(
   ctx: CanvasRenderingContext2D,
@@ -543,24 +559,22 @@ export function drawWaveChannel(
     })
   }
 
-  if (!pcm || (!pcm.hi.length && !pcm.mid.length)) {
+  if (!pcm || (!pcm.hi.length && !pcm.mid.length && !pcm.lo.length)) {
     drawFallback()
     return
   }
 
-  const bestRate = pcm.hi.length > 0 ? HI_RATE : MID_RATE
+  const bestRate = pcm.hi.length > 0 ? HI_RATE : pcm.mid.length > 0 ? MID_RATE : LO_RATE
   const samplesPerPx = (bestRate * visSpan) / Math.max(1, cssW)
 
   // Режим 1 — предельное приближение: живая непрерывная кривая сэмплов.
   if (samplesPerPx <= 1.8 && pcm.hi.length > 0) {
-    const pxPerSample = cw / Math.max(1, bestRate * visSpan)
+    const pxPerSample = cw / Math.max(1, HI_RATE * visSpan)
     const dt = 1 / HI_RATE
     const tFirst = Math.max(0, visStart - dt * 2)
     const tLast = visEnd + dt * 2
     const sampleCount = Math.min(12000, Math.max(2, Math.ceil((tLast - tFirst) * HI_RATE) + 1))
 
-    // Собираем непрерывные сегменты, покрытые плитками 44.1 кГц, а непокрытые
-    // участки (если есть при мгновенном прыжке) мягко закрываем обзором.
     const coveredRuns: Array<Array<{ x: number; y: number }>> = []
     let currentRun: Array<{ x: number; y: number }> | null = null
     const uncoveredPixelRuns: Array<[number, number]> = []
@@ -601,7 +615,7 @@ export function drawWaveChannel(
       ctx.strokeStyle = color
       ctx.lineJoin = 'round'
       ctx.lineCap = 'round'
-      ctx.globalAlpha = Math.min(1, alpha + 0.14)
+      ctx.globalAlpha = Math.min(1, alpha + 0.16)
       ctx.lineWidth = Math.max(1, 1.15 * dpr)
 
       for (const pts of coveredRuns) {
@@ -630,7 +644,7 @@ export function drawWaveChannel(
   }
 
   // Режимы 2 и 3 — поколоночные точные (min, max) напрямую из Int16Array.
-  const crispTrace = samplesPerPx <= 18
+  const crispTrace = samplesPerPx <= 14 && (pcm.hi.length > 0 || pcm.mid.length > 0)
   const cols = Math.min(
     cw,
     Math.max(2, Math.round(cssW * (crispTrace ? Math.min(dpr, 1.5) : 1))),
@@ -640,6 +654,7 @@ export function drawWaveChannel(
   const ysBot = new Float32Array(cols)
   const valid = new Uint8Array(cols)
   let validCount = 0
+  const minThickness = 1.0 * dpr
 
   for (let col = 0; col < cols; col++) {
     const s0 = col / cols
@@ -649,8 +664,15 @@ export function drawWaveChannel(
     const mm = rangeMinMax(pcm, tA, tB, channelIndex)
     xs[col] = ((col + 0.5) / cols) * cw
     if (mm) {
-      ysTop[col] = toY(mm[1])
-      ysBot[col] = toY(mm[0])
+      let top = toY(mm[1])
+      let bot = toY(mm[0])
+      if (!crispTrace && bot - top < minThickness) {
+        const c = (top + bot) * 0.5
+        top = c - minThickness * 0.5
+        bot = c + minThickness * 0.5
+      }
+      ysTop[col] = top
+      ysBot[col] = bot
       valid[col] = 1
       validCount += 1
     }
@@ -661,7 +683,7 @@ export function drawWaveChannel(
     return
   }
 
-  // Любые непокрытые плиткой участки закрываем гладким обзором — ноль пустых дыр.
+  // Непокрытые плиткой участки закрываем обзором — ноль пустых дыр.
   if (validCount < cols) {
     let gapStart = -1
     for (let col = 0; col <= cols; col++) {
@@ -702,14 +724,14 @@ export function drawWaveChannel(
         ctx.lineTo(x, ysBot[col])
       }
     }
-    ctx.globalAlpha = Math.min(1, alpha + 0.1)
+    ctx.globalAlpha = Math.min(1, alpha + 0.16)
     ctx.lineWidth = Math.max(1, 1.0 * dpr)
     ctx.stroke()
     ctx.restore()
     return
   }
 
-  // Режим 3 — гладкий замкнутый силуэт по точным (min, max) + чёткий контур 1 px.
+  // Режим 3 — чистая однородная заливка по точным (min, max) без обводки по краям.
   let segStart = -1
   const flush = (a: number, b: number) => {
     if (b - a < 1) return
@@ -722,11 +744,8 @@ export function drawWaveChannel(
       ctx.lineTo(xs[i], ysBot[i])
     }
     ctx.closePath()
-    ctx.globalAlpha = alpha * 0.72
+    ctx.globalAlpha = alpha
     ctx.fill()
-    ctx.globalAlpha = Math.min(1, alpha * 0.96)
-    ctx.lineWidth = Math.max(1, 0.95 * dpr)
-    ctx.stroke()
   }
 
   for (let col = 0; col < cols; col++) {

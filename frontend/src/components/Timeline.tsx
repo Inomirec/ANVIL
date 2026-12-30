@@ -1179,7 +1179,7 @@ const WaveLaneCanvas = memo(function WaveLaneCanvas({
       channelIndex,
       pcmGain: gain,
       color,
-      alpha: 0.72,
+      alpha: 0.62,
       dpr: cw / Math.max(1, cssW),
     })
   }, [overviewHeights, overviewSpanEnd, pcm, channelIndex, visStart, visEnd, gain, trackWidth, laneHeight])

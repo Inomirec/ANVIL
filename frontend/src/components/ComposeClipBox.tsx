@@ -54,7 +54,7 @@ function useStereoWavePref(): boolean {
  * несколько ступенек. Считаем примерно по сорок точек на секунду.
  */
 export function wavePoints(seconds: number): number {
-  return Math.min(24000, Math.max(2000, Math.round((seconds || 30) * 60)))
+  return Math.min(48000, Math.max(2000, Math.round((seconds || 30) * 60)))
 }
 
 export function useWave(
@@ -215,7 +215,7 @@ function WaveCanvas({
       channelIndex,
       pcmGain,
       color: strokeColor,
-      alpha: muted ? 0.3 : 0.84,
+      alpha: muted ? 0.3 : 0.74,
       reverse,
       dpr: effDpr,
     })

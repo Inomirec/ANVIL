@@ -530,7 +530,7 @@ async def audio_waveform(
         raise HTTPException(400, "У этого файла нет звуковой дорожки")
 
     try:
-        return await waveform.peaks(target, max(120, min(buckets, 24000)), raw, stereo, max(0, min(track, 31)))
+        return await waveform.peaks(target, max(120, min(buckets, 48000)), raw, stereo, max(0, min(track, 31)))
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить звуковую волну: {exc}") from exc
 
@@ -638,7 +638,7 @@ async def audio_waveform_progress(
     try:
         return await waveform.progress(
             target,
-            max(120, min(buckets, 24000)),
+            max(120, min(buckets, 48000)),
             raw,
             stereo,
             max(0, min(track, 31)),

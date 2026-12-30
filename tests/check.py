@@ -429,6 +429,17 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                   pcm_mid_rate == 8000 and len(pcm_mid_bytes) > 10000,
                   f"rate={pcm_mid_rate} bytes={len(pcm_mid_bytes)}")
 
+            pcm_lo_url = (
+                f"{server.base}/api/library/waveform/pcm?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.0, "duration": 1.0, "rate": 2000})
+            )
+            with urllib.request.urlopen(pcm_lo_url, timeout=10) as pcm_lo_resp:
+                pcm_lo_bytes = pcm_lo_resp.read()
+                pcm_lo_rate = int(pcm_lo_resp.headers.get("X-Wave-Rate") or 0)
+            check("бинарная PCM-плитка (2 кГц) работает для промежуточного зума",
+                  pcm_lo_rate == 2000 and len(pcm_lo_bytes) > 2000,
+                  f"rate={pcm_lo_rate} bytes={len(pcm_lo_bytes)}")
+
             # Прогрессивная редкая/черновая лента кадров (раз в ~30 с на длинных видео).
             from app.core import filmstrip as _filmstrip
             check("плотность редких кадров подбирается по длительности (~раз в 30 с)",

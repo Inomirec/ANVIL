@@ -875,7 +875,7 @@ export function MediaEditor({
     setPeaksRight(null)
     setPeaksTotal(undefined)
     setPeaksLoading(true)
-    const buckets = Math.min(8000, Math.max(1200, Math.round((file.media?.duration || 60) * 40)))
+    const buckets = Math.min(48000, Math.max(2000, Math.round((file.media?.duration || 60) * 60)))
 
     void (async () => {
       try {
