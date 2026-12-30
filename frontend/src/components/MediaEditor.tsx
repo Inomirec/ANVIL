@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react'
 import JASSUB from 'jassub'
-import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl } from '../lib/api'
+import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl, videoFrameUrl } from '../lib/api'
+import { useLiveVideoStream } from '../hooks/useLiveVideoStream'
 import { humanSize, parentDir, timecode } from '../lib/format'
 import { cutTimes, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
@@ -191,13 +192,22 @@ export function MediaEditor({
   streamCopy?: boolean
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null)
   const videoWrapRef = useRef<HTMLDivElement | null>(null)
   const fadeOverlayRef = useRef<HTMLDivElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
   const pendingSeekRef = useRef<number | null>(null)
   const seekFallbackRef = useRef<number | null>(null)
+  const fallbackFrameTimerRef = useRef<number | null>(null)
+  const liveTargetRef = useRef(0)
+  const lastSeekTargetRef = useRef(0)
 
   const [playing, setPlaying] = useState(false)
+  const playingRef = useRef(false)
+  playingRef.current = playing
+  const [hevcBugDetected, setHevcBugDetected] = useState(false)
+  const [nativeUnplayable, setNativeUnplayable] = useState(false)
+  const [fallbackFrameAt, setFallbackFrameAt] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(file.media?.duration ?? 0)
@@ -254,9 +264,20 @@ export function MediaEditor({
       : builtInAudioTracks.length > 0
         ? `track:${audioTrack}`
         : 'none'
+  // Для H.265 с глубокой перестановкой кадров (has_b_frames >= 3) системный
+  // декодер Windows в WebView2 ломает метки времени после перемотки и роняет
+  // воспроизведение в 4 FPS. Такие файлы (и форматы, которые WebView2 не
+  // открывает вовсе — ProRes, 10-bit 4:2:2, AVI) играем через живой MSE H.264,
+  // а на паузе и при листании стрелками показываем точный кадр нативного плеера.
+  const isDeepHevc =
+    isVideo &&
+    (file.media?.videoCodec ?? '').toLowerCase() === 'hevc' &&
+    (file.media?.videoBFrames ?? 0) >= 3
+  const useLiveVideo = isVideo && (isDeepHevc || hevcBugDetected || nativeUnplayable)
   // Если WebView2 сам декодирует выбранную встроенную дорожку — играем её
-  // нативно в <video> без второго плеера и без ffmpeg. Для внешней озвучки
-  // или редкого кодека включаем кэш + быстрый живой WAV-поток.
+  // нативно в <video> без второго плеера и без ffmpeg. В режиме живого MSE
+  // встроенные дорожки (включая E-AC-3/DTS) идут прямо внутри потока, поэтому
+  // отдельный аудиоплеер нужен только для внешнего файла озвучки.
   const nativeTrackIndex =
     externalAudioPath !== null || builtInAudioTracks.length === 0
       ? undefined
@@ -267,8 +288,10 @@ export function MediaEditor({
           : undefined
   const useAltAudio =
     isVideo &&
-    metadataReady &&
-    (externalAudioPath !== null || (builtInAudioTracks.length > 0 && nativeTrackIndex === undefined))
+    (useLiveVideo
+      ? externalAudioPath !== null
+      : metadataReady &&
+        (externalAudioPath !== null || (builtInAudioTracks.length > 0 && nativeTrackIndex === undefined)))
 
   // Доступные озвучки для просмотра в плеере: встроенные + файлы из папки + выбранные вручную.
   const previewAudioOptions = isVideo
@@ -518,6 +541,15 @@ export function MediaEditor({
     setTime(0)
     setPlaying(false)
     setError(null)
+    setHevcBugDetected(false)
+    setNativeUnplayable(false)
+    setFallbackFrameAt(0)
+    liveTargetRef.current = 0
+    lastSeekTargetRef.current = 0
+    if (fallbackFrameTimerRef.current !== null) {
+      window.clearTimeout(fallbackFrameTimerRef.current)
+      fallbackFrameTimerRef.current = null
+    }
     setPlayerAudio((file.media?.audioTracks?.length ?? 0) > 0 ? 'track:0' : 'none')
     setPickedAudio([])
     setPickedSubs([])
@@ -540,6 +572,7 @@ export function MediaEditor({
     setPlayerSub(null)
     stopAltStream()
     void api.stopAudioStream(playerSidRef.current).catch(() => {})
+    void api.stopVideoStream(playerSidRef.current).catch(() => {})
     const media = mediaRef.current
     if (media) {
       media.pause()
@@ -713,7 +746,9 @@ export function MediaEditor({
     void (async () => {
       const { fonts } = await api.subtitleFonts(file.path, subFile).catch(() => ({ fonts: [] }))
       if (cancelled) return
-      const videoEl = mediaRef.current
+      const liveEl = liveVideoRef.current
+      const useLiveTarget = Boolean(useLiveVideo && liveEl && (nativeUnplayable || liveEl.readyState >= 2))
+      const videoEl = useLiveTarget ? liveEl : mediaRef.current
       if (!(videoEl instanceof HTMLVideoElement)) return
       dispose()
       try {
@@ -722,6 +757,7 @@ export function MediaEditor({
           subUrl,
           fonts,
           queryFonts: 'local',
+          timeOffset: useLiveTarget ? live.streamStartRef.current : 0,
         })
         jassubRef.current = instance
         await instance.ready
@@ -794,6 +830,7 @@ export function MediaEditor({
         if (alt.muted !== muted) alt.muted = muted
         if (Math.abs(alt.volume - level) > 0.002) alt.volume = level
       } else {
+        if (media.muted !== muted) media.muted = muted
         if (Math.abs(media.volume - level) > 0.002) media.volume = level
       }
       // Затемнение — через прозрачность чёрного слоя поверх видео вместо
@@ -811,6 +848,108 @@ export function MediaEditor({
     [trim.in, trim.out, duration, fades, volume, trackVolume, muted, useAltAudio],
   )
 
+  const syncJassubToLive = useCallback((streamStart: number) => {
+    const inst = jassubRef.current
+    const liveEl = liveVideoRef.current
+    if (!inst || !liveEl) return
+    inst.timeOffset = streamStart
+    if (inst._video !== liveEl) {
+      void inst.setVideo(liveEl).then(() => inst.resize(true)).catch(() => {})
+    }
+  }, [])
+
+  const syncJassubToNative = useCallback((at: number) => {
+    const inst = jassubRef.current
+    const nativeEl = mediaRef.current
+    if (!inst || !(nativeEl instanceof HTMLVideoElement) || nativeUnplayable) return
+    inst.timeOffset = 0
+    const render = () => {
+      if (nativeEl.videoWidth > 0) {
+        void inst.manualRender(
+          {
+            expectedDisplayTime: performance.now(),
+            mediaTime: at,
+            width: nativeEl.videoWidth,
+            height: nativeEl.videoHeight,
+          },
+          true,
+        ).catch(() => {})
+      }
+    }
+    if (inst._video !== nativeEl) {
+      void inst.setVideo(nativeEl).then(() => inst.resize(true)).then(render).catch(() => {})
+    } else {
+      void inst.ready.then(render).catch(() => {})
+    }
+  }, [nativeUnplayable])
+
+  const live = useLiveVideoStream({
+    enabled: useLiveVideo,
+    path: file.path,
+    stamp,
+    sid: playerSidRef.current,
+    audioTrack,
+    muteAudio: externalAudioPath !== null,
+    hasAudio: builtInAudioTracks.length > 0,
+    duration,
+    videoRef: liveVideoRef,
+    onPreparePlay: (video, realTime) => {
+      if (mediaRef.current) mediaRef.current.muted = true
+      applyFades(video, realTime)
+    },
+    onShow: (streamStart) => {
+      syncJassubToLive(streamStart)
+      if (useAltAudio) {
+        const liveEl = liveVideoRef.current
+        const realTime = streamStart + (liveEl?.currentTime ?? 0)
+        const alt = altAudioRef.current
+        if (altCachedUrlRef.current && alt) {
+          alt.playbackRate = 1
+          const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && realTime >= alt.duration - 0.05
+          if (!pastEnd) {
+            if (alt.readyState >= 1) alt.currentTime = Math.min(realTime, alt.duration || realTime)
+            if (liveEl) applyFades(liveEl, realTime)
+            void alt.play().catch(() => {})
+          }
+        } else if (!altCachedUrlRef.current) {
+          startAltStream(realTime, true, false)
+        }
+      }
+    },
+    onError: () => {
+      setPlaying(false)
+      if (nativeUnplayable) setError(UNPLAYABLE)
+    },
+  })
+
+  // Если при воспроизведении другого H.265 поймали баг с меткой 0:00 —
+  // мгновенно подхватываем воспроизведение живым потоком с той же секунды.
+  useEffect(() => {
+    if (!hevcBugDetected || !playingRef.current) return
+    live.playFrom(liveTargetRef.current, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hevcBugDetected])
+
+  // Смена озвучки в режиме живого видеопотока: пересобираем поток с новой дорожкой.
+  const prevLiveAudioRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = `${file.path}|${stamp}|${audioTrack}|${externalAudioPath ? 'ext' : 'int'}`
+    if (!useLiveVideo) {
+      prevLiveAudioRef.current = key
+      return
+    }
+    if (prevLiveAudioRef.current !== null && prevLiveAudioRef.current !== key) {
+      const wasPlaying = playingRef.current
+      const pos = live.getCurrentTime() ?? liveTargetRef.current
+      live.teardown(true)
+      if (wasPlaying) {
+        live.playFrom(pos, true)
+      }
+    }
+    prevLiveAudioRef.current = key
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useLiveVideo, audioTrack, externalAudioPath, file.path, stamp])
+
   const isStandaloneLive = needsStandaloneCache && !standaloneAudioUrl
 
   const hasActiveFades =
@@ -824,16 +963,20 @@ export function MediaEditor({
     if (!playing || (!hasActiveFades && !useAltAudio)) return
     let rafId = 0
     const step = () => {
-      const media = mediaRef.current
+      const media = useLiveVideo ? liveVideoRef.current : mediaRef.current
       if (media && !media.paused) {
-        const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
+        const pos = useLiveVideo
+          ? live.streamStartRef.current + media.currentTime
+          : isStandaloneLive
+            ? standaloneLiveStartRef.current + media.currentTime
+            : media.currentTime
         if (hasActiveFades) applyFades(media, pos)
         const alt = altAudioRef.current
         if (useAltAudio && alt && !alt.paused && alt.readyState >= 3) {
           if (altCachedUrlRef.current) {
-            const drift = media.currentTime - alt.currentTime
+            const drift = pos - alt.currentTime
             if (Math.abs(drift) > 0.35) {
-              alt.currentTime = Math.min(media.currentTime, alt.duration || media.currentTime)
+              alt.currentTime = Math.min(pos, alt.duration || pos)
               alt.playbackRate = 1
             } else if (Math.abs(drift) > 0.05) {
               alt.playbackRate = Math.max(0.94, Math.min(1.06, 1 + drift * 0.3))
@@ -842,9 +985,9 @@ export function MediaEditor({
             }
           } else {
             const audioPos = altStreamStartRef.current + alt.currentTime
-            const drift = media.currentTime - audioPos
+            const drift = pos - audioPos
             if (Math.abs(drift) > 1.5 && performance.now() - lastAltSyncRef.current > 3000) {
-              startAltStream(media.currentTime, true, true)
+              startAltStream(pos, true, !useLiveVideo)
             } else if (Math.abs(drift) > 0.06) {
               alt.playbackRate = Math.max(0.92, Math.min(1.08, 1 + drift * 0.3))
             } else if (alt.playbackRate !== 1) {
@@ -857,7 +1000,7 @@ export function MediaEditor({
     }
     rafId = requestAnimationFrame(step)
     return () => cancelAnimationFrame(rafId)
-  }, [playing, hasActiveFades, applyFades, useAltAudio, startAltStream, isStandaloneLive])
+  }, [playing, hasActiveFades, applyFades, useAltAudio, startAltStream, isStandaloneLive, useLiveVideo, live.streamStartRef])
 
   // Альтернативная озвучка (если движок окна не открыл дорожку нативно):
   // один раз готовим перематываемый файл в кэше; если файл большой и сборка
@@ -870,7 +1013,7 @@ export function MediaEditor({
       setAltCachedUrl(null)
       stopAltStream()
       void api.stopAudioStream(sid).catch(() => {})
-      if (shouldResume && mediaRef.current?.paused) {
+      if (shouldResume && !useLiveVideo && mediaRef.current?.paused) {
         void mediaRef.current.play().catch(() => {})
       }
       return
@@ -885,6 +1028,10 @@ export function MediaEditor({
     stopAltStream()
     setAltAudioLoading(true)
 
+    const activeVideo = () => (useLiveVideo ? liveVideoRef.current : mediaRef.current)
+    const activeTime = () =>
+      useLiveVideo ? (live.getCurrentTime() ?? liveTargetRef.current) : (mediaRef.current?.currentTime ?? 0)
+
     const poll = async () => {
       try {
         const res = await api.prepareAudioTrack(audioSourcePath, audioSourceTrack, sid, controller.signal)
@@ -898,12 +1045,12 @@ export function MediaEditor({
           setAltStream(null)
           void api.stopAudioStream(sid).catch(() => {})
           setAltCachedUrl(res.url)
-          const media = mediaRef.current
+          const media = activeVideo()
           if (!media || media.paused) setAltAudioLoading(false)
           return
         }
         if (res.state === 'working') {
-          const media = mediaRef.current
+          const media = activeVideo()
           if (
             !liveStarted &&
             !altStreamRef.current &&
@@ -912,25 +1059,25 @@ export function MediaEditor({
             (!media.paused || resumeAfterAltRef.current)
           ) {
             liveStarted = true
-            startAltStream(media.currentTime, true, true)
+            startAltStream(activeTime(), true, !useLiveVideo)
           }
           pollTimer = window.setTimeout(() => void poll(), 650)
           return
         }
         // Ошибка сборки кэша — остаёмся на живом потоке.
         setAltAudioLoading(false)
-        const media = mediaRef.current
+        const media = activeVideo()
         if (!liveStarted && media && (!media.paused || resumeAfterAltRef.current)) {
           liveStarted = true
-          startAltStream(media.currentTime, true, true)
+          startAltStream(activeTime(), true, !useLiveVideo)
         }
       } catch {
         if (cancelled) return
         setAltAudioLoading(false)
-        const media = mediaRef.current
+        const media = activeVideo()
         if (!liveStarted && media && (!media.paused || resumeAfterAltRef.current)) {
           liveStarted = true
-          startAltStream(media.currentTime, true, true)
+          startAltStream(activeTime(), true, !useLiveVideo)
         }
       }
     }
@@ -944,7 +1091,7 @@ export function MediaEditor({
       stopAltStream()
       void api.stopAudioStream(sid).catch(() => {})
     }
-  }, [audioSourcePath, audioSourceTrack, stamp, useAltAudio, startAltStream, stopAltStream, abortAltElement])
+  }, [audioSourcePath, audioSourceTrack, stamp, useAltAudio, useLiveVideo, live.getCurrentTime, startAltStream, stopAltStream, abortAltElement])
 
   // Очищаем таймер перемотки и серверный поток при размонтировании.
   useEffect(() => {
@@ -953,26 +1100,48 @@ export function MediaEditor({
       if (altSeekTimerRef.current !== null) window.clearTimeout(altSeekTimerRef.current)
       if (altResumeGuardRef.current !== null) window.clearTimeout(altResumeGuardRef.current)
       if (seekFallbackRef.current !== null) window.clearTimeout(seekFallbackRef.current)
+      if (fallbackFrameTimerRef.current !== null) window.clearTimeout(fallbackFrameTimerRef.current)
       void api.stopAudioStream(sid).catch(() => {})
+      void api.stopVideoStream(sid).catch(() => {})
     }
   }, [])
 
   // Изменение громкости/мута/затуханий не трогает поток аудио.
   useEffect(() => {
-    const media = mediaRef.current
-    if (!media) return
-    media.muted = useAltAudio ? true : muted
+    const nativeEl = mediaRef.current
+    const liveEl = liveVideoRef.current
+    if (useLiveVideo) {
+      if (nativeEl) nativeEl.muted = true
+      if (liveEl) {
+        liveEl.muted = useAltAudio ? true : muted
+        const pos = live.getCurrentTime() ?? liveTargetRef.current
+        applyFades(liveEl, pos)
+      }
+      if (useAltAudio && altAudioRef.current) {
+        altAudioRef.current.muted = muted
+      }
+      return
+    }
+    if (!nativeEl) return
+    nativeEl.muted = useAltAudio ? true : muted
     if (useAltAudio && altAudioRef.current) {
       altAudioRef.current.muted = muted
     }
-    const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
-    applyFades(media, pos)
-  }, [volume, muted, useAltAudio, applyFades, isStandaloneLive, standaloneLive, standaloneAudioUrl, videoBox])
+    const pos = isStandaloneLive ? standaloneLiveStartRef.current + nativeEl.currentTime : nativeEl.currentTime
+    applyFades(nativeEl, pos)
+  }, [volume, muted, useAltAudio, useLiveVideo, applyFades, isStandaloneLive, standaloneLive, standaloneAudioUrl, videoBox, live])
 
   // Игла стоит на кадре, а не между кадрами: так можно попасть ровно в
   // последний кадр сцены. Плееру отдаём чуть позже начала кадра — ровно на
   // границе он иногда показывает предыдущий.
   const currentPos = useCallback((): number => {
+    if (useLiveVideo) {
+      if (live.visible) {
+        const t = live.getCurrentTime()
+        if (t !== null) return t
+      }
+      return liveTargetRef.current
+    }
     const media = mediaRef.current
     if (isStandaloneLive) {
       if (media && standaloneLiveRef.current && media.readyState >= 1) {
@@ -981,7 +1150,7 @@ export function MediaEditor({
       return standaloneTargetRef.current
     }
     return media?.currentTime ?? 0
-  }, [isStandaloneLive])
+  }, [isStandaloneLive, useLiveVideo, live])
 
   const fps = isVideo ? file.media?.fps || 30 : 100
   const frameOf = useCallback((value: number) => Math.floor(value * fps + 1e-3) / fps, [fps])
@@ -992,9 +1161,44 @@ export function MediaEditor({
         window.clearTimeout(seekFallbackRef.current)
         seekFallbackRef.current = null
       }
+      lastSeekTargetRef.current = at
       media.currentTime = at
-      applyFades(media, at)
-      if (useAltAudio) {
+      if (!useLiveVideo) {
+        applyFades(media, at)
+      } else if (media instanceof HTMLVideoElement && fadeOverlayRef.current) {
+        const from = trim.in ?? 0
+        const to = trim.out ?? duration ?? 0
+        const dim = 1 - fadeGain(at, from, to, fades.video, false)
+        const nextOpacity = dim > 0.001 ? dim.toFixed(3) : '0'
+        if (fadeOverlayRef.current.style.opacity !== nextOpacity) {
+          fadeOverlayRef.current.style.opacity = nextOpacity
+        }
+      }
+      // Страховка для любых H.265: если системный декодер Windows вдруг отдал
+      // битый кадр 0:00 после перемотки во время воспроизведения — переключаем
+      // файл на живой MSE H.264-поток без потери точности.
+      if (
+        !useLiveVideo &&
+        media instanceof HTMLVideoElement &&
+        !media.paused &&
+        at > 0.5 &&
+        (file.media?.videoCodec ?? '').toLowerCase() === 'hevc' &&
+        typeof media.requestVideoFrameCallback === 'function'
+      ) {
+        const expected = at
+        media.requestVideoFrameCallback((_, meta) => {
+          if (
+            !media.paused &&
+            Math.abs(lastSeekTargetRef.current - expected) < 0.01 &&
+            meta.mediaTime < 0.05
+          ) {
+            media.pause()
+            liveTargetRef.current = expected
+            setHevcBugDetected(true)
+          }
+        })
+      }
+      if (!useLiveVideo && useAltAudio) {
         if (altCachedUrlRef.current) {
           const alt = altAudioRef.current
           if (alt && alt.readyState >= 1) {
@@ -1007,21 +1211,10 @@ export function MediaEditor({
         }
       }
       if (media instanceof HTMLVideoElement && media.paused && jassubRef.current && media.videoWidth > 0) {
-        const inst = jassubRef.current
-        void inst.ready.then(() =>
-          inst.manualRender(
-            {
-              expectedDisplayTime: performance.now(),
-              mediaTime: at,
-              width: media.videoWidth,
-              height: media.videoHeight,
-            },
-            true,
-          ),
-        ).catch(() => {})
+        syncJassubToNative(at)
       }
     },
-    [applyFades, useAltAudio, startAltStream, stopAltStream],
+    [applyFades, useAltAudio, useLiveVideo, startAltStream, stopAltStream, file.media?.videoCodec, syncJassubToNative, trim.in, trim.out, duration, fades.video],
   )
   const flushPendingSeek = useCallback(() => {
     const at = pendingSeekRef.current
@@ -1043,6 +1236,61 @@ export function MediaEditor({
         } else {
           abortStandaloneElement()
           setStandaloneLive(null)
+        }
+        return
+      }
+      if (useLiveVideo) {
+        const end = duration || value
+        const target = Math.min(Math.max(Math.round(value * fps) / fps, 0), end)
+        const at = Math.min(target + 0.25 / fps, end)
+        liveTargetRef.current = target
+        setTime(target)
+        if (fadeOverlayRef.current) {
+          const from = trim.in ?? 0
+          const to = trim.out ?? duration ?? 0
+          const dim = 1 - fadeGain(at, from, to, fades.video, false)
+          const nextOpacity = dim > 0.001 ? dim.toFixed(3) : '0'
+          if (fadeOverlayRef.current.style.opacity !== nextOpacity) {
+            fadeOverlayRef.current.style.opacity = nextOpacity
+          }
+        }
+        // Показываем точный стоп-кадр мгновенно (из нативного <video> или JPEG-запаса).
+        if (nativeUnplayable) {
+          if (fallbackFrameTimerRef.current !== null) window.clearTimeout(fallbackFrameTimerRef.current)
+          fallbackFrameTimerRef.current = window.setTimeout(() => {
+            fallbackFrameTimerRef.current = null
+            setFallbackFrameAt(target)
+          }, playingRef.current ? 120 : 60)
+        } else {
+          const nativeEl = mediaRef.current
+          if (nativeEl instanceof HTMLVideoElement) {
+            if (!nativeEl.paused) nativeEl.pause()
+            if (nativeEl.seeking) {
+              pendingSeekRef.current = at
+              if (seekFallbackRef.current === null) {
+                seekFallbackRef.current = window.setTimeout(() => {
+                  seekFallbackRef.current = null
+                  flushPendingSeek()
+                }, 120)
+              }
+            } else {
+              commitMediaSeek(nativeEl, at)
+            }
+          }
+        }
+        if (playingRef.current) {
+          live.playFrom(target, true)
+          if (useAltAudio) {
+            if (altCachedUrlRef.current && altAudioRef.current && altAudioRef.current.readyState >= 1) {
+              altAudioRef.current.currentTime = Math.min(target, altAudioRef.current.duration || target)
+            } else if (!altCachedUrlRef.current) {
+              startAltStream(target, false, false)
+            }
+          }
+        } else {
+          live.hideForNative()
+          syncJassubToNative(at)
+          if (useAltAudio && !altCachedUrlRef.current) stopAltStream()
         }
         return
       }
@@ -1068,7 +1316,12 @@ export function MediaEditor({
       }
       commitMediaSeek(media, at)
     },
-    [fps, duration, isStandaloneLive, launchStandaloneLive, abortStandaloneElement, applyFades, commitMediaSeek, flushPendingSeek],
+    [
+      fps, duration, isStandaloneLive, useLiveVideo, nativeUnplayable,
+      launchStandaloneLive, abortStandaloneElement, applyFades,
+      commitMediaSeek, flushPendingSeek, live, useAltAudio,
+      startAltStream, stopAltStream, syncJassubToNative, trim.in, trim.out, fades.video,
+    ],
   )
 
   const togglePlay = useCallback(() => {
@@ -1100,6 +1353,36 @@ export function MediaEditor({
       }
       setPlaying(true)
       launchStandaloneLive(startAt, true, true)
+      return
+    }
+    if (useLiveVideo) {
+      if (playingRef.current) {
+        const pos = currentPos()
+        live.pause()
+        altAudioRef.current?.pause()
+        liveTargetRef.current = pos
+        setTime(frameOf(pos))
+        setPlaying(false)
+        // Тихо подгоняем нативное видео на место паузы, чтобы шаг стрелками был мгновенным.
+        const nativeEl = mediaRef.current
+        if (!nativeUnplayable && nativeEl instanceof HTMLVideoElement) {
+          nativeEl.pause()
+          nativeEl.currentTime = Math.min(pos + 0.25 / fps, duration || pos)
+        }
+        return
+      }
+      let startAt = currentPos()
+      if (loopSelection && trim.in !== null && (startAt < trim.in || (trim.out !== null && startAt >= trim.out))) {
+        startAt = trim.in
+        liveTargetRef.current = startAt
+        setTime(startAt)
+      } else if (duration > 0 && startAt >= duration - 0.05) {
+        startAt = 0
+        liveTargetRef.current = 0
+        setTime(0)
+      }
+      setPlaying(true)
+      live.resumeFrom(startAt)
       return
     }
     const media = mediaRef.current
@@ -1144,14 +1427,18 @@ export function MediaEditor({
     } else {
       media.pause()
     }
-  }, [isStandaloneLive, currentPos, launchStandaloneLive, applyFades, loopSelection, trim.in, trim.out, useAltAudio, altStream, startAltStream, stopAltStream])
+  }, [
+    isStandaloneLive, useLiveVideo, nativeUnplayable, currentPos, frameOf, fps, duration,
+    launchStandaloneLive, applyFades, loopSelection, trim.in, trim.out,
+    useAltAudio, altStream, startAltStream, stopAltStream, live,
+  ])
 
   const nudge = useCallback(
     (delta: number) => {
-      if (!isStandaloneLive && !mediaRef.current) return
+      if (!isStandaloneLive && !useLiveVideo && !mediaRef.current) return
       seek(frameOf(currentPos()) + delta)
     },
-    [seek, frameOf, currentPos, isStandaloneLive],
+    [seek, frameOf, currentPos, isStandaloneLive, useLiveVideo],
   )
 
   // Склейки ролика: Shift со стрелкой шагает к соседней смене сцены.
@@ -1180,49 +1467,48 @@ export function MediaEditor({
   }, [file.path, stamp, isVideo, streamCopy])
   const toScene = useCallback(
     (forward: boolean) => {
-      const media = mediaRef.current
-      if (!media) return
-      const here = frameOf(media.currentTime)
+      if (!useLiveVideo && !mediaRef.current) return
+      const here = frameOf(currentPos())
       const half = 0.5 / fps
+      const total = (mediaRef.current && Number.isFinite(mediaRef.current.duration) ? mediaRef.current.duration : 0) || duration
       const points = [
         0,
         ...(scenes ? cutTimes(scenes) : []).map((at) => Math.ceil(at * fps - 1e-3) / fps),
         ...(trim.in !== null ? [trim.in] : []),
         ...(trim.out !== null ? [trim.out] : []),
-        media.duration || duration,
+        total,
       ].sort((a, b) => a - b)
       const next = forward
         ? points.find((at) => at > here + half)
         : [...points].reverse().find((at) => at < here - half)
       if (next !== undefined) seek(next)
     },
-    [scenes, fps, frameOf, seek, trim.in, trim.out, duration],
+    [scenes, fps, frameOf, seek, trim.in, trim.out, duration, currentPos, useLiveVideo],
   )
 
   const setIn = useCallback(() => {
-    if (!isStandaloneLive && !mediaRef.current) return
+    if (!isStandaloneLive && !useLiveVideo && !mediaRef.current) return
     const value = frameOf(currentPos())
     const total = (mediaRef.current && Number.isFinite(mediaRef.current.duration) ? mediaRef.current.duration : 0) || duration
     // Если новая метка начала оказалась правее конца — отодвигаем конец в хвост,
     // иначе выделение схлопнулось бы в ноль.
     const end = trim.out !== null && trim.out <= value ? total : trim.out
     onTrimChange({ in: value, out: end ?? total })
-  }, [onTrimChange, trim.out, duration, frameOf, currentPos, isStandaloneLive])
+  }, [onTrimChange, trim.out, duration, frameOf, currentPos, isStandaloneLive, useLiveVideo])
 
   const setOut = useCallback(() => {
-    if (!isStandaloneLive && !mediaRef.current) return
+    if (!isStandaloneLive && !useLiveVideo && !mediaRef.current) return
     const value = frameOf(currentPos())
     const start = trim.in !== null && trim.in >= value ? 0 : trim.in
     onTrimChange({ in: start ?? 0, out: value })
-  }, [onTrimChange, trim.in, frameOf, currentPos, isStandaloneLive])
+  }, [onTrimChange, trim.in, frameOf, currentPos, isStandaloneLive, useLiveVideo])
 
   /** Сохраняет текущий кадр картинкой как есть — для вопросов-угадаек. */
   const grabFrame = useCallback(async () => {
-    const media = mediaRef.current
-    if (!media || !isVideo) return
+    if (!isVideo) return
     setGrabbing(true)
     try {
-      await api.exportFrame({ source: file.path, time: media.currentTime })
+      await api.exportFrame({ source: file.path, time: currentPos() })
       toast('Кадр сохранён — без сжатия, в том же качестве, что в видео', 'ok')
       revealQueue()
     } catch (error) {
@@ -1230,7 +1516,7 @@ export function MediaEditor({
     } finally {
       setGrabbing(false)
     }
-  }, [file.path, isVideo, toast, revealQueue])
+  }, [file.path, isVideo, toast, revealQueue, currentPos])
 
   // Горячие клавиши работают, пока фокус не в поле ввода.
   useEffect(() => {
@@ -1285,6 +1571,7 @@ export function MediaEditor({
   }, [togglePlay, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps])
 
   const onTimeUpdate = () => {
+    if (useLiveVideo) return
     const media = mediaRef.current
     if (!media) return
     const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
@@ -1308,6 +1595,30 @@ export function MediaEditor({
     if (isStandaloneLive) standaloneTargetRef.current = pos
     setTime(frameOf(pos))
     applyFades(media, pos)
+  }
+
+  const onLiveTimeUpdate = () => {
+    const liveEl = liveVideoRef.current
+    if (!liveEl || !useLiveVideo || !live.hasBufferRef.current) return
+    live.checkBufferTail()
+    const pos = live.streamStartRef.current + liveEl.currentTime
+    if (loopSelection && trim.out !== null && pos >= trim.out) {
+      const back = trim.in ?? 0
+      liveTargetRef.current = back
+      setTime(frameOf(back))
+      live.playFrom(back, true)
+      if (useAltAudio) {
+        if (altCachedUrlRef.current && altAudioRef.current) {
+          altAudioRef.current.currentTime = Math.min(back, altAudioRef.current.duration || back)
+        } else {
+          startAltStream(back, true, false)
+        }
+      }
+      return
+    }
+    liveTargetRef.current = pos
+    setTime(frameOf(pos))
+    applyFades(liveEl, pos)
   }
 
   const media = file.media
@@ -1587,7 +1898,7 @@ export function MediaEditor({
               ref={mediaRef as React.RefObject<HTMLVideoElement>}
               src={mediaUrl(file.path, stamp)}
               preload="auto"
-              className={isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}
+              className={`${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'}${nativeUnplayable ? ' opacity-0 pointer-events-none' : ''}`}
               onLoadedMetadata={(event) => {
                 const videoEl = event.currentTarget
                 const total = videoEl.duration || 0
@@ -1603,6 +1914,10 @@ export function MediaEditor({
               onTimeUpdate={onTimeUpdate}
               onSeeked={flushPendingSeek}
               onPlay={() => {
+                if (useLiveVideo) {
+                  mediaRef.current?.pause()
+                  return
+                }
                 setPlaying(true)
                 const videoEl = mediaRef.current
                 if (!useAltAudio || !videoEl) return
@@ -1635,16 +1950,62 @@ export function MediaEditor({
                 }
               }}
               onPause={() => {
+                if (useLiveVideo) return
                 // Микропауза на ~70 мс пока буферизуется живой поток — не гасим кнопку Play.
                 if (!resumeAfterAltRef.current) {
                   setPlaying(false)
                 }
                 altAudioRef.current?.pause()
               }}
-              onError={() => setError(UNPLAYABLE)}
+              onError={() => {
+                // Если WebView2 не умеет открывать формат напрямую (ProRes,
+                // 10-bit 4:2:2, старый AVI), подхватываем живым MSE H.264-потоком.
+                if (file.media?.videoCodec) {
+                  setNativeUnplayable(true)
+                  setError(null)
+                } else {
+                  setError(UNPLAYABLE)
+                }
+              }}
               onClick={togglePlay}
               playsInline
             />
+            {/* Запасной стоп-кадр на паузе для форматов, которые WebView2 не открывает сам. */}
+            {nativeUnplayable && (
+              <img
+                src={videoFrameUrl(file.path, fallbackFrameAt, stamp)}
+                alt=""
+                draggable={false}
+                onClick={togglePlay}
+                className={`absolute inset-0 ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full object-contain'} ${live.visible ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+              />
+            )}
+            {/* Живой H.264-поток (MSE) поверх нативного кадра: включается только для
+                проблемного H.265 и неподдерживаемых форматов — 60 FPS без фризов. */}
+            {useLiveVideo && (
+              <video
+                ref={liveVideoRef}
+                playsInline
+                onClick={togglePlay}
+                onTimeUpdate={onLiveTimeUpdate}
+                onEnded={() => {
+                  if (loopSelection) {
+                    const back = trim.in ?? 0
+                    liveTargetRef.current = back
+                    setTime(frameOf(back))
+                    live.playFrom(back, true)
+                    return
+                  }
+                  setPlaying(false)
+                  altAudioRef.current?.pause()
+                  if (duration > 0) {
+                    liveTargetRef.current = duration
+                    setTime(duration)
+                  }
+                }}
+                className={`absolute inset-0 ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+              />
+            )}
             {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
             <div
               ref={fadeOverlayRef}
@@ -1659,30 +2020,32 @@ export function MediaEditor({
               src={altCachedUrl}
               preload="auto"
               onLoadedMetadata={(event) => {
-                const videoEl = mediaRef.current
+                const videoEl = useLiveVideo ? liveVideoRef.current : mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
-                alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
-                applyFades(videoEl, videoEl.currentTime)
+                const pos = currentPos()
+                alt.currentTime = Math.min(pos, alt.duration || pos)
+                applyFades(videoEl, pos)
               }}
               onCanPlay={(event) => {
                 clearAltResumeGuard()
                 setAltAudioLoading(false)
-                const videoEl = mediaRef.current
+                const videoEl = useLiveVideo ? liveVideoRef.current : mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
+                const pos = currentPos()
                 alt.playbackRate = 1
-                applyFades(videoEl, videoEl.currentTime)
-                const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && videoEl.currentTime >= alt.duration - 0.05
+                applyFades(videoEl, pos)
+                const pastEnd = Number.isFinite(alt.duration) && alt.duration > 0 && pos >= alt.duration - 0.05
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
                   if (!pastEnd) {
-                    alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                    alt.currentTime = Math.min(pos, alt.duration || pos)
                     void alt.play().catch(() => {})
                   }
-                  void videoEl.play().catch(() => {})
+                  if (!useLiveVideo) void videoEl.play().catch(() => {})
                 } else if (!videoEl.paused && alt.paused && !pastEnd) {
-                  alt.currentTime = Math.min(videoEl.currentTime, alt.duration || videoEl.currentTime)
+                  alt.currentTime = Math.min(pos, alt.duration || pos)
                   void alt.play().catch(() => {})
                 }
               }}
@@ -1692,7 +2055,7 @@ export function MediaEditor({
                 setAltCachedUrl(null)
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
-                  void mediaRef.current?.play().catch(() => {})
+                  if (!useLiveVideo) void mediaRef.current?.play().catch(() => {})
                 }
               }}
             />
@@ -1706,16 +2069,19 @@ export function MediaEditor({
               onCanPlay={(event) => {
                 clearAltResumeGuard()
                 setAltAudioLoading(false)
-                const videoEl = mediaRef.current
+                const videoEl = useLiveVideo ? liveVideoRef.current : mediaRef.current
                 const alt = event.currentTarget
                 if (!videoEl) return
+                const pos = currentPos()
                 alt.playbackRate = 1
-                applyFades(videoEl, videoEl.currentTime)
+                applyFades(videoEl, pos)
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
-                  videoEl.currentTime = altStreamStartRef.current
+                  if (!useLiveVideo) {
+                    videoEl.currentTime = altStreamStartRef.current
+                    void videoEl.play().catch(() => {})
+                  }
                   void alt.play().catch(() => {})
-                  void videoEl.play().catch(() => {})
                 } else if (!videoEl.paused && alt.paused) {
                   void alt.play().catch(() => {})
                 }
@@ -1725,7 +2091,7 @@ export function MediaEditor({
                 setAltAudioLoading(false)
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
-                  void mediaRef.current?.play().catch(() => {})
+                  if (!useLiveVideo) void mediaRef.current?.play().catch(() => {})
                 }
               }}
               onError={() => {
@@ -1733,7 +2099,7 @@ export function MediaEditor({
                 setAltAudioLoading(false)
                 if (resumeAfterAltRef.current) {
                   resumeAfterAltRef.current = false
-                  void mediaRef.current?.play().catch(() => {})
+                  if (!useLiveVideo) void mediaRef.current?.play().catch(() => {})
                 }
               }}
             />

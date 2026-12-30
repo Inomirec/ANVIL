@@ -237,7 +237,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-Has-Audio"],
     )
 
     @app.middleware("http")

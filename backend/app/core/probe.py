@@ -59,6 +59,9 @@ class StreamInfo:
     #: частотой она выше средней ``fps``: телефон снимает 30 к/с, а в темноте
     #: пропускает кадры, и в среднем выходит 24.
     nominal_fps: float | None = None
+    #: Глубина перестановки B-кадров (``has_b_frames`` из ffprobe). У H.265 со
+    #: значением >= 3 декодер Windows в WebView2 ломает метки времени на перемотке.
+    has_b_frames: int | None = None
 
 
 @dataclass(slots=True)
@@ -182,6 +185,7 @@ class MediaInfo:
             "height": video.height if video else None,
             "fps": video.fps if video else None,
             "videoCodec": video.codec if video else None,
+            "videoBFrames": video.has_b_frames if video else None,
             "audioCodec": audio.codec if audio else None,
             "audioChannels": audio.channels if audio else None,
             "videoBitRate": self.video_bit_rate,
@@ -476,6 +480,7 @@ async def probe(path: str | Path, use_cache: bool = True) -> MediaInfo:
                 color_range=raw.get("color_range"),
                 default=bool((raw.get("disposition") or {}).get("default")),
                 nominal_fps=_parse_fps(raw.get("r_frame_rate")),
+                has_b_frames=_to_int(raw.get("has_b_frames")),
                 sar=_parse_sar(raw.get("sample_aspect_ratio")),
             )
         )

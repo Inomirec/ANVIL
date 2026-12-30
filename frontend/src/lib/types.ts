@@ -42,6 +42,8 @@ export interface MediaInfo {
   height: number | null
   fps: number | null
   videoCodec: string | null
+  /** Глубина перестановки B-кадров (has_b_frames из ffprobe). */
+  videoBFrames?: number | null
   audioCodec: string | null
   audioChannels: number | null
   /** Битрейт картинки и звука, бит/с. Нет в файле — null. */

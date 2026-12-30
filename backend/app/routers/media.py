@@ -352,6 +352,192 @@ async def audio_stream(
     )
 
 
+#: Единственный живой видеопоток ffmpeg для каждого плеера (sid).
+_active_video_streams: dict[str, asyncio.subprocess.Process] = {}
+
+
+def _register_video_stream(sid: str, proc: asyncio.subprocess.Process) -> None:
+    if not sid:
+        return
+    prev = _active_video_streams.get(sid)
+    _active_video_streams[sid] = proc
+    if prev is not None and prev is not proc and prev.returncode is None:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            prev.kill()
+
+
+def _release_video_stream(sid: str, proc: asyncio.subprocess.Process) -> None:
+    if sid and _active_video_streams.get(sid) is proc:
+        _active_video_streams.pop(sid, None)
+
+
+def _stop_video_stream(sid: str) -> bool:
+    if not sid:
+        return False
+    proc = _active_video_streams.pop(sid, None)
+    if proc is not None and proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+        return True
+    return False
+
+
+@router.post("/video-stream/stop")
+async def video_stream_stop(request: AudioStopRequest) -> dict[str, bool]:
+    """Мгновенно завершает активный живой видеопоток плеера."""
+    return {"stopped": _stop_video_stream(request.sid)}
+
+
+@router.get("/video-stream")
+async def video_stream(
+    path: str,
+    start: float = 0.0,
+    audio_track: int = 0,
+    mute_audio: bool = False,
+    sid: str = "",
+) -> StreamingResponse:
+    """Живой H.264 fMP4-поток с нужной секунды для MSE-плеера.
+
+    Нужен для роликов H.265 с глубокой перестановкой кадров (где системный
+    декодер Windows в WebView2 ломает метки времени после перемотки и роняет
+    плеер в 4 FPS на секунду) и для форматов, которые WebView2 вообще не
+    открывает (ProRes, 10-bit 4:2:2, старые AVI и т.п.).
+
+    Новый запрос с тем же ``sid`` мгновенно завершает прежний ``ffmpeg``.
+    """
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+    if audio_track < 0 or audio_track > 31:
+        raise HTTPException(400, "Неверный номер дорожки")
+
+    info = await probe(target)
+    video = info.video
+    if not video:
+        raise HTTPException(400, "У файла нет видеодорожки")
+
+    offset = max(0.0, float(start))
+    # Для MP4/MOV оглавление (moov) читается сразу — урезанный probesize ускоряет
+    # старт с ~450 мс до ~130 мс. Для MKV/AVI в начале могут лежать мегабайты
+    # встроенных шрифтов, поэтому там оставляем достаточный запас.
+    is_mp4 = target.suffix.lower() in {".mp4", ".m4v", ".mov"}
+    probe_args = (
+        ["-analyzeduration", "100000", "-probesize", "65536", "-fflags", "+nobuffer"]
+        if is_mp4
+        else ["-analyzeduration", "500000", "-probesize", "5000000", "-fflags", "+nobuffer"]
+    )
+    seek_args = ["-ss", f"{offset:.3f}"] if offset > 0.01 else []
+
+    vf_parts = ["setpts=PTS-STARTPTS"]
+    if video.height and video.height > 1080:
+        vf_parts.append("scale=-2:1080:flags=fast_bilinear")
+    elif video.width and video.height and (video.width % 2 or video.height % 2):
+        vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=fast_bilinear")
+
+    include_audio = not mute_audio and 0 <= audio_track < len(info.audio_tracks)
+    audio_args = (
+        [
+            "-map", f"0:a:{audio_track}",
+            "-af", "asetpts=PTS-STARTPTS",
+            "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+        ]
+        if include_audio
+        else ["-an"]
+    )
+
+    args = [
+        binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error",
+        *probe_args,
+        *seek_args,
+        "-i", str(target),
+        "-sn", "-dn",
+        "-map", "0:v:0",
+        "-vf", ",".join(vf_parts),
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-bf", "0", "-g", "30", "-crf", "22", "-pix_fmt", "yuv420p",
+        *audio_args,
+        "-movflags", "empty_moov+default_base_moof",
+        "-frag_duration", "50000",
+        "-flush_packets", "1",
+        "-f", "mp4", "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    _register_video_stream(sid, proc)
+
+    async def stream() -> AsyncIterator[bytes]:
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = await proc.stdout.read(16384)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            _release_video_stream(sid, proc)
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+            with contextlib.suppress(OSError):
+                await proc.wait()
+
+    return StreamingResponse(
+        stream(),
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Has-Audio": "1" if include_audio else "0",
+        },
+    )
+
+
+@router.get("/video-frame")
+async def video_frame(path: str, time: float = 0.0) -> Response:
+    """Один точный кадр в JPEG на нужной секунде (запасной предпросмотр на паузе
+    для форматов, которые встроенный плеер WebView2 не открывает сам)."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(404, "Это не файл")
+
+    offset = max(0.0, float(time))
+    args = [
+        binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-ss", f"{offset:.3f}",
+        "-i", str(target),
+        "-an", "-sn", "-dn",
+        "-vf", "scale=-2:'min(1080,ih)':flags=fast_bilinear",
+        "-frames:v", "1",
+        "-q:v", "3",
+        "-f", "image2", "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=binaries.CREATE_NO_WINDOW,
+        env=binaries.subprocess_env(),
+    )
+    out, _ = await proc.communicate()
+    if proc.returncode != 0 or not out:
+        raise HTTPException(422, "Не удалось получить кадр видео")
+    return Response(
+        content=out,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 _FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
 _FONT_KEY_RE = re.compile(r"^[0-9a-f]{20}$")
 

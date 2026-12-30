@@ -313,6 +313,36 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             status, data = server.call("POST", "/api/media/audio-stream/stop", {"sid": "chk"})
             check("остановка живого аудиопотока отвечает 200", status == 200 and isinstance(data, dict), str(data))
 
+            # Живой H.264 видеопоток (для тяжёлого H.265 и неподдерживаемых форматов) + стоп-кадр JPEG.
+            status, _ = server.call(
+                "POST", "/api/media/video-stream/stop", {"sid": "chk"},
+                headers={"Origin": "http://evil.example"},
+            )
+            check("остановка видеопотока с чужой страницы — отказ", status == 403, f"код {status}")
+            status, _ = server.call("GET", "/api/media/video-stream?" + urllib.parse.urlencode({"path": str(WORK / "nope.mp4")}))
+            check("видеопоток не пускает за рабочую папку", status == 404, f"код {status}")
+            vstream_url = (
+                f"{server.base}/api/media/video-stream?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.4, "audio_track": 0, "sid": "vchk"})
+            )
+            with urllib.request.urlopen(vstream_url, timeout=8) as resp_v:
+                vhead = resp_v.read(4096)
+                has_audio_hdr = resp_v.headers.get("X-Has-Audio")
+                check("живой видеопоток плеера отдаёт фрагментированный MP4",
+                      resp_v.status == 200 and b"ftyp" in vhead and b"moov" in vhead and has_audio_hdr == "1",
+                      f"код {resp_v.status}, X-Has-Audio={has_audio_hdr}, len={len(vhead)}")
+            status, data = server.call("POST", "/api/media/video-stream/stop", {"sid": "vchk"})
+            check("остановка живого видеопотока отвечает 200", status == 200 and isinstance(data, dict), str(data))
+            vframe_url = (
+                f"{server.base}/api/media/video-frame?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "time": 0.5})
+            )
+            with urllib.request.urlopen(vframe_url, timeout=8) as resp_f:
+                jpg = resp_f.read()
+                check("запасной стоп-кадр плеера отдаёт JPEG",
+                      resp_f.status == 200 and jpg[:3] == b"\xff\xd8\xff" and len(jpg) > 200,
+                      f"код {resp_f.status}, len={len(jpg)}")
+
             # Поиск субтитров, озвучек и шрифтов в любых подпапках до 2 уровней.
             sub_d2 = audio_ws / "Любая папка" / "Внутри"
             fnt_d2 = audio_ws / "Буквы" / "Набор"
@@ -324,6 +354,10 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             (fnt_d2 / "AnyFont.ttf").write_bytes(b"0000")
             (sub_d3 / "too_deep.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nx\n", encoding="utf-8")
             status, info_d = server.call("GET", "/api/library/info?" + urllib.parse.urlencode({"path": str(audio_mkv)}))
+            check("сводка файла отдаёт videoBFrames",
+                  status == 200 and isinstance(info_d, dict)
+                  and isinstance(info_d.get("media"), dict) and "videoBFrames" in info_d["media"],
+                  str(info_d.get("media") if isinstance(info_d, dict) else info_d))
             sub_names = [x["name"] for x in (info_d.get("nearbySubtitles") or [])] if isinstance(info_d, dict) else []
             aud_names = [x["name"] for x in (info_d.get("nearbyAudio") or [])] if isinstance(info_d, dict) else []
             check("подхватываются субтитры и звук из любых подпапок до 2 уровней",

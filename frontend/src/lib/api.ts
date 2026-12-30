@@ -433,6 +433,9 @@ export const api = {
   /** Мгновенно останавливает живой поток альтернативной дорожки плеера. */
   stopAudioStream: (sid: string) =>
     post<{ stopped: boolean }>('/api/media/audio-stream/stop', { sid }),
+  /** Мгновенно останавливает живой H.264-видеопоток плеера (MSE). */
+  stopVideoStream: (sid: string) =>
+    post<{ stopped: boolean }>('/api/media/video-stream/stop', { sid }),
 
   download: (payload: unknown) =>
     post<{ jobs: Job[]; errors: { url: string; error: string }[] }>('/api/download', payload),
@@ -469,6 +472,22 @@ export const audioStreamUrl = (
   stamp?: string | number,
 ) =>
   `/api/media/audio-stream?path=${encodeURIComponent(path)}&track=${track}&start=${Math.max(0, start).toFixed(3)}&n=${nonce}&sid=${encodeURIComponent(sid)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL живого H.264 fMP4-потока с нужной секунды для MSE-плеера. */
+export const videoStreamUrl = (
+  path: string,
+  start: number,
+  audioTrack: number,
+  muteAudio: boolean,
+  nonce: number,
+  sid: string,
+  stamp?: string | number,
+) =>
+  `/api/media/video-stream?path=${encodeURIComponent(path)}&start=${Math.max(0, start).toFixed(3)}&audio_track=${audioTrack}${muteAudio ? '&mute_audio=1' : ''}&n=${nonce}&sid=${encodeURIComponent(sid)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
+
+/** URL одиночного точного кадра JPEG (запасная картинка на паузе для форматов, которые WebView2 не открывает). */
+export const videoFrameUrl = (path: string, time: number, stamp?: string | number) =>
+  `/api/media/video-frame?path=${encodeURIComponent(path)}&time=${Math.max(0, time).toFixed(3)}${stamp ? `&v=${encodeURIComponent(String(stamp))}` : ''}`
 
 /** URL оригинальных ASS-субтитров (встроенных или внешнего файла) для рендера через libass. */
 export const subtitleAssUrl = (
