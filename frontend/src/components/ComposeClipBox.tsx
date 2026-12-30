@@ -8,8 +8,7 @@ import { api } from '../lib/api'
 import { plural, timecode } from '../lib/format'
 import { loadPrefs, onPrefs } from '../lib/prefs'
 import { useFrames } from '../lib/scenes'
-import type { WaveformDetail } from '../lib/types'
-import { drawOverviewWave, drawSignedWave, invalidateWaveDetail, useWaveDetail } from '../lib/waveDetail'
+import { drawWaveChannel, invalidateWaveDetail, useWavePcm, type WavePcmState } from '../lib/waveDetail'
 import { groupOf, hasKeys, KEY_NEAR, keyPlayhead, keyTimes, valueAt } from '../composeAnim'
 import { SceneStrip } from './SceneStrip'
 import {
@@ -78,8 +77,8 @@ export function useWave(
     }
     let alive = true
     const buckets = wavePoints(seconds)
-    // Пики как есть, без подгонки под файл: высоту задаёт общая шкала в
-    // децибелах (`waveHeight`). При включённой настройке просим 2 канала.
+    // Пики как есть, без подгонки под файл: высоту задаёт общий масштаб волны.
+    // При включённой настройке просим 2 канала.
     // Прогрессивная загрузка: на длинных файлах волна рисуется слева направо.
     void (async () => {
       try {
@@ -131,15 +130,9 @@ function slicePeaks(clip: ComposeClip, peaks: number[], totalBuckets?: number): 
 }
 
 /**
- * Звуковая волна внутри клипа — в общей шкале децибел (`scaledWaveHeight`), с
- * громкостью клипа и дорожки: при опускании шторки волна плавно сжимается до
- * самого дна (−∞), а посередине всегда остаётся тонкая базовая линия 1 px.
- * При включённой стерео-волне у стереодорожек рисуются два канала (левый/правый).
- */
-/**
  * Рисует звуковую волну на `<canvas>` только для видимого участка клипа:
- * на длинных 20-минутных проектах это заменяет 24 000-вершинный SVG на
- * быструю отрисовку за доли миллисекунды.
+ * на длинных 20-минутных проектах это заменяет тяжёлый SVG на быструю
+ * векторную отрисовку с автоматическим переходом на PCM-плитки при зуме.
  */
 let cachedOkColor = ''
 
@@ -155,29 +148,35 @@ function hexRgba(hex: string, alpha: number): string {
 function WaveCanvas({
   heights,
   boxWidth,
+  trackHeight,
   viewFromPx,
   viewToPx,
   muted,
   color,
-  detail,
-  detailChannel,
+  pcm,
+  channelIndex,
+  overviewSpanStart,
+  overviewSpanEnd,
   visStart,
   visEnd,
-  detailGain = 1,
+  pcmGain = 1,
   reverse = false,
   className = '',
 }: {
   heights: number[]
   boxWidth: number
+  trackHeight?: number
   viewFromPx?: number
   viewToPx?: number
   muted: boolean
   color?: string
-  detail?: WaveformDetail | null
-  detailChannel?: number[] | null
-  visStart?: number
-  visEnd?: number
-  detailGain?: number
+  pcm?: WavePcmState | null
+  channelIndex: 0 | 1
+  overviewSpanStart: number
+  overviewSpanEnd: number
+  visStart: number
+  visEnd: number
+  pcmGain?: number
   reverse?: boolean
   className?: string
 }) {
@@ -206,29 +205,37 @@ function WaveCanvas({
     }
     const strokeColor = color || cachedOkColor
     const effDpr = cw / Math.max(1, drawW)
-    if (
-      detail &&
-      detailChannel &&
-      detailChannel.length > 0 &&
-      visStart !== undefined &&
-      visEnd !== undefined &&
-      visEnd > visStart
-    ) {
-      const drew = drawSignedWave(ctx, cw, ch, detail, detailChannel, visStart, visEnd, {
-        color: strokeColor,
-        alpha: muted ? 0.3 : 0.85,
-        gain: detailGain,
-        reverse,
-        dpr: effDpr,
-      })
-      if (drew) return
-    }
-    drawOverviewWave(ctx, cw, ch, heights, fromPx, drawW, boxWidth, {
+    drawWaveChannel(ctx, cw, ch, {
+      overviewHeights: heights,
+      overviewSpanStart,
+      overviewSpanEnd,
+      visStart,
+      visEnd,
+      pcm,
+      channelIndex,
+      pcmGain,
       color: strokeColor,
-      alpha: muted ? 0.3 : 0.82,
+      alpha: muted ? 0.3 : 0.84,
+      reverse,
       dpr: effDpr,
     })
-  }, [heights, boxWidth, fromPx, drawW, muted, color, detail, detailChannel, visStart, visEnd, detailGain, reverse])
+  }, [
+    heights,
+    boxWidth,
+    trackHeight,
+    fromPx,
+    drawW,
+    muted,
+    color,
+    pcm,
+    channelIndex,
+    overviewSpanStart,
+    overviewSpanEnd,
+    visStart,
+    visEnd,
+    pcmGain,
+    reverse,
+  ])
 
   return (
     <canvas
@@ -246,6 +253,7 @@ export function WaveFill({
   stereo = false,
   color,
   boxWidth,
+  trackHeight,
   viewFromPx,
   viewToPx,
 }: {
@@ -255,10 +263,11 @@ export function WaveFill({
   stereo?: boolean
   color?: string
   boxWidth: number
+  trackHeight?: number
   viewFromPx?: number
   viewToPx?: number
 }) {
-  const floor = useCompose((state) => state.waveFloor)
+  const waveGainDb = useCompose((state) => state.waveGainDb)
   const silent = gain <= 0 || clip.muted
   const axisStyle = color ? { background: hexRgba(color, silent ? 0.25 : 0.42) } : undefined
   const axisClass = color ? '' : silent ? 'bg-ok/30' : 'bg-ok/45'
@@ -272,6 +281,8 @@ export function WaveFill({
   const share0 = Math.max(0, Math.min(1, fromPx / safeBox))
   const share1 = Math.max(share0, Math.min(1, toPx / safeBox))
   const clipSrcLen = clip.duration * speed
+  const overviewSpanStart = clip.sourceIn
+  const overviewSpanEnd = clip.sourceIn + clipSrcLen
   const visSrcStart = clip.reverse
     ? clip.sourceIn + clipSrcLen - share1 * clipSrcLen
     : clip.sourceIn + share0 * clipSrcLen
@@ -281,9 +292,9 @@ export function WaveFill({
   const srcDur = clip.sourceDuration || clip.duration
   const overviewDensity = (wave.totalBuckets ?? wave.peaks.length) / Math.max(0.1, srcDur)
 
-  const detail = useWaveDetail({
+  const pcm = useWavePcm({
     path: clip.source,
-    enabled: !silent && Boolean(clip.source) && drawW >= 32,
+    enabled: !silent && Boolean(clip.source) && drawW >= 24,
     sourceStart: visSrcStart,
     sourceEnd: visSrcEnd,
     sourceDuration: srcDur,
@@ -294,8 +305,8 @@ export function WaveFill({
   })
   // Единая линейная шкала в обзоре и в детальном режиме: высота волны не
   // прыгает при приближении, паузы плоские, а Shift/Ctrl+↑/↓ плавно меняют масштаб.
-  const floorBoost = Math.pow(10, (-60 - floor) / 20)
-  const effectiveGain = gain > 0 ? (gain >= 1 ? gain : volumeShare(gain)) * floorBoost : 0
+  const waveScale = Math.pow(10, waveGainDb / 20)
+  const effectiveGain = gain > 0 ? (gain >= 1 ? gain : volumeShare(gain)) * waveScale : 0
   const mapOverview = (value: number) => Math.min(1, Math.max(0, value * effectiveGain))
 
   const { leftH, rightH, monoH } = useMemo(() => {
@@ -313,12 +324,8 @@ export function WaveFill({
     }
   }, [stereoReady, wave, clip.sourceIn, clip.duration, clip.sourceDuration, speed, effectiveGain])
 
-  const detailGain = effectiveGain
-
   if (stereoReady && leftH && rightH) {
     if (!leftH.length && !rightH.length) return null
-    const dLeft = detail?.left ?? detail?.samples ?? detail?.minmax ?? null
-    const dRight = detail?.right ?? detail?.samples ?? detail?.minmax ?? null
     return (
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute inset-x-0 top-0 h-1/2">
@@ -326,15 +333,18 @@ export function WaveFill({
           <WaveCanvas
             heights={leftH}
             boxWidth={boxWidth}
+            trackHeight={trackHeight}
             viewFromPx={viewFromPx}
             viewToPx={viewToPx}
             muted={clip.muted}
             color={color}
-            detail={detail}
-            detailChannel={dLeft}
+            pcm={pcm}
+            channelIndex={0}
+            overviewSpanStart={overviewSpanStart}
+            overviewSpanEnd={overviewSpanEnd}
             visStart={visSrcStart}
             visEnd={visSrcEnd}
-            detailGain={detailGain}
+            pcmGain={effectiveGain}
             reverse={Boolean(clip.reverse)}
           />
         </div>
@@ -344,15 +354,18 @@ export function WaveFill({
           <WaveCanvas
             heights={rightH}
             boxWidth={boxWidth}
+            trackHeight={trackHeight}
             viewFromPx={viewFromPx}
             viewToPx={viewToPx}
             muted={clip.muted}
             color={color}
-            detail={detail}
-            detailChannel={dRight}
+            pcm={pcm}
+            channelIndex={1}
+            overviewSpanStart={overviewSpanStart}
+            overviewSpanEnd={overviewSpanEnd}
             visStart={visSrcStart}
             visEnd={visSrcEnd}
-            detailGain={detailGain}
+            pcmGain={effectiveGain}
             reverse={Boolean(clip.reverse)}
           />
         </div>
@@ -361,22 +374,24 @@ export function WaveFill({
   }
 
   if (!monoH || !monoH.length) return null
-  const dMono = detail?.samples ?? detail?.minmax ?? detail?.left ?? null
   return (
     <div className="pointer-events-none absolute inset-0">
       <div className={`absolute inset-x-0 top-1/2 h-px ${axisClass}`} style={axisStyle} />
       <WaveCanvas
         heights={monoH}
         boxWidth={boxWidth}
+        trackHeight={trackHeight}
         viewFromPx={viewFromPx}
         viewToPx={viewToPx}
         muted={clip.muted}
         color={color}
-        detail={detail}
-        detailChannel={dMono}
+        pcm={pcm}
+        channelIndex={0}
+        overviewSpanStart={overviewSpanStart}
+        overviewSpanEnd={overviewSpanEnd}
         visStart={visSrcStart}
         visEnd={visSrcEnd}
-        detailGain={detailGain}
+        pcmGain={effectiveGain}
         reverse={Boolean(clip.reverse)}
       />
     </div>
@@ -446,6 +461,7 @@ const AudioClipBg = memo(function AudioClipBg({
   trackLevel,
   color,
   box,
+  height,
   viewFromPx,
   viewToPx,
 }: {
@@ -453,6 +469,7 @@ const AudioClipBg = memo(function AudioClipBg({
   trackLevel: number
   color?: string
   box: number
+  height: number
   viewFromPx?: number
   viewToPx?: number
 }) {
@@ -467,6 +484,7 @@ const AudioClipBg = memo(function AudioClipBg({
       stereo={stereoWave}
       color={color}
       boxWidth={box}
+      trackHeight={height}
       viewFromPx={viewFromPx}
       viewToPx={viewToPx}
     />
@@ -697,6 +715,7 @@ export function ClipBox({
               trackLevel={trackLevel}
               color={soundColor}
               box={box}
+              height={height}
               viewFromPx={viewFromPx}
               viewToPx={viewToPx}
             />

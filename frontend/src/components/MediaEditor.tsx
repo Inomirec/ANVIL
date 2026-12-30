@@ -19,6 +19,7 @@ import JASSUB from 'jassub'
 import { api, audioStreamUrl, fileStamp, mediaUrl, subtitleAssUrl, thumbUrl, videoFrameUrl } from '../lib/api'
 import { useLiveVideoStream } from '../hooks/useLiveVideoStream'
 import { humanSize, parentDir, timecode } from '../lib/format'
+import { loadPrefs, onPrefs } from '../lib/prefs'
 import { cutTimes, useFrames } from '../lib/scenes'
 import type { FileInfo } from '../lib/types'
 import { useStore } from '../store'
@@ -223,8 +224,12 @@ export function MediaEditor({
   const [loopSelection, setLoopSelection] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [peaks, setPeaks] = useState<number[] | null>(null)
+  const [peaksLeft, setPeaksLeft] = useState<number[] | null>(null)
+  const [peaksRight, setPeaksRight] = useState<number[] | null>(null)
   const [peaksTotal, setPeaksTotal] = useState<number | undefined>(undefined)
   const [peaksLoading, setPeaksLoading] = useState(false)
+  const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
+  useEffect(() => onPrefs(() => setStereoWave(loadPrefs().stereoWaveform === true)), [])
   // Вертикальный масштаб волны (Shift+↑/↓ или Ctrl+↑/↓, как в «Монтаже»).
   const [waveGainDb, setWaveGainDb] = useState<number>(() => {
     try {
@@ -857,6 +862,8 @@ export function MediaEditor({
   useEffect(() => {
     if (!externalAudioPath && !file.media?.hasAudio) {
       setPeaks(null)
+      setPeaksLeft(null)
+      setPeaksRight(null)
       setPeaksTotal(undefined)
       return
     }
@@ -864,6 +871,8 @@ export function MediaEditor({
     const controller = new AbortController()
     let cancelled = false
     setPeaks(null)
+    setPeaksLeft(null)
+    setPeaksRight(null)
     setPeaksTotal(undefined)
     setPeaksLoading(true)
     const buckets = Math.min(8000, Math.max(1200, Math.round((file.media?.duration || 60) * 40)))
@@ -875,7 +884,7 @@ export function MediaEditor({
             audioSourcePath,
             buckets,
             false,
-            false,
+            stereoWave,
             audioSourceTrack,
             sid,
             260,
@@ -884,6 +893,8 @@ export function MediaEditor({
           if (cancelled) return
           if (data.ready) {
             setPeaks(data.peaks ?? null)
+            setPeaksLeft(data.left ?? null)
+            setPeaksRight(data.right ?? null)
             setPeaksTotal(data.peaks?.length || undefined)
             setPeaksLoading(false)
             return
@@ -893,6 +904,8 @@ export function MediaEditor({
           }
           if (data.peaks && data.peaks.length >= 2) {
             setPeaks(data.peaks)
+            setPeaksLeft(data.left ?? null)
+            setPeaksRight(data.right ?? null)
             setPeaksTotal(data.totalBuckets || buckets)
           }
           await new Promise((resolve) => window.setTimeout(resolve, 220))
@@ -901,6 +914,8 @@ export function MediaEditor({
         // Волна — украшение, а не функциональность: молча остаёмся без неё.
         if (!cancelled) {
           setPeaks(null)
+          setPeaksLeft(null)
+          setPeaksRight(null)
           setPeaksTotal(undefined)
           setPeaksLoading(false)
         }
@@ -912,7 +927,7 @@ export function MediaEditor({
       controller.abort()
       void api.stopWaveform(sid, audioSourcePath, audioSourceTrack).catch(() => {})
     }
-  }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio, file.media?.duration])
+  }, [audioSourcePath, audioSourceTrack, externalAudioPath, stamp, file.media?.hasAudio, file.media?.duration, stereoWave])
 
   /** Держит громкость и затемнение в соответствии с шторкой громкости и затуханиями. */
   const applyFades = useCallback(
@@ -2549,6 +2564,8 @@ export function MediaEditor({
         onChangeIn={(value) => onTrimChange({ ...trim, in: value })}
         onChangeOut={(value) => onTrimChange({ ...trim, out: value })}
         peaks={peaks}
+        peaksLeft={peaksLeft}
+        peaksRight={peaksRight}
         peaksTotal={peaksTotal}
         peaksLoading={peaksLoading}
         audioPath={audioSourcePath}

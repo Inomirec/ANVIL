@@ -344,37 +344,13 @@ export interface ComposeTrack {
 }
 
 /**
- * Шкала волны звука на таймлайне — в децибелах, одна на все файлы: тишина
- * плоская, шум — тонкой полоской, голос — заметно, крик — во всю высоту.
- * Нижняя граница двигается Ctrl+↑/↓: ниже — видны тихие места, выше —
- * только громкие.
+ * Вертикальный масштаб отображения звуковой волны (Shift+↑/↓ или Ctrl+↑/↓):
+ * 0 дБ — исходная амплитуда (×1), вверх — крупнее до +24 дБ (×16), вниз — тише до −18 дБ.
  */
-export const WAVE_FLOOR = -60
-export const WAVE_FLOOR_MIN = -96
-export const WAVE_FLOOR_MAX = -18
-
-/** Высота волны 0..1 для пика ``value`` (доля полной шкалы). Тише нижней
- *  границы — 0 (тонкую базовую линию в 1 px рисует сам клип, без раздутой полосы). */
-export function waveHeight(value: number, floor: number): number {
-  if (!(value > 0)) return 0
-  const db = 20 * Math.log10(value)
-  return Math.min(1, Math.max(0, (db - floor) / -floor))
-}
-
-/**
- * Высота волны клипа с учётом громкости ``gain`` (клип × дорожка).
- *
- * Усиление (> 1) идёт внутрь децибельной шкалы, а ослабление (< 1) сжимает
- * нарисованную волну пропорционально положению шторки громкости (`volumeShare`):
- * на половине клипа волна ровно вполовину ниже, при −18…−48 дБ всё ещё хорошо
- * читается и сходит в ноль только у самого дна (−∞), независимо от нижней
- * границы шкалы ``floor``.
- */
-export function scaledWaveHeight(value: number, gain: number, floor: number): number {
-  if (!(value > 0) || !(gain > 0)) return 0
-  if (gain >= 1) return waveHeight(value * gain, floor)
-  return waveHeight(value, floor) * volumeShare(gain)
-}
+export const WAVE_GAIN_DB_DEFAULT = 0
+export const WAVE_GAIN_DB_MIN = -18
+export const WAVE_GAIN_DB_MAX = 24
+export const WAVE_GAIN_DB_STEP = 6
 
 /**
  * Слышна ли (видна ли) дорожка: не выключена кнопкой M и не заглушена чужим
@@ -831,9 +807,9 @@ interface State extends Saved {
   compact: boolean
   /** Ширина колонки с названиями дорожек. */
   headWidth: number
-  /** Нижняя граница шкалы волны звука, дБ: что тише — не видно. Ctrl+↑/↓. */
-  waveFloor: number
-  setWaveFloor: (value: number) => void
+  /** Вертикальный масштаб отображения звуковой волны, дБ (0 = ×1). Shift+↑/↓ или Ctrl+↑/↓. */
+  waveGainDb: number
+  setWaveGainDb: (value: number) => void
 
   setQuality: (quality: number) => void
   setShape: (shape: string) => void
@@ -2789,19 +2765,23 @@ export const useCompose = create<State>((set, get) => ({
     save(get())
   },
 
-  waveFloor: (() => {
+  waveGainDb: (() => {
     try {
-      const saved = Number(localStorage.getItem('sgh.waveFloor'))
-      return saved < 0 ? saved : WAVE_FLOOR
+      const raw = localStorage.getItem('sgh.composeWaveGainDb')
+      if (raw === null) return WAVE_GAIN_DB_DEFAULT
+      const saved = Number(raw)
+      return Number.isFinite(saved)
+        ? Math.min(WAVE_GAIN_DB_MAX, Math.max(WAVE_GAIN_DB_MIN, saved))
+        : WAVE_GAIN_DB_DEFAULT
     } catch {
-      return WAVE_FLOOR
+      return WAVE_GAIN_DB_DEFAULT
     }
   })(),
-  setWaveFloor(value) {
-    const next = Math.min(WAVE_FLOOR_MAX, Math.max(WAVE_FLOOR_MIN, value))
-    set({ waveFloor: next })
+  setWaveGainDb(value) {
+    const next = Math.min(WAVE_GAIN_DB_MAX, Math.max(WAVE_GAIN_DB_MIN, value))
+    set({ waveGainDb: next })
     try {
-      localStorage.setItem('sgh.waveFloor', String(next))
+      localStorage.setItem('sgh.composeWaveGainDb', String(next))
     } catch {
       /* не запомнилось — не беда */
     }

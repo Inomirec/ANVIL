@@ -10,7 +10,7 @@ from urllib.parse import quote
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from .. import config
@@ -566,6 +566,52 @@ async def audio_waveform_detail(
         )
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить детальную волну: {exc}") from exc
+
+
+@router.get("/waveform/pcm")
+async def audio_waveform_pcm(
+    path: str,
+    start: float = 0.0,
+    duration: float = 8.0,
+    rate: int = 44100,
+    stereo: bool = False,
+    track: int = 0,
+    normalize: bool = False,
+) -> Response:
+    """Бинарная PCM-плитка (int16le) для плавной детальной волны без рывков и перезапросов."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    if fsutil.media_kind(target) not in {"audio", "video"}:
+        raise HTTPException(400, "У этого файла нет звуковой дорожки")
+
+    try:
+        raw_bytes, out_rate, channels, scale, actual_start, actual_end = await waveform.pcm_chunk(
+            target,
+            start=start,
+            duration=duration,
+            rate=rate,
+            stereo=stereo,
+            track=track,
+            normalize=normalize,
+        )
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(500, f"Не удалось прочитать звуковую плитку: {exc}") from exc
+
+    return Response(
+        content=raw_bytes,
+        media_type="application/octet-stream",
+        headers={
+            "X-Wave-Rate": str(out_rate),
+            "X-Wave-Channels": str(channels),
+            "X-Wave-Scale": f"{scale:.6f}",
+            "X-Wave-Start": f"{actual_start:.6f}",
+            "X-Wave-End": f"{actual_end:.6f}",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/waveform/progress")

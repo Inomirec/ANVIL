@@ -400,6 +400,35 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
                   and min(ln_vals) < -0.05 and max(ln_vals) > 0.05,
                   str(wf_ln)[:160])
 
+            # Бинарная PCM-плитка: int16le поток и заголовки для плиточного движка волны.
+            import array as _array
+            pcm_url = (
+                f"{server.base}/api/library/waveform/pcm?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.0, "duration": 1.0, "rate": 44100})
+            )
+            with urllib.request.urlopen(pcm_url, timeout=10) as pcm_resp:
+                pcm_bytes = pcm_resp.read()
+                pcm_rate = int(pcm_resp.headers.get("X-Wave-Rate") or 0)
+                pcm_ch = int(pcm_resp.headers.get("X-Wave-Channels") or 0)
+                pcm_end = float(pcm_resp.headers.get("X-Wave-End") or 0.0)
+            pcm_arr = _array.array("h")
+            pcm_arr.frombytes(pcm_bytes)
+            check("бинарная PCM-плитка (44.1 кГц) отдаёт int16le с реальными колебаниями",
+                  pcm_rate == 44100 and pcm_ch == 1 and pcm_end > 0.8
+                  and len(pcm_arr) > 35000 and min(pcm_arr) < -2000 and max(pcm_arr) > 2000,
+                  f"rate={pcm_rate} ch={pcm_ch} len={len(pcm_arr)} end={pcm_end}")
+
+            pcm_mid_url = (
+                f"{server.base}/api/library/waveform/pcm?"
+                + urllib.parse.urlencode({"path": str(audio_mkv), "start": 0.0, "duration": 1.0, "rate": 8000, "stereo": 1})
+            )
+            with urllib.request.urlopen(pcm_mid_url, timeout=10) as pcm_mid_resp:
+                pcm_mid_bytes = pcm_mid_resp.read()
+                pcm_mid_rate = int(pcm_mid_resp.headers.get("X-Wave-Rate") or 0)
+            check("бинарная PCM-плитка (8 кГц) работает для среднего зума",
+                  pcm_mid_rate == 8000 and len(pcm_mid_bytes) > 10000,
+                  f"rate={pcm_mid_rate} bytes={len(pcm_mid_bytes)}")
+
             # Прогрессивная редкая/черновая лента кадров (раз в ~30 с на длинных видео).
             from app.core import filmstrip as _filmstrip
             check("плотность редких кадров подбирается по длительности (~раз в 30 с)",

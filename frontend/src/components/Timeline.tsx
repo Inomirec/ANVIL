@@ -3,8 +3,8 @@ import { Magnet, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { timecode } from '../lib/format'
 import { loadPrefs, onPrefs } from '../lib/prefs'
-import type { FilmstripInfo, SceneInfo, WaveformDetail } from '../lib/types'
-import { drawSignedWave, useWaveDetail } from '../lib/waveDetail'
+import type { FilmstripInfo, SceneInfo } from '../lib/types'
+import { drawWaveChannel, useWavePcm, type WavePcmState } from '../lib/waveDetail'
 import { SceneStrip } from './SceneStrip'
 import { IconButton } from './ui'
 import { FadeCurveMenu } from './FadeCurveMenu'
@@ -83,6 +83,8 @@ export function Timeline({
   onChangeIn,
   onChangeOut,
   peaks,
+  peaksLeft,
+  peaksRight,
   peaksTotal,
   peaksLoading,
   audioPath,
@@ -113,6 +115,8 @@ export function Timeline({
   onChangeIn: (time: number | null) => void
   onChangeOut: (time: number | null) => void
   peaks?: number[] | null
+  peaksLeft?: number[] | null
+  peaksRight?: number[] | null
   peaksTotal?: number
   peaksLoading?: boolean
   /** Путь к файлу звука для детальной волны при сильном приближении. */
@@ -768,12 +772,15 @@ export function Timeline({
               >
                 <Waveform
                   peaks={peaks}
+                  peaksLeft={peaksLeft}
+                  peaksRight={peaksRight}
                   totalBuckets={peaksTotal}
                   loading={peaksLoading}
                   audioPath={audioPath}
                   audioTrack={audioTrack}
                   waveGain={waveGain}
                   trackWidth={trackWidth}
+                  laneHeight={waveHeight}
                   view={{ start, span, total: safeDuration }}
                 />
               </TrackLane>
@@ -1121,19 +1128,27 @@ const FilmStrip = memo(function FilmStrip({
   )
 })
 
-const DetailWaveCanvas = memo(function DetailWaveCanvas({
-  detail,
-  channelData,
+const WaveLaneCanvas = memo(function WaveLaneCanvas({
+  overviewHeights,
+  overviewSpanEnd,
+  pcm,
+  channelIndex,
   visStart,
   visEnd,
   gain = 1,
+  trackWidth = 0,
+  laneHeight = 0,
   className = '',
 }: {
-  detail: WaveformDetail
-  channelData: number[]
+  overviewHeights: number[]
+  overviewSpanEnd: number
+  pcm: WavePcmState | null
+  channelIndex: 0 | 1
   visStart: number
   visEnd: number
   gain?: number
+  trackWidth?: number
+  laneHeight?: number
   className?: string
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -1141,7 +1156,7 @@ const DetailWaveCanvas = memo(function DetailWaveCanvas({
   useLayoutEffect(() => {
     const canvas = ref.current
     if (!canvas) return
-    const cssW = canvas.clientWidth || 600
+    const cssW = canvas.clientWidth || trackWidth || 600
     const cssH = canvas.clientHeight || 40
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const cw = Math.min(8192, Math.max(1, Math.round(cssW * dpr)))
@@ -1154,48 +1169,61 @@ const DetailWaveCanvas = memo(function DetailWaveCanvas({
     if (!ctx) return
     ctx.clearRect(0, 0, cw, ch)
     const color = getComputedStyle(canvas).color || '#b5b5b5'
-    drawSignedWave(ctx, cw, ch, detail, channelData, visStart, visEnd, {
+    drawWaveChannel(ctx, cw, ch, {
+      overviewHeights,
+      overviewSpanStart: 0,
+      overviewSpanEnd,
+      visStart,
+      visEnd,
+      pcm,
+      channelIndex,
+      pcmGain: gain,
       color,
       alpha: 0.72,
-      gain,
       dpr: cw / Math.max(1, cssW),
     })
-  }, [detail, channelData, visStart, visEnd, gain])
+  }, [overviewHeights, overviewSpanEnd, pcm, channelIndex, visStart, visEnd, gain, trackWidth, laneHeight])
 
   return <canvas ref={ref} className={`pointer-events-none absolute inset-0 h-full w-full text-ink-dim ${className}`} />
 })
 
 /**
- * Осциллограмма одной заливкой: строим верхнюю огибающую слева направо,
- * затем возвращаемся справа налево по нижней — получается симметричная
- * фигура, которую браузер рисует одним путём, а не тысячей прямоугольников.
- * При сильном приближении переключается на точную знаковую волну с реальными
- * пиками и колебаниями звука.
+ * Осциллограмма на одном постоянном `<canvas>`: обзор и детальные PCM-плитки
+ * рисуются плавными векторными контурами без пересоздания элементов, поэтому
+ * при проигрывании и прокрутке на сильном зуме волна никогда не мигает и не
+ * обрывается.
  */
 const Waveform = memo(function Waveform({
   peaks,
+  peaksLeft,
+  peaksRight,
   totalBuckets,
   loading,
   audioPath,
   audioTrack = 0,
   waveGain = 1,
   trackWidth = 0,
+  laneHeight = 0,
   view,
 }: {
   peaks?: number[] | null
+  peaksLeft?: number[] | null
+  peaksRight?: number[] | null
   totalBuckets?: number
   loading?: boolean
   audioPath?: string
   audioTrack?: number
   waveGain?: number
   trackWidth?: number
+  laneHeight?: number
   view: View
 }) {
   const [stereoWave, setStereoWave] = useState(() => loadPrefs().stereoWaveform === true)
   useEffect(() => onPrefs(() => setStereoWave(loadPrefs().stereoWaveform === true)), [])
 
+  const stereoReady = Boolean(stereoWave && peaksLeft?.length && peaksRight?.length)
   const overviewDensity = (totalBuckets ?? peaks?.length ?? 0) / Math.max(0.1, view.total)
-  const detail = useWaveDetail({
+  const pcm = useWavePcm({
     path: audioPath ?? '',
     enabled: Boolean(audioPath && peaks && peaks.length > 0 && trackWidth > 0),
     sourceStart: view.start,
@@ -1203,121 +1231,39 @@ const Waveform = memo(function Waveform({
     sourceDuration: view.total,
     pixelWidth: trackWidth,
     overviewBucketsPerSec: overviewDensity,
-    stereo: stereoWave,
+    stereo: stereoReady,
     track: audioTrack,
     normalize: true,
   })
-  // При приближении берём только те отсчёты, что попали в видимый кусок —
-  // иначе волна остаётся «мелкой» и по ней всё так же не прицелиться.
-  // Пока длинный файл ещё читается (`peaks.length < total`), рисуем только
-  // уже готовую левую часть в её точных координатах (без растягивания).
-  const drawn = useMemo(() => {
-    if (!peaks || peaks.length === 0 || view.total <= 0 || view.span <= 0) return null
+
+  const { leftH, rightH, monoH, overviewSpanEnd, hasLoadedInView } = useMemo(() => {
+    if (!peaks || peaks.length === 0 || view.total <= 0 || view.span <= 0) {
+      return { leftH: null, rightH: null, monoH: null, overviewSpanEnd: 0, hasLoadedInView: false }
+    }
     const total = Math.max(peaks.length, totalBuckets ?? peaks.length)
-    const rawFirst = Math.max(0, Math.floor((view.start / view.total) * total))
-    // Видимый кусок правее ещё не прогруженного хвоста — показываем заглушку, пока файл дочитывается.
-    if (rawFirst >= peaks.length) return null
-    const rawLast = Math.min(total, Math.ceil(((view.start + view.span) / view.total) * total))
-    // Берём по одному соседнему отсчёту с краёв, чтобы на максимальном приближении
-    // (когда на экран приходится 1–2 отсчёта) волна не исчезала и не мигала заглушкой.
-    const first = Math.max(0, rawFirst - 1)
-    const lastLoaded = Math.min(peaks.length, Math.max(rawFirst + 1, rawLast + 1))
-
-    let slice = peaks.slice(first, lastLoaded)
-    if (!slice.length) return null
-
-    const middle = 50
-    const amplitude = 46
-
-    if (slice.length === 1) {
-      const t0 = (first / total) * view.total
-      const t1 = ((first + 1) / total) * view.total
-      const x0 = ((t0 - view.start) / view.span) * 1000
-      const x1 = ((t1 - view.start) / view.span) * 1000
-      if (x1 <= x0 + 0.1) return null
-      const h = Math.max(Math.min(1, slice[0] * waveGain) * amplitude, 0.6)
-      const a = x0.toFixed(2)
-      const b = x1.toFixed(2)
-      const yTop = (middle - h).toFixed(2)
-      const yBot = (middle + h).toFixed(2)
-      return `M${a},${yTop}L${b},${yTop}L${b},${yBot}L${a},${yBot}Z`
-    }
-
-    // Не плодим больше ~1000 вершин в SVG при отдалении на длинных файлах.
-    if (slice.length > 1000) {
-      const reduced: number[] = []
-      const ratio = slice.length / 1000
-      for (let i = 0; i < 1000; i++) {
-        const s = Math.floor(i * ratio)
-        const e = Math.max(s + 1, Math.floor((i + 1) * ratio))
-        let hi = 0
-        for (let j = s; j < e && j < slice.length; j++) {
-          if (slice[j] > hi) hi = slice[j]
-        }
-        reduced.push(hi)
+    const spanEnd = (peaks.length / total) * view.total
+    const loadedInView = view.start < spanEnd
+    const scaleVal = (v: number) => Math.min(1, Math.max(0, v * waveGain))
+    if (stereoReady && peaksLeft && peaksRight) {
+      return {
+        leftH: peaksLeft.map(scaleVal),
+        rightH: peaksRight.map(scaleVal),
+        monoH: null,
+        overviewSpanEnd: spanEnd,
+        hasLoadedInView: loadedInView,
       }
-      slice = reduced
     }
-
-    // Координаты не зажимаем в [0..1000]: SVG сам обрежет края по viewBox,
-    // зато масштаб волны при сильном приближении остаётся точным и не скачет.
-    const tStart = first === 0 ? 0 : ((first + 0.5) / total) * view.total
-    const tEnd =
-      lastLoaded >= total
-        ? view.total
-        : lastLoaded === peaks.length
-          ? (lastLoaded / total) * view.total
-          : ((lastLoaded - 0.5) / total) * view.total
-    const x0 = ((tStart - view.start) / view.span) * 1000
-    const x1 = ((tEnd - view.start) / view.span) * 1000
-    const spanX = x1 - x0
-    if (spanX <= 0.5) return null
-
-    const step = spanX / (slice.length - 1)
-
-    const top: string[] = []
-    const bottom: string[] = []
-    slice.forEach((value, index) => {
-      const x = (x0 + index * step).toFixed(2)
-      // Совсем тихие места всё равно рисуем ниткой, иначе дорожка «рвётся».
-      const height = Math.max(Math.min(1, value * waveGain) * amplitude, 0.6)
-      top.push(`${x},${(middle - height).toFixed(2)}`)
-      bottom.push(`${x},${(middle + height).toFixed(2)}`)
-    })
-
-    return `M${top.join('L')}L${bottom.reverse().join('L')}Z`
-  }, [peaks, totalBuckets, view.start, view.span, view.total, waveGain])
-
-  if (detail) {
-    const visStart = view.start
-    const visEnd = view.start + view.span
-    if (stereoWave && detail.channels >= 2 && detail.left?.length && detail.right?.length) {
-      return (
-        <div className="pointer-events-none absolute inset-0" aria-hidden>
-          <div className="absolute inset-x-0 top-0 h-1/2">
-            <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-            <DetailWaveCanvas detail={detail} channelData={detail.left} visStart={visStart} visEnd={visEnd} gain={waveGain} />
-          </div>
-          <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
-          <div className="absolute inset-x-0 bottom-0 h-1/2">
-            <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-            <DetailWaveCanvas detail={detail} channelData={detail.right} visStart={visStart} visEnd={visEnd} gain={waveGain} />
-          </div>
-        </div>
-      )
+    return {
+      leftH: null,
+      rightH: null,
+      monoH: peaks.map(scaleVal),
+      overviewSpanEnd: spanEnd,
+      hasLoadedInView: loadedInView,
     }
-    const monoData = detail.samples ?? detail.minmax ?? detail.left ?? []
-    if (monoData.length > 0) {
-      return (
-        <div className="pointer-events-none absolute inset-0" aria-hidden>
-          <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-          <DetailWaveCanvas detail={detail} channelData={monoData} visStart={visStart} visEnd={visEnd} gain={waveGain} />
-        </div>
-      )
-    }
-  }
+  }, [peaks, peaksLeft, peaksRight, stereoReady, totalBuckets, view.total, view.span, view.start, waveGain])
 
-  if (!drawn) {
+  const hasAny = Boolean(pcm || hasLoadedInView)
+  if (!hasAny) {
     return (
       <div
         className={`pointer-events-none absolute inset-0 opacity-[0.12] ${
@@ -1331,15 +1277,60 @@ const Waveform = memo(function Waveform({
     )
   }
 
+  const visStart = view.start
+  const visEnd = view.start + view.span
+
+  if (stereoReady && leftH && rightH) {
+    return (
+      <div className="pointer-events-none absolute inset-0" aria-hidden>
+        <div className="absolute inset-x-0 top-0 h-1/2">
+          <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+          <WaveLaneCanvas
+            overviewHeights={leftH}
+            overviewSpanEnd={overviewSpanEnd}
+            pcm={pcm}
+            channelIndex={0}
+            visStart={visStart}
+            visEnd={visEnd}
+            gain={waveGain}
+            trackWidth={trackWidth}
+            laneHeight={laneHeight}
+          />
+        </div>
+        <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
+        <div className="absolute inset-x-0 bottom-0 h-1/2">
+          <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+          <WaveLaneCanvas
+            overviewHeights={rightH}
+            overviewSpanEnd={overviewSpanEnd}
+            pcm={pcm}
+            channelIndex={1}
+            visStart={visStart}
+            visEnd={visEnd}
+            gain={waveGain}
+            trackWidth={trackWidth}
+            laneHeight={laneHeight}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <svg
-      className="pointer-events-none absolute inset-0 h-full w-full"
-      viewBox="0 0 1000 100"
-      preserveAspectRatio="none"
-      aria-hidden
-    >
-      <path d={drawn} fill="var(--color-ink-dim)" opacity="0.55" />
-    </svg>
+    <div className="pointer-events-none absolute inset-0" aria-hidden>
+      <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
+      <WaveLaneCanvas
+        overviewHeights={monoH ?? []}
+        overviewSpanEnd={overviewSpanEnd}
+        pcm={pcm}
+        channelIndex={0}
+        visStart={visStart}
+        visEnd={visEnd}
+        gain={waveGain}
+        trackWidth={trackWidth}
+        laneHeight={laneHeight}
+      />
+    </div>
   )
 })
 

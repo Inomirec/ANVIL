@@ -52,9 +52,9 @@ import {
   trackAudible,
   trackColor,
   useCompose,
-  WAVE_FLOOR_MAX,
-  WAVE_FLOOR_MIN,
-  waveHeight,
+  WAVE_GAIN_DB_MAX,
+  WAVE_GAIN_DB_MIN,
+  WAVE_GAIN_DB_STEP,
   withGroups,
 } from '../composeStore'
 import { useStore } from '../store'
@@ -235,7 +235,7 @@ export function ComposeTimeline({
   const headWidth = useCompose((state) => state.headWidth)
   const setHeadWidth = useCompose((state) => state.setHeadWidth)
   const heightFor = (track: ComposeTrack) => heightOf(track, compact)
-  const waveFloor = useCompose((state) => state.waveFloor)
+  const waveGainDb = useCompose((state) => state.waveGainDb)
 
   const [dropAt, setDropAt] = useState<number | null>(null)
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null)
@@ -1129,19 +1129,24 @@ export function ComposeTimeline({
         }
       }
 
-      // Ctrl+↑ (или Shift+↑) — волна крупнее (видны тихие места), ↓ — мельче
-      // (видны только громкие). Шаг — 6 дБ, вдвое по громкости. Shift — потому
-      // что так же Shift+←/→ ходят по склейкам: его и пробуют первым.
+      // Shift+↑/↓ или Ctrl+↑/↓ — вертикальный масштаб звуковой волны.
       if (
         (event.ctrlKey || event.metaKey || event.shiftKey) &&
         (event.key === 'ArrowUp' || event.key === 'ArrowDown')
       ) {
         event.preventDefault()
         const state = useCompose.getState()
-        const next = state.waveFloor + (event.key === 'ArrowUp' ? -6 : 6)
-        state.setWaveFloor(next)
-        const shown = Math.min(WAVE_FLOOR_MAX, Math.max(WAVE_FLOOR_MIN, next))
-        toast(`Волна звука: видно всё громче ${String(shown).replace('-', '−')} дБ`, 'info', 'wave-floor')
+        const next = Math.min(
+          WAVE_GAIN_DB_MAX,
+          Math.max(
+            WAVE_GAIN_DB_MIN,
+            state.waveGainDb + (event.key === 'ArrowUp' ? WAVE_GAIN_DB_STEP : -WAVE_GAIN_DB_STEP),
+          ),
+        )
+        state.setWaveGainDb(next)
+        const mult = Math.pow(10, next / 20)
+        const label = mult >= 1 ? `×${Math.round(mult * 10) / 10}` : `${Math.round(mult * 100)}%`
+        toast(`Масштаб волны: ${label}`, 'info', 'wave-floor')
         return
       }
 
@@ -2392,7 +2397,9 @@ export function ComposeTimeline({
                     style={{ width: (recording.live.peaks.length / PEAKS_PER_SECOND) * scale }}
                   >
                     <WaveShape
-                      heights={recording.live.peaks.map((value) => waveHeight(value, waveFloor))}
+                      heights={recording.live.peaks.map((value) =>
+                        Math.min(1, Math.max(0, value * Math.pow(10, waveGainDb / 20))),
+                      )}
                       className="fill-danger/70"
                     />
                   </div>

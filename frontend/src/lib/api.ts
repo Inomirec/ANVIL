@@ -235,6 +235,55 @@ export const api = {
         (normalize ? '&normalize=1' : ''),
       signal ? { signal } : undefined,
     ),
+  /** Бинарная PCM-плитка (int16le) для мгновенной и плавной отрисовки волны на любом зуме. */
+  waveformPcm: async (
+    path: string,
+    start: number,
+    duration: number,
+    rate: number,
+    stereo = false,
+    track = 0,
+    normalize = false,
+    signal?: AbortSignal,
+  ): Promise<{
+    samples: Int16Array
+    rate: number
+    channels: number
+    scale: number
+    start: number
+    end: number
+  }> => {
+    const url =
+      `/api/library/waveform/pcm?path=${encodeURIComponent(path)}` +
+      `&start=${start.toFixed(6)}&duration=${duration.toFixed(6)}` +
+      `&rate=${Math.round(rate)}` +
+      (stereo ? '&stereo=1' : '') +
+      (track > 0 ? `&track=${track}` : '') +
+      (normalize ? '&normalize=1' : '')
+    const response = await fetch(url, signal ? { signal } : undefined)
+    if (!response.ok) {
+      throw new ApiError(`Ошибка ${response.status}`, response.status)
+    }
+    const buf = await response.arrayBuffer()
+    const outRate = Number(response.headers.get('X-Wave-Rate')) || rate
+    const channels = Number(response.headers.get('X-Wave-Channels')) || (stereo ? 2 : 1)
+    const scale = Number(response.headers.get('X-Wave-Scale')) || 1
+    const actualStart = Number(response.headers.get('X-Wave-Start'))
+    const actualEnd = Number(response.headers.get('X-Wave-End'))
+    const alignedBytes = buf.byteLength - (buf.byteLength % 2)
+    const samples = new Int16Array(buf, 0, alignedBytes / 2)
+    const frames = Math.floor(samples.length / Math.max(1, channels))
+    const safeStart = Number.isFinite(actualStart) ? actualStart : start
+    const safeEnd = Number.isFinite(actualEnd) && actualEnd >= safeStart ? actualEnd : safeStart + frames / outRate
+    return {
+      samples,
+      rate: outRate,
+      channels,
+      scale: Number.isFinite(scale) && scale > 0 ? scale : 1,
+      start: safeStart,
+      end: safeEnd,
+    }
+  },
   filmstrip: (path: string, frames?: number, height?: number) =>
     request<FilmstripInfo>(
       `/api/library/filmstrip?path=${encodeURIComponent(path)}${frames ? `&frames=${frames}` : ''}${height ? `&height=${height}` : ''}`,

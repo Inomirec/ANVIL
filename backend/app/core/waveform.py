@@ -958,10 +958,13 @@ async def _decode(
 
 
 #: Ограничиваем параллельные детальные запросы, чтобы быстрый зум не плодил десятки ffmpeg.
-_detail_gate = asyncio.Semaphore(3)
+_detail_gate = asyncio.Semaphore(4)
 #: Компактный кэш недавних детальных участков в памяти (убирает повторные чтения при зуме/прокрутке).
 _detail_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 _DETAIL_CACHE_MAX = 96
+#: Кэш бинарных PCM-плиток (int16le) в памяти — короткий файл целиком или 8/30-секундные плитки.
+_pcm_cache: OrderedDict[tuple[Any, ...], tuple[bytes, int, int, float, float, float]] = OrderedDict()
+_PCM_CACHE_MAX = 24
 
 
 def _pack_signed_channel(
@@ -1124,4 +1127,99 @@ async def detail(
     _detail_cache[cache_key] = result
     if len(_detail_cache) > _DETAIL_CACHE_MAX:
         _detail_cache.popitem(last=False)
+    return result
+
+
+async def pcm_chunk(
+    source: Path,
+    start: float,
+    duration: float,
+    rate: int = 44100,
+    stereo: bool = False,
+    track: int = 0,
+    normalize: bool = False,
+) -> tuple[bytes, int, int, float, float, float]:
+    """Возвращает бинарный отрезок ``[start, start + duration]`` в формате ``s16le``.
+
+    Используется плиточным движком волны на клиенте: короткие файлы (до 25 с)
+    приходят одной плиткой целиком в 44.1 кГц, а длинные — выровненными
+    плитками по 8 с (44.1 кГц) или 30 с (8 кГц) с предзагрузкой соседей.
+    """
+    t0 = max(0.0, float(start))
+    out_rate = 44100 if int(rate) >= 20000 else 8000
+    max_dur = 30.0 if out_rate <= 8000 else 25.0
+    dur = max(0.05, min(float(duration), max_dur))
+    trk = max(0, min(int(track), 31))
+
+    try:
+        st = source.stat()
+        sig = f"{source}|{st.st_mtime_ns}|{st.st_size}"
+    except OSError:
+        sig = str(source)
+
+    cached_master = _load_master(_master_path(source, trk))
+    want_stereo = bool(stereo)
+    if want_stereo and cached_master is not None and cached_master.channels < 2:
+        want_stereo = False
+
+    ch = 2 if want_stereo else 1
+    if cached_master is not None and cached_master.duration > 0 and t0 >= cached_master.duration:
+        return b"", out_rate, ch, 1.0, t0, t0
+
+    norm_scale = 1.0
+    if normalize and cached_master is not None and cached_master.peaks:
+        loudest = max(cached_master.peaks, default=0)
+        if loudest > 0:
+            norm_scale = min(16.0, 32768.0 / loudest)
+
+    cache_key = (sig, trk, want_stereo, normalize, round(norm_scale, 3), round(t0, 4), round(dur, 4), out_rate)
+    hit = _pcm_cache.get(cache_key)
+    if hit is not None:
+        _pcm_cache.move_to_end(cache_key)
+        return hit
+
+    pre = min(t0, 0.25)
+    fast_seek = max(0.0, t0 - pre)
+
+    args = [binaries.ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if fast_seek > 1e-4:
+        args += ["-ss", f"{fast_seek:.6f}"]
+    args += ["-i", str(source)]
+    if pre > 1e-4:
+        args += ["-ss", f"{pre:.6f}"]
+    args += [
+        "-t", f"{dur + 0.02:.6f}",
+        "-vn", "-sn", "-dn",
+        "-map", f"0:a:{trk}",
+        "-ac", str(ch),
+        "-ar", str(out_rate),
+        "-f", "s16le",
+        "-",
+    ]
+
+    async with _detail_gate:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            limit=8 * 1024 * 1024,
+            creationflags=binaries.CREATE_NO_WINDOW,
+            env=binaries.subprocess_env(),
+        )
+        assert process.stdout is not None
+        raw = await process.stdout.read()
+        await process.wait()
+
+    frame_bytes = 2 * ch
+    expected_frames = max(1, int(round(dur * out_rate)))
+    usable = min(len(raw), expected_frames * frame_bytes)
+    usable = (usable // frame_bytes) * frame_bytes
+    payload = raw[:usable]
+    n_frames = usable // frame_bytes
+    actual_end = t0 + (n_frames / out_rate)
+
+    result = (payload, out_rate, ch, norm_scale, t0, actual_end)
+    _pcm_cache[cache_key] = result
+    if len(_pcm_cache) > _PCM_CACHE_MAX:
+        _pcm_cache.popitem(last=False)
     return result

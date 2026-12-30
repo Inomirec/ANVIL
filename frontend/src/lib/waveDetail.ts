@@ -1,71 +1,172 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
-import type { WaveformDetail } from './types'
 
 /**
- * Детальная и обзорная звуковая волна для таймлайнов «Обработки» и «Монтажа».
+ * Бинарный плиточный движок звуковой волны для «Обработки» и «Монтажа».
  *
- * Рисуется только плавными векторными контурами (без квадратных столбцов):
- *  - обзор и средний зум — гладкий заполненный силуэт с чётким контуром 1 px;
- *  - крупный зум — тонкая чёткая осциллограмма верхних и нижних пиков;
- *  - предельный зум — плавная непрерывная кривая живых звуковых колебаний.
+ * Как устроен:
+ *  - короткие файлы (до 25 с) грузятся ОДНОЙ бинарной плиткой 44.1 кГц целиком —
+ *    после этого любой зум, прокрутка и воспроизведение работают без единого
+ *    повторного запроса и без миганий;
+ *  - длинные файлы используют фиксированные выровненные плитки:
+ *      · уровень 44.1 кГц по 8 с (для крупного и предельного зума);
+ *      · уровень 8 кГц по 30 с (для среднего зума и мгновенной страховки);
+ *    соседние плитки предзагружаются заранее, как только окно приближается к
+ *    краю текущей плитки;
+ *  - все режимы рисуются на одном `<canvas>` плавными векторными контурами:
+ *      · обзор / средний зум — гладкий заполненный силуэт с чётким контуром;
+ *      · крупный зум — тонкая чёткая осциллограмма верхних и нижних пиков;
+ *      · предельный зум — плавная непрерывная кривая живых звуковых колебаний.
  */
 
-const detailCache = new Map<string, WaveformDetail>()
-const CACHE_LIMIT = 96
+export interface PcmTile {
+  samples: Int16Array
+  rate: number
+  channels: number
+  scale: number
+  start: number
+  end: number
+  frames: number
+}
+
+export interface WavePcmState {
+  hi: PcmTile[]
+  mid: PcmTile[]
+  channels: number
+}
+
+const WHOLE_FILE_MAX_SEC = 25
+const HI_RATE = 44100
+const HI_TILE_SEC = 8
+const MID_RATE = 8000
+const MID_TILE_SEC = 30
+const TILE_CACHE_LIMIT = 36
+
+const tileCache = new Map<string, PcmTile>()
+const inFlight = new Map<string, Promise<PcmTile | null>>()
+const listeners = new Map<string, Set<() => void>>()
+let cacheEpoch = 0
+
+function notifySource(sourceKey: string) {
+  const set = listeners.get(sourceKey)
+  if (!set) return
+  for (const fn of set) fn()
+}
+
+function putTile(key: string, tile: PcmTile) {
+  tileCache.delete(key)
+  tileCache.set(key, tile)
+  if (tileCache.size > TILE_CACHE_LIMIT) {
+    const oldest = tileCache.keys().next().value
+    if (oldest !== undefined) tileCache.delete(oldest)
+  }
+}
 
 export function invalidateWaveDetail(path: string) {
-  for (const key of [...detailCache.keys()]) {
-    if (key.startsWith(`${path}|`)) detailCache.delete(key)
+  const prefix = `${path}|`
+  for (const key of [...tileCache.keys()]) {
+    if (key.startsWith(prefix)) tileCache.delete(key)
+  }
+  for (const key of [...inFlight.keys()]) {
+    if (key.startsWith(prefix)) inFlight.delete(key)
+  }
+  cacheEpoch += 1
+  for (const [sourceKey, set] of listeners.entries()) {
+    if (sourceKey.startsWith(prefix)) {
+      for (const fn of set) fn()
+    }
   }
 }
 
-function putCache(key: string, value: WaveformDetail) {
-  detailCache.delete(key)
-  detailCache.set(key, value)
-  if (detailCache.size > CACHE_LIMIT) {
-    const oldest = detailCache.keys().next().value
-    if (oldest !== undefined) detailCache.delete(oldest)
-  }
+function makeSourceKey(path: string, track: number, stereo: boolean, normalize: boolean): string {
+  return `${path}|${track}|${stereo ? 1 : 0}|${normalize ? 1 : 0}`
 }
 
-/** Округляет размер окна до ближайшего удобного шага 1 / 1.5 / 2 / 3 / 5 / 7.5. */
-function quantizeSpan(span: number): number {
-  const clamped = Math.max(0.01, Math.min(span, 14))
-  const exp = Math.pow(10, Math.floor(Math.log10(clamped)))
-  const norm = clamped / exp
-  const step =
-    norm <= 1.05 ? 1 : norm <= 1.55 ? 1.5 : norm <= 2.1 ? 2 : norm <= 3.1 ? 3 : norm <= 5.2 ? 5 : norm <= 7.6 ? 7.5 : 10
-  return step * exp
+function makeTileKey(sourceKey: string, rate: number, startSec: number, durSec: number): string {
+  return `${sourceKey}|${rate}|${startSec.toFixed(3)}|${durSec.toFixed(3)}`
 }
 
-/** Достаточно ли уже загруженного среза для текущего окна и масштаба. */
-function coversWindow(
-  slice: WaveformDetail | null,
-  reqStart: number,
-  reqEnd: number,
-  targetCols: number,
+function ensureTile(
+  path: string,
+  sourceKey: string,
+  startSec: number,
+  durSec: number,
+  rate: number,
   stereo: boolean,
-): boolean {
-  if (!slice) return false
-  if (stereo && slice.channels < 2 && !slice.samples && !slice.minmax) return false
-  const sliceSpan = slice.end - slice.start
-  const reqSpan = reqEnd - reqStart
-  if (sliceSpan <= 0 || reqSpan <= 0) return false
-  if (slice.start > reqStart + 1e-4 || slice.end < reqEnd - 1e-4) return false
-  const data = slice.left ?? slice.samples ?? slice.minmax ?? []
-  if (!data.length) return false
-  if (slice.mode === 'line') {
-    if (reqSpan <= 0.5 && slice.rate < 44100) return false
-    if (reqSpan <= 2.0 && slice.rate < 22050) return false
-    return true
+  track: number,
+  normalize: boolean,
+) {
+  const key = makeTileKey(sourceKey, rate, startSec, durSec)
+  const hit = tileCache.get(key)
+  if (hit) {
+    // Обновляем LRU-позицию.
+    tileCache.delete(key)
+    tileCache.set(key, hit)
+    return
   }
-  const pairs = data.length / 2
-  const visiblePairs = pairs * (reqSpan / sliceSpan)
-  return visiblePairs >= targetCols * 0.78
+  if (inFlight.has(key)) return
+
+  const epochAtStart = cacheEpoch
+  const promise = api
+    .waveformPcm(path, startSec, durSec, rate, stereo, track, normalize)
+    .then((data) => {
+      const frames = Math.floor(data.samples.length / Math.max(1, data.channels))
+      const tile: PcmTile = {
+        samples: data.samples,
+        rate: data.rate,
+        channels: data.channels,
+        scale: data.scale,
+        start: data.start,
+        end: data.end,
+        frames,
+      }
+      if (epochAtStart === cacheEpoch) {
+        putTile(key, tile)
+        notifySource(sourceKey)
+      }
+      return tile
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlight.get(key) === promise) inFlight.delete(key)
+    })
+
+  inFlight.set(key, promise)
 }
 
-export function useWaveDetail({
+function collectTiles(sourceKey: string, visStart: number, visEnd: number): WavePcmState | null {
+  const hiPrefix = `${sourceKey}|${HI_RATE}|`
+  const midPrefix = `${sourceKey}|${MID_RATE}|`
+  const hi: PcmTile[] = []
+  const mid: PcmTile[] = []
+  let channels = 0
+
+  for (const [key, tile] of tileCache.entries()) {
+    if (tile.frames <= 0) continue
+    if (tile.end <= visStart - 0.01 || tile.start >= visEnd + 0.01) continue
+    if (key.startsWith(hiPrefix)) {
+      hi.push(tile)
+      if (tile.channels > channels) channels = tile.channels
+    } else if (key.startsWith(midPrefix)) {
+      mid.push(tile)
+      if (tile.channels > channels) channels = tile.channels
+    }
+  }
+
+  if (!hi.length && !mid.length) return null
+  if (hi.length > 1) hi.sort((a, b) => a.start - b.start)
+  if (mid.length > 1) mid.sort((a, b) => a.start - b.start)
+  return { hi, mid, channels }
+}
+
+/**
+ * Подписка на бинарные PCM-плитки для видимого отрезка `[sourceStart, sourceEnd]`.
+ *
+ * Не использует debounce и не отменяет загрузку фиксированных плиток при
+ * плавном движении воспроизведения или прокрутке — поэтому на экране никогда
+ * не возникает обрезанных половин и «светофора».
+ */
+export function useWavePcm({
   path,
   enabled,
   sourceStart,
@@ -79,167 +180,268 @@ export function useWaveDetail({
 }: {
   path: string
   enabled: boolean
-  /** Начало видимого куска в секундах исходного файла. */
   sourceStart: number
-  /** Конец видимого куска в секундах исходного файла. */
   sourceEnd: number
-  /** Общая длительность файла (0 — неизвестна). */
   sourceDuration: number
-  /** Ширина видимого участка волны в CSS-пикселях. */
   pixelWidth: number
-  /** Сколько точек в секунду есть в обзорной карте волны. */
   overviewBucketsPerSec: number
   stereo?: boolean
   track?: number
   normalize?: boolean
-}): WaveformDetail | null {
+}): WavePcmState | null {
   const span = Math.max(0, sourceEnd - sourceStart)
   const clampedPx = Math.min(2600, Math.max(0, pixelWidth))
   const pxPerSec = span > 1e-6 ? clampedPx / span : 0
-  const needDetail =
+  const shortWholeFile = sourceDuration > 0 && sourceDuration <= WHOLE_FILE_MAX_SEC
+
+  const wantPcm =
     enabled &&
     Boolean(path) &&
     span > 1e-4 &&
-    span <= 14.0 &&
-    clampedPx >= 32 &&
-    pxPerSec > Math.max(overviewBucketsPerSec * 0.9, 30)
+    clampedPx >= 24 &&
+    (shortWholeFile
+      ? pxPerSec > Math.max(overviewBucketsPerSec * 0.75, 22) || span <= 16
+      : span <= 22.0 && pxPerSec > Math.max(overviewBucketsPerSec * 0.85, 24))
 
-  const [slice, setSlice] = useState<WaveformDetail | null>(null)
-  const sliceRef = useRef<WaveformDetail | null>(null)
-  sliceRef.current = slice
-  const sourceKeyRef = useRef('')
-
-  const sourceKey = `${path}|${track}|${stereo ? 1 : 0}|${normalize ? 1 : 0}`
-  if (sourceKeyRef.current !== sourceKey) {
-    sourceKeyRef.current = sourceKey
-    if (sliceRef.current !== null) {
-      sliceRef.current = null
-      setSlice(null)
-    }
-  }
+  const sourceKey = makeSourceKey(path, track, stereo, normalize)
+  const [rev, setRev] = useState(0)
 
   useEffect(() => {
-    if (!needDetail) return
+    if (!enabled || !path) return
+    let set = listeners.get(sourceKey)
+    if (!set) {
+      set = new Set()
+      listeners.set(sourceKey, set)
+    }
+    const bump = () => setRev((value) => value + 1)
+    set.add(bump)
+    return () => {
+      const current = listeners.get(sourceKey)
+      if (!current) return
+      current.delete(bump)
+      if (current.size === 0) listeners.delete(sourceKey)
+    }
+  }, [enabled, path, sourceKey])
 
+  useEffect(() => {
+    if (!wantPcm) return
     const reqStart = Math.max(0, sourceStart)
     const maxEnd = sourceDuration > 0 ? sourceDuration : sourceEnd
     const reqEnd = Math.min(maxEnd, Math.max(reqStart + 0.002, sourceEnd))
-    const reqSpan = reqEnd - reqStart
-    if (reqSpan <= 1e-4) return
+    if (reqEnd <= reqStart + 1e-4) return
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const targetCols = Math.min(2400, Math.max(240, Math.round(clampedPx * dpr)))
-
-    if (coversWindow(sliceRef.current, reqStart, reqEnd, targetCols, stereo)) return
-
-    // Умеренный запас по краям (~1.35× экрана), чтобы не размазывать разрешение по 6 экранам.
-    const qSpan = quantizeSpan(Math.min(14.5, reqSpan * 1.35))
-    const grid = Math.max(0.002, qSpan * 0.2)
-    const center = (reqStart + reqEnd) / 2
-    let fetchStart = Math.max(0, Math.floor((center - qSpan / 2) / grid) * grid)
-    let fetchEnd = Math.min(maxEnd, fetchStart + qSpan)
-    if (fetchEnd - fetchStart < reqSpan && fetchStart > 0) {
-      fetchStart = Math.max(0, fetchEnd - qSpan)
-    }
-    if (fetchEnd <= fetchStart + 0.001) return
-
-    const fetchCols = Math.min(4000, Math.max(480, Math.round(targetCols * ((fetchEnd - fetchStart) / reqSpan))))
-    const cacheKey = `${sourceKey}|${fetchStart.toFixed(4)}|${fetchEnd.toFixed(4)}|${fetchCols}`
-    const cached = detailCache.get(cacheKey)
-    if (cached) {
-      setSlice(cached)
+    if (shortWholeFile) {
+      ensureTile(path, sourceKey, 0, Math.max(0.1, sourceDuration), HI_RATE, stereo, track, normalize)
       return
     }
 
-    const controller = new AbortController()
-    let alive = true
-    const timer = window.setTimeout(() => {
-      void api
-        .waveformDetail(path, fetchStart, fetchEnd, fetchCols, stereo, track, normalize, controller.signal)
-        .then((data) => {
-          if (!alive) return
-          putCache(cacheKey, data)
-          setSlice(data)
-        })
-        .catch(() => {
-          // Отменённый или неудачный запрос — остаёмся на предыдущем срезе/обзоре.
-        })
-    }, 28)
+    const wantHi = span <= 2.8 || pxPerSec >= 350
+    const rate = wantHi ? HI_RATE : MID_RATE
+    const tileDur = wantHi ? HI_TILE_SEC : MID_TILE_SEC
 
-    return () => {
-      alive = false
-      window.clearTimeout(timer)
-      controller.abort()
+    const idx0 = Math.max(0, Math.floor(reqStart / tileDur))
+    const idx1 = Math.min(idx0 + 2, Math.max(idx0, Math.floor(Math.max(0, reqEnd - 1e-5) / tileDur)))
+
+    for (let idx = idx0; idx <= idx1; idx++) {
+      const tStart = idx * tileDur
+      if (sourceDuration > 0 && tStart >= sourceDuration - 0.005) break
+      const dur = sourceDuration > 0 ? Math.min(tileDur, Math.max(0.05, sourceDuration - tStart)) : tileDur
+      ensureTile(path, sourceKey, tStart, dur, rate, stereo, track, normalize)
     }
-  }, [needDetail, path, sourceKey, sourceStart, sourceEnd, sourceDuration, clampedPx, stereo, track, normalize])
 
-  if (!needDetail || !slice) return null
-  if (slice.end <= sourceStart || slice.start >= sourceEnd) return null
-  return slice
+    // Предзагрузка соседних плиток, когда окно подходит ближе 45% к границе —
+    // при воспроизведении и прокрутке следующая плитка всегда уже лежит в памяти.
+    const nextIdx = idx1 + 1
+    const nextStart = nextIdx * tileDur
+    if (
+      reqEnd >= nextStart - tileDur * 0.45 &&
+      (sourceDuration <= 0 || nextStart < sourceDuration - 0.01)
+    ) {
+      const dur = sourceDuration > 0 ? Math.min(tileDur, Math.max(0.05, sourceDuration - nextStart)) : tileDur
+      ensureTile(path, sourceKey, nextStart, dur, rate, stereo, track, normalize)
+    }
+    if (idx0 > 0 && reqStart <= idx0 * tileDur + tileDur * 0.45) {
+      const prevStart = (idx0 - 1) * tileDur
+      ensureTile(path, sourceKey, prevStart, tileDur, rate, stereo, track, normalize)
+    }
+  }, [
+    wantPcm,
+    shortWholeFile,
+    path,
+    sourceKey,
+    sourceStart,
+    sourceEnd,
+    sourceDuration,
+    span,
+    pxPerSec,
+    stereo,
+    track,
+    normalize,
+  ])
+
+  return useMemo(() => {
+    if (!wantPcm) return null
+    return collectTiles(sourceKey, sourceStart, sourceEnd)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantPcm, sourceKey, sourceStart, sourceEnd, rev])
+}
+
+/** Находит лучшую загруженную плитку (сначала 44.1 кГц, потом 8 кГц) для момента `t`. */
+function findTileForTime(pcm: WavePcmState, t: number): PcmTile | null {
+  for (let i = 0; i < pcm.hi.length; i++) {
+    const tile = pcm.hi[i]
+    const eps = 1.5 / tile.rate
+    if (t >= tile.start - eps && t <= tile.end + eps) return tile
+  }
+  for (let i = 0; i < pcm.mid.length; i++) {
+    const tile = pcm.mid[i]
+    const eps = 1.5 / tile.rate
+    if (t >= tile.start - eps && t <= tile.end + eps) return tile
+  }
+  return null
+}
+
+/** Читает один сэмпл канала `channelIndex` (0 или 1) с учётом `scale` плитки. */
+function sampleAt(tile: PcmTile, frameIdx: number, channelIndex: 0 | 1): number {
+  const clamped = frameIdx < 0 ? 0 : frameIdx >= tile.frames ? tile.frames - 1 : frameIdx
+  if (tile.channels >= 2) {
+    return (tile.samples[clamped * 2 + (channelIndex === 1 ? 1 : 0)] / 32768) * tile.scale
+  }
+  return (tile.samples[clamped] / 32768) * tile.scale
+}
+
+/** Вычисляет минимум и максимум PCM-сэмплов в интервале `[tA, tB]` across покрывающих плиток. */
+function rangeMinMax(
+  pcm: WavePcmState,
+  tA: number,
+  tB: number,
+  channelIndex: 0 | 1,
+): [number, number] | null {
+  const collectFrom = (tiles: PcmTile[]): [number, number] | null => {
+    let lo = Infinity
+    let hi = -Infinity
+    let hit = false
+    for (let k = 0; k < tiles.length; k++) {
+      const tile = tiles[k]
+      const eps = 1.5 / tile.rate
+      if (tB < tile.start - eps || tA > tile.end + eps) continue
+      const f0 = Math.max(0, Math.floor((tA - tile.start) * tile.rate) - 1)
+      const f1 = Math.min(tile.frames - 1, Math.ceil((tB - tile.start) * tile.rate))
+      if (f1 < f0) continue
+      const samples = tile.samples
+      const stride = tile.channels >= 2 ? 2 : 1
+      const offset = tile.channels >= 2 && channelIndex === 1 ? 1 : 0
+      const mult = tile.scale / 32768
+      let rawLo = 32767
+      let rawHi = -32768
+      for (let f = f0; f <= f1; f++) {
+        const v = samples[f * stride + offset]
+        if (v < rawLo) rawLo = v
+        if (v > rawHi) rawHi = v
+      }
+      const sLo = rawLo * mult
+      const sHi = rawHi * mult
+      if (sLo < lo) lo = sLo
+      if (sHi > hi) hi = sHi
+      hit = true
+    }
+    return hit ? [lo, hi] : null
+  }
+
+  return collectFrom(pcm.hi) ?? collectFrom(pcm.mid)
 }
 
 /**
- * Рисует гладкий векторный обзорный силуэт волны (без квадратных столбцов).
+ * Рисует гладкий векторный обзорный силуэт для временного окна `[visStart, visEnd]`
+ * (при необходимости обрезанный до пиксельной области `[clipX0, clipX1]`).
  */
-export function drawOverviewWave(
+function drawOverviewSegment(
   ctx: CanvasRenderingContext2D,
   cw: number,
   ch: number,
   heights: number[],
-  fromPx: number,
-  drawW: number,
-  boxWidth: number,
-  options: { color: string; alpha: number; dpr?: number },
+  spanStart: number,
+  spanEnd: number,
+  visStart: number,
+  visEnd: number,
+  options: {
+    color: string
+    alpha: number
+    reverse?: boolean
+    dpr: number
+    clipX0?: number
+    clipX1?: number
+  },
 ): void {
   const n = heights.length
-  if (!n || cw <= 0 || ch <= 0 || boxWidth <= 0 || drawW <= 0) return
+  const ovSpan = spanEnd - spanStart
+  const visSpan = visEnd - visStart
+  if (!n || ovSpan <= 1e-6 || visSpan <= 1e-6 || cw <= 0 || ch <= 0) return
+
+  const ovFrom = Math.max(visStart, spanStart)
+  const ovTo = Math.min(visEnd, spanEnd)
+  if (ovTo <= ovFrom + 1e-6) return
 
   const mid = ch / 2
   const maxAmp = ch * 0.46
-  const dpr = options.dpr ?? 1
+  const dpr = options.dpr
+  const reverse = Boolean(options.reverse)
+  const toX = (t: number) => {
+    const share = (t - visStart) / visSpan
+    return (reverse ? 1 - share : share) * cw
+  }
 
-  const iStart = Math.max(0, Math.floor((fromPx / boxWidth) * n) - 1)
-  const iEnd = Math.min(n - 1, Math.ceil(((fromPx + drawW) / boxWidth) * n) + 1)
+  const iStart = Math.max(0, Math.floor(((ovFrom - spanStart) / ovSpan) * n) - 1)
+  const iEnd = Math.min(n - 1, Math.ceil(((ovTo - spanStart) / ovSpan) * n) + 1)
   const bucketCount = iEnd - iStart + 1
   if (bucketCount < 1) return
 
+  const cssW = cw / Math.max(0.5, dpr)
   let xs: Float32Array
   let topY: Float32Array
   let botY: Float32Array
   let count: number
 
-  if (bucketCount <= Math.round(drawW)) {
-    // Отсчётов меньше, чем пикселей: соединяем вершины напрямую от отсчёта к отсчёту,
-    // без плоских «ступенек» и квадратных полок.
+  if (bucketCount <= Math.round(cssW)) {
     count = bucketCount
     xs = new Float32Array(count)
     topY = new Float32Array(count)
     botY = new Float32Array(count)
     for (let k = 0; k < count; k++) {
       const idx = iStart + k
-      const px = ((idx + 0.5) / n) * boxWidth
-      xs[k] = ((px - fromPx) / drawW) * cw
+      const t = spanStart + ((idx + 0.5) / n) * ovSpan
+      xs[k] = toX(t)
       const amp = Math.max(heights[idx] * maxAmp, 0.45 * dpr)
       topY[k] = mid - amp
       botY[k] = mid + amp
     }
+    if (reverse && count > 1) {
+      xs.reverse()
+      topY.reverse()
+      botY.reverse()
+    }
   } else {
-    // Отсчётов больше, чем пикселей: берём максимум на каждый 1 CSS-пиксель.
-    count = Math.min(cw, Math.max(2, Math.round(drawW)))
+    const pxA = Math.min(toX(ovFrom), toX(ovTo))
+    const pxB = Math.max(toX(ovFrom), toX(ovTo))
+    const segPx = Math.max(1, pxB - pxA)
+    count = Math.min(cw, Math.max(2, Math.round(segPx / Math.max(0.5, dpr))))
     xs = new Float32Array(count)
     topY = new Float32Array(count)
     botY = new Float32Array(count)
-    const xStep = count > 1 ? cw / (count - 1) : 0
     for (let col = 0; col < count; col++) {
-      const px0 = fromPx + (col / count) * drawW
-      const px1 = fromPx + ((col + 1) / count) * drawW
-      const i0 = Math.max(0, Math.min(n - 1, Math.floor((px0 / boxWidth) * n)))
-      const i1 = Math.max(i0, Math.min(n - 1, Math.floor((px1 / boxWidth) * n)))
+      const x0 = pxA + (col / count) * segPx
+      const x1 = pxA + ((col + 1) / count) * segPx
+      const s0 = x0 / cw
+      const s1 = x1 / cw
+      const tA = reverse ? visEnd - s1 * visSpan : visStart + s0 * visSpan
+      const tB = reverse ? visEnd - s0 * visSpan : visStart + s1 * visSpan
+      const b0 = Math.max(0, Math.min(n - 1, Math.floor(((tA - spanStart) / ovSpan) * n)))
+      const b1 = Math.max(b0, Math.min(n - 1, Math.floor(((tB - spanStart) / ovSpan) * n)))
       let peak = 0
-      for (let i = i0; i <= i1; i++) {
-        if (heights[i] > peak) peak = heights[i]
+      for (let b = b0; b <= b1; b++) {
+        if (heights[b] > peak) peak = heights[b]
       }
-      xs[col] = col * xStep
+      xs[col] = (x0 + x1) * 0.5
       const amp = Math.max(peak * maxAmp, 0.45 * dpr)
       topY[col] = mid - amp
       botY[col] = mid + amp
@@ -247,6 +449,11 @@ export function drawOverviewWave(
   }
 
   ctx.save()
+  if (options.clipX0 !== undefined && options.clipX1 !== undefined) {
+    ctx.beginPath()
+    ctx.rect(options.clipX0, 0, Math.max(0, options.clipX1 - options.clipX0), ch)
+    ctx.clip()
+  }
   ctx.fillStyle = options.color
   ctx.strokeStyle = options.color
   ctx.lineJoin = 'round'
@@ -271,102 +478,163 @@ export function drawOverviewWave(
 }
 
 /**
- * Рисует знаковую звуковую волну (режим `line` или `minmax`) на холсте `<canvas>`.
+ * Единая функция отрисовки одного канала звуковой волны на `<canvas>`.
  *
- * `visStart`/`visEnd` — видимое время в секундах исходного файла для области `[0..cw]` холста.
- * Если `reverse = true`, ось времени зеркалится справа налево (для перевёрнутых клипов).
+ * Автоматически выбирает наилучшее разрешение из загруженных PCM-плиток,
+ * бесшовно сшивает границы соседних плиток и мгновенно подставляет гладкий
+ * обзорный силуэт на любом ещё не загруженном участке (экран никогда не
+ * обрезается наполовину и не мигает).
  */
-export function drawSignedWave(
+export function drawWaveChannel(
   ctx: CanvasRenderingContext2D,
   cw: number,
   ch: number,
-  slice: WaveformDetail,
-  channelData: number[],
-  visStart: number,
-  visEnd: number,
-  options: {
+  params: {
+    overviewHeights?: number[] | null
+    overviewSpanStart: number
+    overviewSpanEnd: number
+    visStart: number
+    visEnd: number
+    pcm?: WavePcmState | null
+    channelIndex: 0 | 1
+    pcmGain: number
     color: string
     alpha: number
-    gain: number
     reverse?: boolean
     dpr?: number
   },
-): boolean {
-  const sliceSpan = slice.end - slice.start
+): void {
+  const {
+    overviewHeights,
+    overviewSpanStart,
+    overviewSpanEnd,
+    visStart,
+    visEnd,
+    pcm,
+    channelIndex,
+    pcmGain,
+    color,
+    alpha,
+    reverse = false,
+  } = params
   const visSpan = visEnd - visStart
-  if (!channelData.length || sliceSpan <= 0 || visSpan <= 0 || cw <= 0 || ch <= 0) return false
+  if (visSpan <= 1e-6 || cw <= 0 || ch <= 0) return
 
+  const dpr = Math.max(0.5, params.dpr ?? 1)
+  const cssW = cw / dpr
   const mid = ch / 2
   const maxAmp = ch * 0.46
-  const gain = Math.max(0, options.gain)
-  const dpr = options.dpr ?? 1
-  const reverse = Boolean(options.reverse)
+  const gain = Math.max(0, pcmGain)
   const toX = (t: number) => {
     const share = (t - visStart) / visSpan
     return (reverse ? 1 - share : share) * cw
   }
   const toY = (val: number) => mid - Math.max(-1, Math.min(1, val * gain)) * maxAmp
 
-  ctx.save()
-  ctx.strokeStyle = options.color
-  ctx.fillStyle = options.color
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
-
-  if (slice.mode === 'line') {
-    const n = channelData.length
-    if (n < 2) {
-      ctx.restore()
-      return false
-    }
-    const i0 = Math.max(0, Math.floor(((visStart - slice.start) / sliceSpan) * (n - 1)) - 2)
-    const i1 = Math.min(n - 1, Math.ceil(((visEnd - slice.start) / sliceSpan) * (n - 1)) + 2)
-    const count = i1 - i0 + 1
-    if (count < 2) {
-      ctx.restore()
-      return false
-    }
-
-    const pxPerSample = Math.abs(toX(slice.start + sliceSpan / (n - 1)) - toX(slice.start))
-    ctx.globalAlpha = Math.min(1, options.alpha + 0.14)
-    ctx.lineWidth = Math.max(1, 1.15 * dpr)
-    ctx.beginPath()
-
-    if (pxPerSample >= 2.2) {
-      // Предельное приближение: плавная кривая через середины отрезков.
-      const xFirst = toX(slice.start + (i0 / (n - 1)) * sliceSpan)
-      const yFirst = toY(channelData[i0])
-      ctx.moveTo(xFirst, yFirst)
-      for (let i = i0; i < i1; i++) {
-        const xCurr = toX(slice.start + (i / (n - 1)) * sliceSpan)
-        const yCurr = toY(channelData[i])
-        const xNext = toX(slice.start + ((i + 1) / (n - 1)) * sliceSpan)
-        const yNext = toY(channelData[i + 1])
-        ctx.quadraticCurveTo(xCurr, yCurr, (xCurr + xNext) / 2, (yCurr + yNext) / 2)
-      }
-      ctx.lineTo(toX(slice.start + (i1 / (n - 1)) * sliceSpan), toY(channelData[i1]))
-    } else {
-      for (let i = i0; i <= i1; i++) {
-        const x = toX(slice.start + (i / (n - 1)) * sliceSpan)
-        const y = toY(channelData[i])
-        if (i === i0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
-      }
-    }
-    ctx.stroke()
-    ctx.restore()
-    return true
+  const drawFallback = (clipX0?: number, clipX1?: number) => {
+    if (!overviewHeights || !overviewHeights.length) return
+    drawOverviewSegment(ctx, cw, ch, overviewHeights, overviewSpanStart, overviewSpanEnd, visStart, visEnd, {
+      color,
+      alpha,
+      reverse,
+      dpr,
+      clipX0,
+      clipX1,
+    })
   }
 
-  // Режим `minmax`: строим плавный векторный контур или тонкую осциллограмму
-  // без единого квадратного `fillRect`.
-  const pairs = Math.floor(channelData.length / 2)
-  if (pairs < 1) {
-    ctx.restore()
-    return false
+  if (!pcm || (!pcm.hi.length && !pcm.mid.length)) {
+    drawFallback()
+    return
   }
 
-  const cols = Math.min(cw, 3600)
+  const bestRate = pcm.hi.length > 0 ? HI_RATE : MID_RATE
+  const samplesPerPx = (bestRate * visSpan) / Math.max(1, cssW)
+
+  // Режим 1 — предельное приближение: живая непрерывная кривая сэмплов.
+  if (samplesPerPx <= 1.8 && pcm.hi.length > 0) {
+    const pxPerSample = cw / Math.max(1, bestRate * visSpan)
+    const dt = 1 / HI_RATE
+    const tFirst = Math.max(0, visStart - dt * 2)
+    const tLast = visEnd + dt * 2
+    const sampleCount = Math.min(12000, Math.max(2, Math.ceil((tLast - tFirst) * HI_RATE) + 1))
+
+    // Собираем непрерывные сегменты, покрытые плитками 44.1 кГц, а непокрытые
+    // участки (если есть при мгновенном прыжке) мягко закрываем обзором.
+    const coveredRuns: Array<Array<{ x: number; y: number }>> = []
+    let currentRun: Array<{ x: number; y: number }> | null = null
+    const uncoveredPixelRuns: Array<[number, number]> = []
+    let uncovStartX: number | null = null
+
+    for (let i = 0; i < sampleCount; i++) {
+      const t = tFirst + i * dt
+      const tile = findTileForTime(pcm, t)
+      const x = toX(t)
+      if (tile && tile.rate >= HI_RATE) {
+        if (uncovStartX !== null) {
+          uncoveredPixelRuns.push([Math.min(uncovStartX, x), Math.max(uncovStartX, x)])
+          uncovStartX = null
+        }
+        const f = Math.round((t - tile.start) * tile.rate)
+        const y = toY(sampleAt(tile, f, channelIndex))
+        if (!currentRun) {
+          currentRun = []
+          coveredRuns.push(currentRun)
+        }
+        currentRun.push({ x, y })
+      } else {
+        if (currentRun) currentRun = null
+        if (uncovStartX === null) uncovStartX = x
+      }
+    }
+    if (uncovStartX !== null) {
+      const endX = toX(tLast)
+      uncoveredPixelRuns.push([Math.min(uncovStartX, endX), Math.max(uncovStartX, endX)])
+    }
+
+    for (const [x0, x1] of uncoveredPixelRuns) {
+      if (x1 - x0 >= 1) drawFallback(x0, x1)
+    }
+
+    if (coveredRuns.length > 0) {
+      ctx.save()
+      ctx.strokeStyle = color
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      ctx.globalAlpha = Math.min(1, alpha + 0.14)
+      ctx.lineWidth = Math.max(1, 1.15 * dpr)
+
+      for (const pts of coveredRuns) {
+        if (pts.length < 2) continue
+        ctx.beginPath()
+        if (pxPerSample >= 2.2) {
+          ctx.moveTo(pts[0].x, pts[0].y)
+          for (let i = 0; i < pts.length - 1; i++) {
+            const c = pts[i]
+            const next = pts[i + 1]
+            ctx.quadraticCurveTo(c.x, c.y, (c.x + next.x) * 0.5, (c.y + next.y) * 0.5)
+          }
+          const last = pts[pts.length - 1]
+          ctx.lineTo(last.x, last.y)
+        } else {
+          ctx.moveTo(pts[0].x, pts[0].y)
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(pts[i].x, pts[i].y)
+          }
+        }
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+    return
+  }
+
+  // Режимы 2 и 3 — поколоночные точные (min, max) напрямую из Int16Array.
+  const crispTrace = samplesPerPx <= 18
+  const cols = Math.min(
+    cw,
+    Math.max(2, Math.round(cssW * (crispTrace ? Math.min(dpr, 1.5) : 1))),
+  )
   const xs = new Float32Array(cols)
   const ysTop = new Float32Array(cols)
   const ysBot = new Float32Array(cols)
@@ -374,41 +642,49 @@ export function drawSignedWave(
   let validCount = 0
 
   for (let col = 0; col < cols; col++) {
-    const share0 = col / cols
-    const share1 = (col + 1) / cols
-    const tA = reverse ? visEnd - share1 * visSpan : visStart + share0 * visSpan
-    const tB = reverse ? visEnd - share0 * visSpan : visStart + share1 * visSpan
-    if (tB < slice.start || tA > slice.end) continue
-    const p0 = Math.max(0, Math.min(pairs - 1, Math.floor(((tA - slice.start) / sliceSpan) * pairs)))
-    const p1 = Math.max(p0, Math.min(pairs - 1, Math.floor(((tB - slice.start) / sliceSpan) * pairs)))
-    let lo = Infinity
-    let hi = -Infinity
-    for (let p = p0; p <= p1; p++) {
-      const mn = channelData[p * 2]
-      const mx = channelData[p * 2 + 1]
-      if (mn < lo) lo = mn
-      if (mx > hi) hi = mx
-    }
-    if (lo <= hi) {
-      xs[col] = ((col + 0.5) / cols) * cw
-      ysTop[col] = toY(hi)
-      ysBot[col] = toY(lo)
+    const s0 = col / cols
+    const s1 = (col + 1) / cols
+    const tA = reverse ? visEnd - s1 * visSpan : visStart + s0 * visSpan
+    const tB = reverse ? visEnd - s0 * visSpan : visStart + s1 * visSpan
+    const mm = rangeMinMax(pcm, tA, tB, channelIndex)
+    xs[col] = ((col + 0.5) / cols) * cw
+    if (mm) {
+      ysTop[col] = toY(mm[1])
+      ysBot[col] = toY(mm[0])
       valid[col] = 1
       validCount += 1
     }
   }
 
-  if (validCount < 2) {
-    ctx.restore()
-    return false
+  if (validCount === 0) {
+    drawFallback()
+    return
   }
 
-  // Сколько исходных отсчётов приходится на 1 столбец: при малом числе рисуем
-  // тонкую чёткую осциллограмму (видны отдельные пики), при большом —
-  // заполненный гладкий силуэт с контуром.
-  const samplesPerCol = (slice.rate * visSpan) / cols
+  // Любые непокрытые плиткой участки закрываем гладким обзором — ноль пустых дыр.
+  if (validCount < cols) {
+    let gapStart = -1
+    for (let col = 0; col <= cols; col++) {
+      const isGap = col < cols && !valid[col]
+      if (isGap) {
+        if (gapStart < 0) gapStart = col
+      } else if (gapStart >= 0) {
+        const x0 = (gapStart / cols) * cw
+        const x1 = (col / cols) * cw
+        drawFallback(x0, x1)
+        gapStart = -1
+      }
+    }
+  }
 
-  if (samplesPerCol <= 14) {
+  ctx.save()
+  ctx.strokeStyle = color
+  ctx.fillStyle = color
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+
+  if (crispTrace) {
+    // Режим 2 — тонкая чёткая осциллограмма 1 px (видны отдельные колебания).
     ctx.beginPath()
     let started = false
     for (let col = 0; col < cols; col++) {
@@ -426,16 +702,16 @@ export function drawSignedWave(
         ctx.lineTo(x, ysBot[col])
       }
     }
-    ctx.globalAlpha = Math.min(1, options.alpha + 0.1)
+    ctx.globalAlpha = Math.min(1, alpha + 0.1)
     ctx.lineWidth = Math.max(1, 1.0 * dpr)
     ctx.stroke()
     ctx.restore()
-    return true
+    return
   }
 
-  // Гладкий замкнутый полигон по непрерывным сегментам + тонкий контур 1 px.
+  // Режим 3 — гладкий замкнутый силуэт по точным (min, max) + чёткий контур 1 px.
   let segStart = -1
-  const flushSegment = (a: number, b: number) => {
+  const flush = (a: number, b: number) => {
     if (b - a < 1) return
     ctx.beginPath()
     ctx.moveTo(xs[a], ysTop[a])
@@ -446,9 +722,9 @@ export function drawSignedWave(
       ctx.lineTo(xs[i], ysBot[i])
     }
     ctx.closePath()
-    ctx.globalAlpha = options.alpha * 0.72
+    ctx.globalAlpha = alpha * 0.72
     ctx.fill()
-    ctx.globalAlpha = Math.min(1, options.alpha * 0.96)
+    ctx.globalAlpha = Math.min(1, alpha * 0.96)
     ctx.lineWidth = Math.max(1, 0.95 * dpr)
     ctx.stroke()
   }
@@ -457,12 +733,11 @@ export function drawSignedWave(
     if (valid[col]) {
       if (segStart < 0) segStart = col
     } else if (segStart >= 0) {
-      flushSegment(segStart, col - 1)
+      flush(segStart, col - 1)
       segStart = -1
     }
   }
-  if (segStart >= 0) flushSegment(segStart, cols - 1)
+  if (segStart >= 0) flush(segStart, cols - 1)
 
   ctx.restore()
-  return true
 }
