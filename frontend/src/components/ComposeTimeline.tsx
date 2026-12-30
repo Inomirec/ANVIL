@@ -851,7 +851,19 @@ export function ComposeTimeline({
       ]
       state.tracks.forEach((track, index) => {
         for (const item of track.clips) {
-          if (skipIds.includes(item.id)) continue
+          if (skipIds.includes(item.id)) {
+            // Если у связанной дорожки (например, звука) другой конец,
+            // позволяем краю прилипать к нему, чтобы легко срезать хвост.
+            if (current.side === 'right' && !current.stretch && item.id !== current.id) {
+              const itemEnd = item.start + item.duration
+              const originEnd = origin.start + origin.duration
+              if (Math.abs(itemEnd - originEnd) > 1e-3) {
+                points.push(itemEnd)
+                targets.push({ at: itemEnd, row: index })
+              }
+            }
+            continue
+          }
           targets.push({ at: item.start, row: index })
           targets.push({ at: item.start + item.duration, row: index })
         }

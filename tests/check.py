@@ -1099,6 +1099,42 @@ def _server_compose_checks(server: Server, media: dict[str, Path]) -> None:
         check("сборка монтажа: длина и звук", bool(out) and abs(duration(info) - 6) < 0.2 and stream(info, "audio") is not None,
               job.get("error") or str(job.get("status")) + (f", {duration(info):.2f} с" if out else ""))
 
+        if out and out.is_file():
+            import struct as _struct
+            _raw = out.read_bytes()
+            _pos, _atoms = 0, []
+            while _pos + 8 <= len(_raw):
+                _sz, _tp = _struct.unpack(">I4s", _raw[_pos : _pos + 8])
+                if _sz == 1:
+                    _sz = _struct.unpack(">Q", _raw[_pos + 8 : _pos + 16])[0]
+                elif _sz == 0:
+                    _sz = len(_raw) - _pos
+                _atoms.append(_tp.decode("latin1"))
+                if _sz < 8:
+                    break
+                _pos += _sz
+            check("сборка монтажа MP4: оглавление в начале (faststart)",
+                  "moov" in _atoms and "mdat" in _atoms and _atoms.index("moov") < _atoms.index("mdat"),
+                  f"атомы: {_atoms}")
+
+        tail_mp4 = MEDIA / "хвост.mp4"
+        run([
+            FFMPEG, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=#224466:s=320x240:r=25:d=2.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", str(tail_mp4),
+        ])
+        st_tail, tail_info = server.call("GET", "/api/library/info?" + urllib.parse.urlencode({"path": str(tail_mp4)}))
+        tail_media = tail_info.get("media") if isinstance(tail_info, dict) else None
+        v_dur = (tail_media or {}).get("videoDuration")
+        a_tracks = (tail_media or {}).get("audioTracks") or []
+        a_dur = a_tracks[0].get("duration") if a_tracks else None
+        check("probe отдаёт отдельные длины видео и звука (видно хвост)",
+              st_tail == 200 and v_dur is not None and a_dur is not None
+              and abs(v_dur - 2.0) < 0.15 and abs(a_dur - 1.2) < 0.15 and v_dur - a_dur > 0.5,
+              f"код={st_tail}, videoDuration={v_dur}, audioDuration={a_dur}")
+
         status, _ = server.call("POST", "/api/compose/autosave", {"project": project, "savedAt": 123})
         status2, data = server.call("GET", "/api/compose/autosave")
         check("автосохранение монтажа файлом", status == 200 and status2 == 200

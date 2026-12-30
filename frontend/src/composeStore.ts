@@ -941,11 +941,11 @@ interface State extends Saved {
   addPair: (
     video: Omit<ComposeClip, 'id'>,
     trackId?: string,
-    audioTracks?: { index: number; label?: string }[],
+    audioTracks?: { index: number; label?: string; duration?: number }[],
   ) => string
   addAudioTracks: (
     base: Omit<ComposeClip, 'id'>,
-    audioTracks: { index: number; label?: string }[],
+    audioTracks: { index: number; label?: string; duration?: number }[],
     trackId?: string,
   ) => string
   updateClip: (id: string, patch: Partial<ComposeClip>) => void
@@ -1431,9 +1431,23 @@ function syncLinked(tracks: ComposeTrack[]): ComposeTrack[] {
       // группе, собранной руками, у каждого клипа своё место: музыка не
       // должна прыгать под картинку только потому, что они в одной группе.
       if (!lead || lead.source !== clip.source) return clip
+      const speed = lead.speed ?? 1
+      const maxDur =
+        clip.sourceDuration > 0
+          ? Math.max(0.05, (clip.sourceDuration - lead.sourceIn) / speed)
+          : lead.duration
+      const leadAtEnd =
+        lead.sourceDuration > 0 &&
+        lead.sourceIn + lead.duration * speed >= lead.sourceDuration - 1e-3
+      // Если аудиодорожка в исходнике короче видео (или длиннее при нетронутом
+      // конце видео), не прячем реальный хвост — оставляем честную длину.
+      const targetDuration =
+        leadAtEnd && clip.duration > lead.duration
+          ? Math.min(clip.duration, maxDur)
+          : Math.min(lead.duration, maxDur)
       if (
         lead.start === clip.start &&
-        lead.duration === clip.duration &&
+        Math.abs(targetDuration - clip.duration) < 1e-6 &&
         lead.sourceIn === clip.sourceIn &&
         (lead.speed ?? 1) === (clip.speed ?? 1)
       ) {
@@ -1443,7 +1457,7 @@ function syncLinked(tracks: ComposeTrack[]): ComposeTrack[] {
       return {
         ...clip,
         start: lead.start,
-        duration: lead.duration,
+        duration: targetDuration,
         sourceIn: lead.sourceIn,
         speed: lead.speed,
       }
@@ -2310,7 +2324,9 @@ export const useCompose = create<State>((set, get) => ({
     const groupId = nextId()
     const videoId = nextId()
     const streams =
-      audioTracks && audioTracks.length > 0 ? audioTracks : [{ index: 0, label: undefined }]
+      audioTracks && audioTracks.length > 0
+        ? audioTracks
+        : [{ index: 0, label: undefined, duration: undefined }]
     set((state) => {
       const end = video.start + video.duration
       const isFree = (track: ComposeTrack) =>
@@ -2344,12 +2360,18 @@ export const useCompose = create<State>((set, get) => ({
         if (!audioTrack) break
         usedAudioTrackIds.add(audioTrack.id)
         const suffix = stream.label || `Дорожка ${stream.index + 1}`
+        const soundLength =
+          stream.duration && stream.duration > 0
+            ? stream.duration
+            : video.sourceDuration || video.duration
         const sound: ComposeClip = {
           ...video,
           id: nextId(),
           kind: 'audio',
           name: multi ? `${video.name} · ${suffix}` : video.name,
           audioTrack: stream.index,
+          duration: Math.max(0.05, soundLength),
+          sourceDuration: soundLength,
           groupId,
           muted: false,
         }
@@ -2388,7 +2410,9 @@ export const useCompose = create<State>((set, get) => ({
     const groupId = nextId()
     let firstId = ''
     const streams =
-      audioTracks.length > 0 ? audioTracks : [{ index: 0, label: undefined }]
+      audioTracks.length > 0
+        ? audioTracks
+        : [{ index: 0, label: undefined, duration: undefined }]
     set((state) => {
       const end = base.start + base.duration
       const isFree = (track: ComposeTrack) =>
@@ -2417,6 +2441,10 @@ export const useCompose = create<State>((set, get) => ({
         const id = nextId()
         if (!firstId) firstId = id
         const suffix = stream.label || `Дорожка ${stream.index + 1}`
+        const soundLength =
+          stream.duration && stream.duration > 0
+            ? stream.duration
+            : base.sourceDuration || base.duration
         placements.push({
           trackId: audioTrack.id,
           clip: {
@@ -2425,6 +2453,8 @@ export const useCompose = create<State>((set, get) => ({
             kind: 'audio',
             name: multi ? `${base.name} · ${suffix}` : base.name,
             audioTrack: stream.index,
+            duration: Math.max(0.05, soundLength),
+            sourceDuration: soundLength,
             groupId: multi ? groupId : undefined,
           },
         })
@@ -2493,33 +2523,51 @@ export const useCompose = create<State>((set, get) => ({
   resizeClip(id, start, duration, sourceIn, speed) {
     set((state) => {
       const all = state.tracks.flatMap((track) => track.clips)
-      const link = all.find((clip) => clip.id === id)?.groupId
+      const target = all.find((clip) => clip.id === id)
+      const link = target?.groupId
       const family = all
         .filter((clip) => clip.id === id || (link && clip.groupId === link))
         .map((clip) => clip.id)
+      const minLen = minClipSeconds(state.fps)
+      const nextStart = Math.max(0, start)
+      const nextSourceIn = Math.max(0, sourceIn)
+      const leftMoved = target ? Math.abs(nextStart - target.start) > 1e-6 : false
 
       return {
         tracks: settle(
           state.tracks.map((track) => {
             if (!track.clips.some((clip) => family.includes(clip.id))) return track
-            const next = track.clips.map((clip) =>
-              family.includes(clip.id)
-                ? {
-                    ...clip,
-                    anim: rekey(clip, {
-                      start: Math.max(0, start),
-                      sourceIn: Math.max(0, sourceIn),
-                      speed: speed ?? clip.speed ?? 1,
-                    }),
-                    start: Math.max(0, start),
-                    duration: Math.max(minClipSeconds(state.fps), duration),
-                    sourceIn: Math.max(0, sourceIn),
-                    // Скорость у картинки и звука ролика одна: иначе губы и
-                    // голос разошлись бы с первой же секунды.
-                    ...(speed !== undefined && clip.kind !== 'image' ? { speed } : {}),
-                  }
-                : clip,
-            )
+            const next = track.clips.map((clip) => {
+              if (!family.includes(clip.id)) return clip
+              const oldSpeed = clip.speed ?? 1
+              const nextSpeed = speed !== undefined && clip.kind !== 'image' ? speed : oldSpeed
+              let nextDur = Math.max(minLen, duration)
+              if (clip.id !== id) {
+                if (speed !== undefined && clip.kind !== 'image') {
+                  nextDur = Math.max(minLen, (clip.duration * oldSpeed) / nextSpeed)
+                } else if (leftMoved) {
+                  nextDur = Math.max(minLen, clip.duration - (nextStart - clip.start))
+                }
+                if (clip.sourceDuration > 0 && clip.kind !== 'image') {
+                  const maxDur = Math.max(minLen, (clip.sourceDuration - nextSourceIn) / nextSpeed)
+                  nextDur = Math.min(nextDur, maxDur)
+                }
+              }
+              return {
+                ...clip,
+                anim: rekey(clip, {
+                  start: nextStart,
+                  sourceIn: nextSourceIn,
+                  speed: nextSpeed,
+                }),
+                start: nextStart,
+                duration: nextDur,
+                sourceIn: nextSourceIn,
+                // Скорость у картинки и звука ролика одна: иначе губы и
+                // голос разошлись бы с первой же секунды.
+                ...(speed !== undefined && clip.kind !== 'image' ? { speed } : {}),
+              }
+            })
             return { ...track, clips: next }
           }),
         ),

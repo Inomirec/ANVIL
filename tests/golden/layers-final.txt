@@ -45,4 +45,6 @@ libx264
 aac
 -t
 4.000
+-movflags
++faststart
 <DATA>\golden.mp4

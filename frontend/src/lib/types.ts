@@ -36,6 +36,8 @@ export interface MediaInfo {
   path: string
   size: number
   duration: number | null
+  /** Собственная длина видеодорожки (может отличаться от общей длины файла). */
+  videoDuration?: number | null
   container: string | null
   bitRate: number | null
   width: number | null
@@ -59,6 +61,7 @@ export interface MediaInfo {
     language: string | null
     title: string | null
     default?: boolean
+    duration?: number | null
   }[]
   /** Субтитры файла по порядку. ``bitmap`` — картинками, в MP4 их не положить. */
   subtitleTracks?: {

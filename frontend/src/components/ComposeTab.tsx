@@ -884,7 +884,12 @@ export function ComposeTab() {
         framePending.current = true
         claimed = true
       }
-      const length = info.media?.duration ?? 0
+      const length =
+        info.kind === 'video'
+          ? (info.media?.videoDuration ?? info.media?.duration ?? 0)
+          : info.kind === 'audio'
+            ? (info.media?.audioTracks?.[0]?.duration ?? info.media?.duration ?? 0)
+            : (info.media?.duration ?? 0)
       const clip: Omit<ComposeClip, 'id'> = {
         source: info.path,
         name: info.name,
@@ -920,7 +925,7 @@ export function ComposeTab() {
           title && lang && !title.toLowerCase().includes(lang.toLowerCase())
             ? `${lang.toUpperCase()} · ${title}`
             : title || (lang ? lang.toUpperCase() : `Дорожка ${pos + 1}`)
-        return { index: track.index, label }
+        return { index: track.index, label, duration: track.duration ?? undefined }
       })
       if (clip.kind === 'video' && clip.hasAudio) {
         // У ролика со звуком на таймлайне картинка и все его встроенные

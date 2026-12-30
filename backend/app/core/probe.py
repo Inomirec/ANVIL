@@ -62,6 +62,8 @@ class StreamInfo:
     #: Глубина перестановки B-кадров (``has_b_frames`` из ffprobe). У H.265 со
     #: значением >= 3 декодер Windows в WebView2 ломает метки времени на перемотке.
     has_b_frames: int | None = None
+    #: Собственная длина дорожки в секундах (может отличаться от общей длины файла).
+    duration: float | None = None
 
 
 @dataclass(slots=True)
@@ -178,6 +180,7 @@ class MediaInfo:
             "path": self.path,
             "size": self.size,
             "duration": self.duration,
+            "videoDuration": video.duration if video else None,
             "container": self.container,
             "bitRate": self.bit_rate,
             # Ширина — как её показывают: у вытянутых точек больше, чем в файле.
@@ -211,6 +214,7 @@ class MediaInfo:
                     "bitRate": s.bit_rate,
                     "language": s.language,
                     "pixFmt": s.pix_fmt,
+                    "duration": s.duration,
                 }
                 for s in self.streams
             ],
@@ -224,6 +228,7 @@ class MediaInfo:
                     "language": s.language,
                     "title": s.title,
                     "default": s.default,
+                    "duration": s.duration,
                 }
                 for number, s in enumerate(self.audio_tracks)
             ],
@@ -277,6 +282,25 @@ def _to_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return result if result >= 0 else None
+
+
+def _stream_duration(raw: dict[str, Any]) -> float | None:
+    """Собственная длина дорожки: из поля ``duration`` или тега MKV ``DURATION``."""
+    direct = _to_float(raw.get("duration"))
+    if direct and direct > 0:
+        return direct
+    tags = raw.get("tags") or {}
+    text = tags.get("DURATION") or tags.get("duration")
+    if isinstance(text, str) and ":" in text:
+        parts = text.strip().split(":")
+        if len(parts) == 3:
+            try:
+                sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+                if sec > 0:
+                    return sec
+            except ValueError:
+                pass
+    return None
 
 
 #: Расширения, у которых поворот хранится меткой EXIF, а не в самих данных.
@@ -482,6 +506,7 @@ async def probe(path: str | Path, use_cache: bool = True) -> MediaInfo:
                 nominal_fps=_parse_fps(raw.get("r_frame_rate")),
                 has_b_frames=_to_int(raw.get("has_b_frames")),
                 sar=_parse_sar(raw.get("sample_aspect_ratio")),
+                duration=_stream_duration(raw),
             )
         )
 

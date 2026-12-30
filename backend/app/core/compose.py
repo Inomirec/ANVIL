@@ -3227,6 +3227,8 @@ def build_segment(
         args += [*_graph_args(chain), "-map", "[aout]", "-vn"]
         args += codec or ["-c:a", "aac", "-b:a", "192k"]
         args += ["-t", f"{span:.3f}"]
+        if not preview and output.suffix.lower() in {".mp4", ".m4a", ".mov"}:
+            args += ["-movflags", "+faststart"]
         if progress:
             args += ["-progress", "pipe:1", "-nostats"]
         args.append(str(output))
@@ -3259,6 +3261,10 @@ def build_segment(
             args += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
         # Длину задаём явно: фон её знает, но клипы могут оказаться короче.
         args += ["-t", f"{span:.3f}"]
+        if not preview and output.suffix.lower() in {".mp4", ".m4a", ".mov"}:
+            # Оглавление MP4 в начало файла: мессенджеры и браузеры открывают
+            # ролик сразу, не дожидаясь загрузки до последнего байта.
+            args += ["-movflags", "+faststart"]
 
     if progress:
         args += ["-progress", "pipe:1", "-nostats"]
