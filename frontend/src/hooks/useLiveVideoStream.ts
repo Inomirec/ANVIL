@@ -364,7 +364,7 @@ export function useLiveVideoStream({
               if (typeof video.requestVideoFrameCallback === 'function') {
                 video.requestVideoFrameCallback(() => showOnce())
               }
-              window.setTimeout(showOnce, 120)
+              window.setTimeout(showOnce, 400)
               void video.play().catch(() => {})
             }
           }
@@ -385,8 +385,8 @@ export function useLiveVideoStream({
    * мышкой по таймлайну не плодит десятки процессов ffmpeg.
    */
   const playFrom = useCallback(
-    (at: number, immediate = true) => {
-      if (trySeekInBuffer(at, true)) return
+    (at: number, immediate = true): boolean => {
+      if (trySeekInBuffer(at, true)) return true
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current)
         debounceTimerRef.current = null
@@ -410,6 +410,7 @@ export function useLiveVideoStream({
           launchNow(at)
         }, 160)
       }
+      return false
     },
     [trySeekInBuffer, launchNow, videoRef],
   )
@@ -488,6 +489,7 @@ export function useLiveVideoStream({
     streamStartRef,
     hasBufferRef,
     getCurrentTime,
+    trySeekInBuffer,
     playFrom,
     pause,
     resumeFrom,

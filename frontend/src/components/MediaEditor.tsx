@@ -193,6 +193,7 @@ export function MediaEditor({
 }) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
   const liveVideoRef = useRef<HTMLVideoElement | null>(null)
+  const holdCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const videoWrapRef = useRef<HTMLDivElement | null>(null)
   const fadeOverlayRef = useRef<HTMLDivElement | null>(null)
   const altAudioRef = useRef<HTMLAudioElement | null>(null)
@@ -201,10 +202,14 @@ export function MediaEditor({
   const fallbackFrameTimerRef = useRef<number | null>(null)
   const liveTargetRef = useRef(0)
   const lastSeekTargetRef = useRef(0)
+  const holdTargetRef = useRef<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const playingRef = useRef(false)
   playingRef.current = playing
+  const [holdVisible, setHoldVisible] = useState(false)
+  const holdVisibleRef = useRef(false)
+  holdVisibleRef.current = holdVisible
   const [hevcBugDetected, setHevcBugDetected] = useState(false)
   const [nativeUnplayable, setNativeUnplayable] = useState(false)
   const [fallbackFrameAt, setFallbackFrameAt] = useState(0)
@@ -545,6 +550,9 @@ export function MediaEditor({
     setHevcBugDetected(false)
     setNativeUnplayable(false)
     setFallbackFrameAt(0)
+    holdTargetRef.current = null
+    holdVisibleRef.current = false
+    setHoldVisible(false)
     liveTargetRef.current = 0
     lastSeekTargetRef.current = 0
     if (fallbackFrameTimerRef.current !== null) {
@@ -920,6 +928,12 @@ export function MediaEditor({
     }
   }, [nativeUnplayable])
 
+  const clearHoldFrame = useCallback(() => {
+    holdTargetRef.current = null
+    holdVisibleRef.current = false
+    setHoldVisible(false)
+  }, [])
+
   const live = useLiveVideoStream({
     enabled: useLiveVideo,
     path: file.path,
@@ -935,6 +949,7 @@ export function MediaEditor({
       applyFades(video, realTime)
     },
     onShow: (streamStart) => {
+      clearHoldFrame()
       syncJassubToLive(streamStart)
       if (useAltAudio) {
         const liveEl = liveVideoRef.current
@@ -1259,6 +1274,62 @@ export function MediaEditor({
     if (at === null || !media) return
     commitMediaSeek(media, at)
   }, [commitMediaSeek])
+  const captureHoldFrame = useCallback(
+    (targetAt: number) => {
+      holdTargetRef.current = targetAt
+      // Если уже держим прошлый чистый кадр в ожидании перемотки — не затираем
+      // его полуперемотанным нативным <video>.
+      if (holdVisibleRef.current) return
+      const canvas = holdCanvasRef.current
+      if (!canvas) return
+      const source =
+        live.visible && liveVideoRef.current && liveVideoRef.current.readyState >= 2 && liveVideoRef.current.videoWidth > 0
+          ? liveVideoRef.current
+          : mediaRef.current instanceof HTMLVideoElement && mediaRef.current.readyState >= 2 && mediaRef.current.videoWidth > 0
+            ? mediaRef.current
+            : null
+      if (!source) return
+      if (canvas.width !== source.videoWidth || canvas.height !== source.videoHeight) {
+        canvas.width = source.videoWidth
+        canvas.height = source.videoHeight
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      try {
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+        holdVisibleRef.current = true
+        setHoldVisible(true)
+      } catch {
+        /* игнорируем, если кадр ещё не готов к копированию */
+      }
+    },
+    [live.visible],
+  )
+
+  const handleNativeSeeked = useCallback(() => {
+    if (pendingSeekRef.current !== null) {
+      flushPendingSeek()
+      return
+    }
+    const videoEl = mediaRef.current
+    const wanted = holdTargetRef.current
+    if (!holdVisibleRef.current || wanted === null || !(videoEl instanceof HTMLVideoElement)) return
+    if (Math.abs(videoEl.currentTime - wanted) < 0.35) {
+      // Ждём 1 кадр отрисовки, чтобы GPU точно вывел новый кадр под canvas,
+      // и только затем снимаем заморозку.
+      window.requestAnimationFrame(() => {
+        if (
+          !videoEl.seeking &&
+          pendingSeekRef.current === null &&
+          holdTargetRef.current !== null &&
+          Math.abs(videoEl.currentTime - holdTargetRef.current) < 0.35
+        ) {
+          clearHoldFrame()
+        }
+      })
+    }
+  }, [flushPendingSeek, clearHoldFrame])
+
   const seek = useCallback(
     (value: number) => {
       if (isStandaloneLive) {
@@ -1290,6 +1361,32 @@ export function MediaEditor({
           if (fadeOverlayRef.current.style.opacity !== nextOpacity) {
             fadeOverlayRef.current.style.opacity = nextOpacity
           }
+        }
+        // Прыжок внутри уже набранного буфера MSE: 0 мс, без скрытия живого слоя
+        // и без лишней перемотки нативного <video>.
+        if (playingRef.current && live.trySeekInBuffer(target, true)) {
+          clearHoldFrame()
+          if (useAltAudio) {
+            if (altCachedUrlRef.current && altAudioRef.current && altAudioRef.current.readyState >= 1) {
+              altAudioRef.current.currentTime = Math.min(target, altAudioRef.current.duration || target)
+            } else if (!altCachedUrlRef.current) {
+              startAltStream(target, false, false)
+            }
+          }
+          return
+        }
+        // Замораживаем текущий видимый кадр до тех пор, пока нативный <video>
+        // реально не доедет до `at` (или живой поток не нарисует первый кадр),
+        // чтобы на экране никогда не мелькал старый кадр с прошлого места.
+        const nativeElForHold = mediaRef.current
+        const nativeAlreadyAtTarget =
+          !live.visible &&
+          !holdVisibleRef.current &&
+          nativeElForHold instanceof HTMLVideoElement &&
+          !nativeElForHold.seeking &&
+          Math.abs(nativeElForHold.currentTime - at) < 0.05
+        if (!nativeUnplayable && !nativeAlreadyAtTarget) {
+          captureHoldFrame(at)
         }
         // Показываем точный стоп-кадр мгновенно (из нативного <video> или JPEG-запаса).
         if (nativeUnplayable) {
@@ -1356,7 +1453,7 @@ export function MediaEditor({
     [
       fps, duration, isStandaloneLive, useLiveVideo, nativeUnplayable,
       launchStandaloneLive, abortStandaloneElement, applyFades,
-      commitMediaSeek, flushPendingSeek, live, useAltAudio,
+      commitMediaSeek, flushPendingSeek, captureHoldFrame, clearHoldFrame, live, useAltAudio,
       startAltStream, stopAltStream, syncJassubToNative, trim.in, trim.out, fades.video,
     ],
   )
@@ -1949,7 +2046,7 @@ export function MediaEditor({
                 setMetadataReady(true)
               }}
               onTimeUpdate={onTimeUpdate}
-              onSeeked={flushPendingSeek}
+              onSeeked={handleNativeSeeked}
               onPlay={() => {
                 if (useLiveVideo) {
                   mediaRef.current?.pause()
@@ -2017,6 +2114,17 @@ export function MediaEditor({
                 className={`absolute inset-0 ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full object-contain'} ${live.visible ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               />
             )}
+            {/* Заморозка текущего кадра на время перемотки нативного <video>,
+                чтобы при клике по таймлайну никогда не проскакивал старый кадр. */}
+            {useLiveVideo && !nativeUnplayable && (
+              <canvas
+                ref={holdCanvasRef}
+                aria-hidden
+                className={`pointer-events-none absolute inset-0 z-[5] ${
+                  isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'
+                } ${holdVisible ? 'opacity-100' : 'opacity-0'}`}
+              />
+            )}
             {/* Живой H.264-поток (MSE) поверх нативного кадра: включается только для
                 проблемного H.265 и неподдерживаемых форматов — 60 FPS без фризов. */}
             {useLiveVideo && (
@@ -2040,7 +2148,7 @@ export function MediaEditor({
                     setTime(duration)
                   }
                 }}
-                className={`absolute inset-0 ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                className={`absolute inset-0 z-[6] ${isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'} ${live.visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
               />
             )}
             {/* Чёрный слой затухания поверх кадра (GPU opacity, работает и в полном экране). */}
