@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import data_dir
-from . import binaries, waveform
+from . import binaries, filmstrip, waveform
 from .probe import probe
 
 #: Высота кадра в сетке; ширина — по форме ролика.
@@ -318,10 +318,16 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                     last_flushed_count = safe_count
                     last_flush = time.monotonic()
 
-            # Если для этого же файла прямо сейчас считается звуковая волна —
-            # коротко уступаем ей диск (до 3.5 с), чтобы на HDD три процесса не
-            # дрались за головку, и волна появлялась раньше видеопревью.
+            # Чёткий порядок загрузки на одном файле:
+            # 1) звуковая волна → 2) черновая лента кадров → 3) подробные склейки.
+            # Так процессы не дерутся за диск, а склейки всегда ложатся поверх
+            # уже готовой черновой ленты.
             await waveform.yield_to_active(source, timeout=3.5)
+            if duration > 30 and not filmstrip.is_active(source):
+                # На фронтенде черновая лента стартует с паузой 150 мс (чтобы не
+                # дёргаться на уже кэшированных склейках) — даём ей дойти.
+                await asyncio.sleep(0.22)
+            await filmstrip.yield_to_active(source, timeout=5.0)
 
             # У длинных роликов (10+ минут) пропускаем промежуточные B-кадры:
             # это чисто процессорная оптимизация (видеокарта не нужна), ускоряет
