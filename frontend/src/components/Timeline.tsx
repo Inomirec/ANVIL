@@ -286,12 +286,13 @@ export function Timeline({
   const applyZoom = useCallback(
     (next: number, anchor?: number) => {
       const level = clamp(next, 1, maxZoom)
+      if (Math.abs(level - zoom) < 1e-6) return
       const nextSpan = safeDuration / level
       const focus = anchor ?? currentTime
       setZoom(level)
       setViewStart(clamp(focus - nextSpan / 2, 0, Math.max(safeDuration - nextSpan, 0)))
     },
-    [maxZoom, safeDuration, currentTime],
+    [zoom, maxZoom, safeDuration, currentTime],
   )
 
   // Колесо над дорожкой — привычный способ приближать.
@@ -1119,14 +1120,37 @@ const Waveform = memo(function Waveform({
   // Пока длинный файл ещё читается (`peaks.length < total`), рисуем только
   // уже готовую левую часть в её точных координатах (без растягивания).
   const drawn = useMemo(() => {
-    if (!peaks || peaks.length < 2) return null
+    if (!peaks || peaks.length === 0 || view.total <= 0 || view.span <= 0) return null
     const total = Math.max(peaks.length, totalBuckets ?? peaks.length)
-    const first = Math.max(0, Math.floor((view.start / view.total) * total))
-    const lastView = Math.min(total, Math.ceil(((view.start + view.span) / view.total) * total))
-    const lastLoaded = Math.min(peaks.length, lastView)
-    if (lastLoaded - first < 2) return null
+    const rawFirst = Math.max(0, Math.floor((view.start / view.total) * total))
+    // Видимый кусок правее ещё не прогруженного хвоста — показываем заглушку, пока файл дочитывается.
+    if (rawFirst >= peaks.length) return null
+    const rawLast = Math.min(total, Math.ceil(((view.start + view.span) / view.total) * total))
+    // Берём по одному соседнему отсчёту с краёв, чтобы на максимальном приближении
+    // (когда на экран приходится 1–2 отсчёта) волна не исчезала и не мигала заглушкой.
+    const first = Math.max(0, rawFirst - 1)
+    const lastLoaded = Math.min(peaks.length, Math.max(rawFirst + 1, rawLast + 1))
 
     let slice = peaks.slice(first, lastLoaded)
+    if (!slice.length) return null
+
+    const middle = 50
+    const amplitude = 46
+
+    if (slice.length === 1) {
+      const t0 = (first / total) * view.total
+      const t1 = ((first + 1) / total) * view.total
+      const x0 = ((t0 - view.start) / view.span) * 1000
+      const x1 = ((t1 - view.start) / view.span) * 1000
+      if (x1 <= x0 + 0.1) return null
+      const h = Math.max(slice[0] * amplitude, 0.6)
+      const a = x0.toFixed(2)
+      const b = x1.toFixed(2)
+      const yTop = (middle - h).toFixed(2)
+      const yBot = (middle + h).toFixed(2)
+      return `M${a},${yTop}L${b},${yTop}L${b},${yBot}L${a},${yBot}Z`
+    }
+
     // Не плодим больше ~1000 вершин в SVG при отдалении на длинных файлах.
     if (slice.length > 1000) {
       const reduced: number[] = []
@@ -1143,15 +1167,20 @@ const Waveform = memo(function Waveform({
       slice = reduced
     }
 
-    const startRatio = ((first / total) * view.total - view.start) / view.span
-    const endRatio = ((lastLoaded / total) * view.total - view.start) / view.span
-    const x0 = Math.max(0, Math.min(1000, startRatio * 1000))
-    const x1 = Math.max(x0, Math.min(1000, endRatio * 1000))
+    // Координаты не зажимаем в [0..1000]: SVG сам обрежет края по viewBox,
+    // зато масштаб волны при сильном приближении остаётся точным и не скачет.
+    const tStart = first === 0 ? 0 : ((first + 0.5) / total) * view.total
+    const tEnd =
+      lastLoaded >= total
+        ? view.total
+        : lastLoaded === peaks.length
+          ? (lastLoaded / total) * view.total
+          : ((lastLoaded - 0.5) / total) * view.total
+    const x0 = ((tStart - view.start) / view.span) * 1000
+    const x1 = ((tEnd - view.start) / view.span) * 1000
     const spanX = x1 - x0
     if (spanX <= 0.5) return null
 
-    const middle = 50
-    const amplitude = 46
     const step = spanX / (slice.length - 1)
 
     const top: string[] = []

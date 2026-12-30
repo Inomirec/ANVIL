@@ -1,7 +1,7 @@
 /**
  * Клип на дорожке монтажа: кадры, волна, затухания, линия уровня.
  */
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link2, Music2, Type, VolumeX } from 'lucide-react'
 import { api } from '../lib/api'
@@ -172,7 +172,7 @@ function WaveCanvas({
   const toPx = viewToPx !== undefined ? Math.min(Math.ceil(boxWidth), Math.ceil(viewToPx)) : Math.ceil(boxWidth)
   const drawW = Math.max(1, toPx - fromPx)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = ref.current
     if (!canvas || !heights.length || boxWidth <= 0) return
     const cssH = canvas.clientHeight || 40

@@ -1580,6 +1580,11 @@ export function ComposeTimeline({
       if (vscroll.current) vscroll.current.scrollTop += event.deltaY
       return
     }
+    // Уже в упоре масштаба — лишние щелчки колеса в ту же сторону игнорируем.
+    const curScale = useCompose.getState().scale
+    if ((event.deltaY < 0 && curScale >= MAX_SCALE - 1e-6) || (event.deltaY > 0 && curScale <= minScale() + 1e-6)) {
+      return
+    }
     // Складываем быстрые щелчки колеса в один пересчёт за кадр, чтобы на
     // большом проекте зум оставался плавным.
     wheelFactor.current *= event.deltaY < 0 ? 1.15 : 1 / 1.15
