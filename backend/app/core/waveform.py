@@ -964,14 +964,16 @@ _detail_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 _DETAIL_CACHE_MAX = 96
 
 
-def _pack_signed_channel(samples: array.array, columns: int) -> tuple[str, list[float]]:
+def _pack_signed_channel(
+    samples: array.array, columns: int, scale: float = 1.0
+) -> tuple[str, list[float]]:
     """Сворачивает знаковые сэмплы int16 в режим ``line`` (живые отсчёты) или ``minmax``."""
     n = len(samples)
     if n == 0:
         return "line", []
-    inv = 1.0 / 32768.0
-    if n <= int(columns * 1.6):
-        return "line", [round(v * inv, 4) for v in samples]
+    inv = scale / 32768.0
+    if n <= int(columns * 2.2):
+        return "line", [round(max(-1.0, min(1.0, v * inv)), 4) for v in samples]
     out: list[float] = []
     ratio = n / columns
     for i in range(columns):
@@ -982,8 +984,8 @@ def _pack_signed_channel(samples: array.array, columns: int) -> tuple[str, list[
             out.append(0.0)
             out.append(0.0)
         else:
-            out.append(round(min(seg) * inv, 4))
-            out.append(round(max(seg) * inv, 4))
+            out.append(round(max(-1.0, min(1.0, min(seg) * inv)), 4))
+            out.append(round(max(-1.0, min(1.0, max(seg) * inv)), 4))
     return "minmax", out
 
 
@@ -994,6 +996,7 @@ async def detail(
     columns: int = 1200,
     stereo: bool = False,
     track: int = 0,
+    normalize: bool = False,
 ) -> dict[str, Any]:
     """Точная знаковая волна для видимого короткого отрезка ``[start, end]``.
 
@@ -1004,17 +1007,17 @@ async def detail(
     t0 = max(0.0, float(start))
     span = max(0.002, min(float(end) - t0, 15.0))
     t1 = t0 + span
-    cols = max(64, min(int(columns), 2400))
+    cols = max(64, min(int(columns), 4000))
     trk = max(0, min(int(track), 31))
 
-    if span <= 0.35:
+    if span <= 0.6:
         rate = 44100
-    elif span <= 1.5:
-        rate = 16000
-    elif span <= 5.0:
-        rate = 8000
+    elif span <= 2.5:
+        rate = 22050
+    elif span <= 8.0:
+        rate = 11025
     else:
-        rate = 4000
+        rate = 6000
 
     try:
         st = source.stat()
@@ -1022,13 +1025,18 @@ async def detail(
     except OSError:
         sig = str(source)
 
+    cached_master = _load_master(_master_path(source, trk))
     want_stereo = bool(stereo)
-    if want_stereo:
-        cached_master = _load_master(_master_path(source, trk))
-        if cached_master is not None and cached_master.channels < 2:
-            want_stereo = False
+    if want_stereo and cached_master is not None and cached_master.channels < 2:
+        want_stereo = False
 
-    cache_key = (sig, trk, want_stereo, round(t0, 4), round(t1, 4), cols, rate)
+    norm_scale = 1.0
+    if normalize and cached_master is not None and cached_master.peaks:
+        loudest = max(cached_master.peaks, default=0)
+        if loudest > 0:
+            norm_scale = min(16.0, 32768.0 / loudest)
+
+    cache_key = (sig, trk, want_stereo, normalize, round(norm_scale, 3), round(t0, 4), round(t1, 4), cols, rate)
     hit = _detail_cache.get(cache_key)
     if hit is not None:
         _detail_cache.move_to_end(cache_key)
@@ -1090,8 +1098,8 @@ async def detail(
     if ch == 2:
         left_s = pcm[0::2][:expected]
         right_s = pcm[1::2][:expected]
-        mode, left_out = _pack_signed_channel(left_s, cols)
-        _, right_out = _pack_signed_channel(right_s, cols)
+        mode, left_out = _pack_signed_channel(left_s, cols, norm_scale)
+        _, right_out = _pack_signed_channel(right_s, cols, norm_scale)
         result: dict[str, Any] = {
             "mode": mode,
             "start": t0,
@@ -1103,7 +1111,7 @@ async def detail(
         }
     else:
         mono_s = pcm[:expected]
-        mode, mono_out = _pack_signed_channel(mono_s, cols)
+        mode, mono_out = _pack_signed_channel(mono_s, cols, norm_scale)
         result = {
             "mode": mode,
             "start": t0,

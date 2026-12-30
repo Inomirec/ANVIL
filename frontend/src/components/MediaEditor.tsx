@@ -225,6 +225,16 @@ export function MediaEditor({
   const [peaks, setPeaks] = useState<number[] | null>(null)
   const [peaksTotal, setPeaksTotal] = useState<number | undefined>(undefined)
   const [peaksLoading, setPeaksLoading] = useState(false)
+  // Вертикальный масштаб волны (Shift+↑/↓ или Ctrl+↑/↓, как в «Монтаже»).
+  const [waveGainDb, setWaveGainDb] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('sgh.mediaWaveGainDb'))
+      return Number.isFinite(saved) ? Math.min(24, Math.max(-18, saved)) : 0
+    } catch {
+      return 0
+    }
+  })
+  const waveGain = Math.pow(10, waveGainDb / 20)
   const [keyframes, setKeyframes] = useState<number[] | null>(null)
   const [grabbing, setGrabbing] = useState(false)
   const [rangeNoticeHidden, setRangeNoticeHidden] = useState(() => fullRangeNoticeDismissed)
@@ -1781,6 +1791,27 @@ export function MediaEditor({
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      // Shift+↑/↓ (или Ctrl+↑/↓) — увеличить/уменьшить высоту звуковой волны на таймлайне.
+      if (
+        (event.shiftKey || event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.code === 'ArrowUp' || event.code === 'ArrowDown')
+      ) {
+        event.preventDefault()
+        setWaveGainDb((was) => {
+          const next = Math.min(24, Math.max(-18, was + (event.code === 'ArrowUp' ? 6 : -6)))
+          try {
+            localStorage.setItem('sgh.mediaWaveGainDb', String(next))
+          } catch {
+            // Без памяти сохранится до перезапуска.
+          }
+          const mult = Math.pow(10, next / 20)
+          const label = mult >= 1 ? `×${Math.round(mult * 10) / 10}` : `${Math.round(mult * 100)}%`
+          toast(`Масштаб волны: ${label}`, 'info', 'media-wave-gain')
+          return next
+        })
+        return
+      }
       // Стрелки: на кадр; со Shift — к соседней склейке или метке; с Ctrl —
       // на 5 секунд.
       if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && !event.altKey && !event.metaKey) {
@@ -1826,7 +1857,7 @@ export function MediaEditor({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [togglePlay, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps])
+  }, [togglePlay, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps, toast])
 
   const onTimeUpdate = () => {
     if (useLiveVideo) return
@@ -2522,6 +2553,7 @@ export function MediaEditor({
         peaksLoading={peaksLoading}
         audioPath={audioSourcePath}
         audioTrack={audioSourceTrack}
+        waveGain={waveGain}
         stripLoading={isVideo && framesMode !== 'off' && !scenes}
         scenes={scenes}
         draftScenes={draftScenes}

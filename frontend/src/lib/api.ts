@@ -223,6 +223,7 @@ export const api = {
     columns: number,
     stereo = false,
     track = 0,
+    normalize = false,
     signal?: AbortSignal,
   ) =>
     request<WaveformDetail>(
@@ -230,7 +231,8 @@ export const api = {
         `&start=${start.toFixed(6)}&end=${end.toFixed(6)}` +
         `&columns=${Math.round(columns)}` +
         (stereo ? '&stereo=1' : '') +
-        (track > 0 ? `&track=${track}` : ''),
+        (track > 0 ? `&track=${track}` : '') +
+        (normalize ? '&normalize=1' : ''),
       signal ? { signal } : undefined,
     ),
   filmstrip: (path: string, frames?: number, height?: number) =>

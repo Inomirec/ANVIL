@@ -87,6 +87,7 @@ export function Timeline({
   peaksLoading,
   audioPath,
   audioTrack = 0,
+  waveGain = 1,
   strip,
   stripLoading,
   scenes,
@@ -118,6 +119,8 @@ export function Timeline({
   audioPath?: string
   /** Номер звуковой дорожки внутри файла (0 — первая). */
   audioTrack?: number
+  /** Вертикальный масштаб отображения волны (Shift+↑/↓). */
+  waveGain?: number
   strip?: FilmstripInfo | null
   stripLoading?: boolean
   /** Кадры по сценам: если пришли, лента рисуется по ним. */
@@ -769,6 +772,7 @@ export function Timeline({
                   loading={peaksLoading}
                   audioPath={audioPath}
                   audioTrack={audioTrack}
+                  waveGain={waveGain}
                   trackWidth={trackWidth}
                   view={{ start, span, total: safeDuration }}
                 />
@@ -1122,12 +1126,14 @@ const DetailWaveCanvas = memo(function DetailWaveCanvas({
   channelData,
   visStart,
   visEnd,
+  gain = 1,
   className = '',
 }: {
   detail: WaveformDetail
   channelData: number[]
   visStart: number
   visEnd: number
+  gain?: number
   className?: string
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -1138,7 +1144,7 @@ const DetailWaveCanvas = memo(function DetailWaveCanvas({
     const cssW = canvas.clientWidth || 600
     const cssH = canvas.clientHeight || 40
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const cw = Math.max(1, Math.round(cssW * dpr))
+    const cw = Math.min(8192, Math.max(1, Math.round(cssW * dpr)))
     const ch = Math.max(1, Math.round(cssH * dpr))
     if (canvas.width !== cw || canvas.height !== ch) {
       canvas.width = cw
@@ -1151,10 +1157,10 @@ const DetailWaveCanvas = memo(function DetailWaveCanvas({
     drawSignedWave(ctx, cw, ch, detail, channelData, visStart, visEnd, {
       color,
       alpha: 0.72,
-      gain: 1,
-      dpr,
+      gain,
+      dpr: cw / Math.max(1, cssW),
     })
-  }, [detail, channelData, visStart, visEnd])
+  }, [detail, channelData, visStart, visEnd, gain])
 
   return <canvas ref={ref} className={`pointer-events-none absolute inset-0 h-full w-full text-ink-dim ${className}`} />
 })
@@ -1172,6 +1178,7 @@ const Waveform = memo(function Waveform({
   loading,
   audioPath,
   audioTrack = 0,
+  waveGain = 1,
   trackWidth = 0,
   view,
 }: {
@@ -1180,6 +1187,7 @@ const Waveform = memo(function Waveform({
   loading?: boolean
   audioPath?: string
   audioTrack?: number
+  waveGain?: number
   trackWidth?: number
   view: View
 }) {
@@ -1197,6 +1205,7 @@ const Waveform = memo(function Waveform({
     overviewBucketsPerSec: overviewDensity,
     stereo: stereoWave,
     track: audioTrack,
+    normalize: true,
   })
   // При приближении берём только те отсчёты, что попали в видимый кусок —
   // иначе волна остаётся «мелкой» и по ней всё так же не прицелиться.
@@ -1226,7 +1235,7 @@ const Waveform = memo(function Waveform({
       const x0 = ((t0 - view.start) / view.span) * 1000
       const x1 = ((t1 - view.start) / view.span) * 1000
       if (x1 <= x0 + 0.1) return null
-      const h = Math.max(slice[0] * amplitude, 0.6)
+      const h = Math.max(Math.min(1, slice[0] * waveGain) * amplitude, 0.6)
       const a = x0.toFixed(2)
       const b = x1.toFixed(2)
       const yTop = (middle - h).toFixed(2)
@@ -1271,13 +1280,13 @@ const Waveform = memo(function Waveform({
     slice.forEach((value, index) => {
       const x = (x0 + index * step).toFixed(2)
       // Совсем тихие места всё равно рисуем ниткой, иначе дорожка «рвётся».
-      const height = Math.max(value * amplitude, 0.6)
+      const height = Math.max(Math.min(1, value * waveGain) * amplitude, 0.6)
       top.push(`${x},${(middle - height).toFixed(2)}`)
       bottom.push(`${x},${(middle + height).toFixed(2)}`)
     })
 
     return `M${top.join('L')}L${bottom.reverse().join('L')}Z`
-  }, [peaks, totalBuckets, view.start, view.span, view.total])
+  }, [peaks, totalBuckets, view.start, view.span, view.total, waveGain])
 
   if (detail) {
     const visStart = view.start
@@ -1287,12 +1296,12 @@ const Waveform = memo(function Waveform({
         <div className="pointer-events-none absolute inset-0" aria-hidden>
           <div className="absolute inset-x-0 top-0 h-1/2">
             <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-            <DetailWaveCanvas detail={detail} channelData={detail.left} visStart={visStart} visEnd={visEnd} />
+            <DetailWaveCanvas detail={detail} channelData={detail.left} visStart={visStart} visEnd={visEnd} gain={waveGain} />
           </div>
           <div className="absolute inset-x-0 top-1/2 h-px bg-black/25" />
           <div className="absolute inset-x-0 bottom-0 h-1/2">
             <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-            <DetailWaveCanvas detail={detail} channelData={detail.right} visStart={visStart} visEnd={visEnd} />
+            <DetailWaveCanvas detail={detail} channelData={detail.right} visStart={visStart} visEnd={visEnd} gain={waveGain} />
           </div>
         </div>
       )
@@ -1302,7 +1311,7 @@ const Waveform = memo(function Waveform({
       return (
         <div className="pointer-events-none absolute inset-0" aria-hidden>
           <div className="absolute inset-x-0 top-1/2 h-px bg-ink-dim/20" />
-          <DetailWaveCanvas detail={detail} channelData={monoData} visStart={visStart} visEnd={visEnd} />
+          <DetailWaveCanvas detail={detail} channelData={monoData} visStart={visStart} visEnd={visEnd} gain={waveGain} />
         </div>
       )
     }

@@ -543,6 +543,7 @@ async def audio_waveform_detail(
     columns: int = 1200,
     stereo: bool = False,
     track: int = 0,
+    normalize: bool = False,
 ) -> dict[str, Any]:
     """Детальная знаковая звуковая волна для короткого видимого отрезка при приближении."""
     try:
@@ -561,6 +562,7 @@ async def audio_waveform_detail(
             columns=columns,
             stereo=stereo,
             track=track,
+            normalize=normalize,
         )
     except (RuntimeError, OSError) as exc:
         raise HTTPException(500, f"Не удалось построить детальную волну: {exc}") from exc

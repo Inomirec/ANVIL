@@ -9,13 +9,12 @@ import { plural, timecode } from '../lib/format'
 import { loadPrefs, onPrefs } from '../lib/prefs'
 import { useFrames } from '../lib/scenes'
 import type { WaveformDetail } from '../lib/types'
-import { drawSignedWave, invalidateWaveDetail, useWaveDetail } from '../lib/waveDetail'
+import { drawOverviewWave, drawSignedWave, invalidateWaveDetail, useWaveDetail } from '../lib/waveDetail'
 import { groupOf, hasKeys, KEY_NEAR, keyPlayhead, keyTimes, valueAt } from '../composeAnim'
 import { SceneStrip } from './SceneStrip'
 import {
   type ComposeClip,
   isCropped,
-  scaledWaveHeight,
   speedOf,
   useCompose,
   volumeLabel,
@@ -192,7 +191,8 @@ function WaveCanvas({
     if (!canvas || !heights.length || boxWidth <= 0) return
     const cssH = canvas.clientHeight || 40
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const cw = Math.max(1, Math.round(drawW * dpr))
+    // Ограничиваем ширину буфера пределом текстуры GPU (8192 px), чтобы волна никогда не пропадала.
+    const cw = Math.min(8192, Math.max(1, Math.round(drawW * dpr)))
     const ch = Math.max(1, Math.round(cssH * dpr))
     if (canvas.width !== cw || canvas.height !== ch) {
       canvas.width = cw
@@ -205,6 +205,7 @@ function WaveCanvas({
       cachedOkColor = getComputedStyle(canvas).color || '#4a9c94'
     }
     const strokeColor = color || cachedOkColor
+    const effDpr = cw / Math.max(1, drawW)
     if (
       detail &&
       detailChannel &&
@@ -218,31 +219,15 @@ function WaveCanvas({
         alpha: muted ? 0.3 : 0.85,
         gain: detailGain,
         reverse,
-        dpr,
+        dpr: effDpr,
       })
       if (drew) return
     }
-    ctx.fillStyle = strokeColor
-    ctx.globalAlpha = muted ? 0.3 : 0.78
-    const mid = ch / 2
-    const maxAmp = ch * 0.46
-    const n = heights.length
-    const cols = Math.min(cw, 2400)
-    const colW = cw / cols
-    for (let col = 0; col < cols; col++) {
-      const px0 = fromPx + (col / cols) * drawW
-      const px1 = fromPx + ((col + 1) / cols) * drawW
-      const i0 = Math.max(0, Math.min(n - 1, Math.floor((px0 / boxWidth) * n)))
-      const i1 = Math.max(i0, Math.min(n - 1, Math.floor((px1 / boxWidth) * n)))
-      let peak = 0
-      for (let i = i0; i <= i1; i++) {
-        if (heights[i] > peak) peak = heights[i]
-      }
-      const amp = peak * maxAmp
-      if (amp >= 0.4) {
-        ctx.fillRect(col * colW, mid - amp, Math.max(colW, 1), amp * 2)
-      }
-    }
+    drawOverviewWave(ctx, cw, ch, heights, fromPx, drawW, boxWidth, {
+      color: strokeColor,
+      alpha: muted ? 0.3 : 0.82,
+      dpr: effDpr,
+    })
   }, [heights, boxWidth, fromPx, drawW, muted, color, detail, detailChannel, visStart, visEnd, detailGain, reverse])
 
   return (
@@ -307,24 +292,28 @@ export function WaveFill({
     stereo: stereoReady,
     track: clip.audioTrack ?? 0,
   })
-  // В детальном режиме усиление линейное (как в живой волне), а Ctrl+↑/↓
-  // по-прежнему меняет вертикальный масштаб волны.
-  const detailGain = gain * Math.pow(10, (-60 - floor) / 40)
+  // Единая линейная шкала в обзоре и в детальном режиме: высота волны не
+  // прыгает при приближении, паузы плоские, а Shift/Ctrl+↑/↓ плавно меняют масштаб.
+  const floorBoost = Math.pow(10, (-60 - floor) / 20)
+  const effectiveGain = gain > 0 ? (gain >= 1 ? gain : volumeShare(gain)) * floorBoost : 0
+  const mapOverview = (value: number) => Math.min(1, Math.max(0, value * effectiveGain))
 
   const { leftH, rightH, monoH } = useMemo(() => {
     if (stereoReady) {
       return {
-        leftH: slicePeaks(clip, wave.left!, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
-        rightH: slicePeaks(clip, wave.right!, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
+        leftH: slicePeaks(clip, wave.left!, wave.totalBuckets).map(mapOverview),
+        rightH: slicePeaks(clip, wave.right!, wave.totalBuckets).map(mapOverview),
         monoH: null,
       }
     }
     return {
       leftH: null,
       rightH: null,
-      monoH: slicePeaks(clip, wave.peaks, wave.totalBuckets).map((value) => scaledWaveHeight(value, gain, floor)),
+      monoH: slicePeaks(clip, wave.peaks, wave.totalBuckets).map(mapOverview),
     }
-  }, [stereoReady, wave, clip.sourceIn, clip.duration, clip.sourceDuration, speed, gain, floor])
+  }, [stereoReady, wave, clip.sourceIn, clip.duration, clip.sourceDuration, speed, effectiveGain])
+
+  const detailGain = effectiveGain
 
   if (stereoReady && leftH && rightH) {
     if (!leftH.length && !rightH.length) return null

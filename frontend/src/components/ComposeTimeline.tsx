@@ -441,8 +441,8 @@ export function ComposeTimeline({
       const to = (left + width) / s
       const spanSec = Math.max(to - from, 1e-3)
       setView((was) =>
-        Math.abs(was.from - from) < spanSec / 3 &&
-        Math.abs(was.to - to) < spanSec / 3 &&
+        Math.abs(was.from - from) < spanSec / 4 &&
+        Math.abs(was.to - to) < spanSec / 4 &&
         was.width === width
           ? was
           : { from, to, width },
@@ -510,6 +510,10 @@ export function ComposeTimeline({
   const activeTo = pendingScroll.current ? (pendingScroll.current.left + view.width) / safeScale : view.to
   const visFrom = Math.min(view.from, activeFrom) - screenSec
   const visTo = Math.max(view.to, activeTo) + screenSec
+  // Для холстов волны и кадров держим компактное окно строго вокруг видимой
+  // области (~1.9 экрана), иначе при резком зуме холст раздувался за предел GPU и пропадал.
+  const drawWinFrom = activeFrom - screenSec * 0.45
+  const drawWinTo = activeTo + screenSec * 0.45
   // Длина отрезка между флажками; второй край без флажка — начало или конец
   // монтажа, как и на линейке.
   const marked = renderIn !== null || renderOut !== null
@@ -1358,8 +1362,8 @@ export function ComposeTimeline({
   const maxScale = useCallback(() => {
     const full = useCompose.getState().duration()
     const liveSpan = Math.max(full + TAIL_SECONDS, 20)
-    // Не выходим за безопасный предел ширины полотна браузера (~14 млн px).
-    return Math.min(MAX_SCALE, Math.max(1500, Math.floor(14_000_000 / liveSpan)))
+    // Не выходим за безопасный предел координат GPU браузера (~4.5 млн px).
+    return Math.min(MAX_SCALE, Math.max(1500, Math.floor(4_500_000 / liveSpan)))
   }, [])
 
   // Обработчики клипов — одним объектом в ссылке: каждый рендер кладёт туда
@@ -2282,8 +2286,8 @@ export function ComposeTimeline({
                       scale={scale}
                       height={heightFor(track)}
                       active={selected.includes(clip.id)}
-                      viewFromPx={wideClip ? visFrom * scale - clipLeft : undefined}
-                      viewToPx={wideClip ? visTo * scale - clipLeft : undefined}
+                      viewFromPx={wideClip ? drawWinFrom * scale - clipLeft : undefined}
+                      viewToPx={wideClip ? drawWinTo * scale - clipLeft : undefined}
                       actions={clipActions}
                     />
                   )
