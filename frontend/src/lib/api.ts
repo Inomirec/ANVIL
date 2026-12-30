@@ -218,6 +218,10 @@ export const api = {
     request<FilmstripInfo>(
       `/api/library/filmstrip?path=${encodeURIComponent(path)}${frames ? `&frames=${frames}` : ''}${height ? `&height=${height}` : ''}`,
     ),
+  filmstripProgress: (path: string, height?: number) =>
+    request<SceneProgressResponse>(
+      `/api/library/filmstrip/progress?path=${encodeURIComponent(path)}${height ? `&height=${height}` : ''}`,
+    ),
   scenes: (path: string, size: 'small' | 'normal' | 'large' = 'normal') =>
     request<SceneInfo>(`/api/library/scenes?path=${encodeURIComponent(path)}&size=${size}`),
   scenesProgress: (path: string, size: 'small' | 'normal' | 'large' = 'normal') =>

@@ -376,6 +376,28 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             status, wstop = server.call("POST", "/api/library/waveform/stop", {"sid": "wchk"})
             check("остановка волны отвечает 200", status == 200 and isinstance(wstop, dict), str(wstop))
 
+            # Прогрессивная редкая/черновая лента кадров (раз в ~30 с на длинных видео).
+            from app.core import filmstrip as _filmstrip
+            check("плотность редких кадров подбирается по длительности (~раз в 30 с)",
+                  _filmstrip.target_frames(1800) == 60
+                  and _filmstrip.target_frames(3600) == 120
+                  and _filmstrip.target_frames(7200) == 240
+                  and 8 <= _filmstrip.target_frames(20) <= 16)
+            fs_data = None
+            for _ in range(25):
+                status, fs_data = server.call(
+                    "GET",
+                    "/api/library/filmstrip/progress?"
+                    + urllib.parse.urlencode({"path": str(audio_mkv), "height": 72}),
+                )
+                if status == 200 and isinstance(fs_data, dict) and fs_data.get("ready"):
+                    break
+                time.sleep(0.15)
+            check("прогрессивная лента кадров собирается и отдаёт ready=true",
+                  isinstance(fs_data, dict) and fs_data.get("ready") is True
+                  and len(fs_data.get("times") or []) >= 4 and bool(fs_data.get("url")),
+                  str(fs_data)[:160])
+
             # Поиск субтитров, озвучек и шрифтов в любых подпапках до 2 уровней.
             sub_d2 = audio_ws / "Любая папка" / "Внутри"
             fnt_d2 = audio_ws / "Буквы" / "Набор"

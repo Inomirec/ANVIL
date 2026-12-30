@@ -91,6 +91,7 @@ export function invalidateScenes(path: string) {
   }
   for (const suffix of ['#strip', '#strip-low']) {
     stripCache.delete(`${path}${suffix}`)
+    stripPartialCache.delete(`${path}${suffix}`)
     stripWaiting.delete(`${path}${suffix}`)
   }
   listeners.forEach((listener) => listener())
@@ -138,42 +139,65 @@ export function useScenes(
   return info
 }
 
-/** Равномерная лента («Редко» и быстрая черновая лента, пока ищутся склейки). */
-const STRIP_FRAMES = 20
+/** Равномерная лента («Редко» и поэтапная черновая подложка, ~1 кадр каждые 30 с). */
 const stripCache = new Map<string, SceneInfo | null>()
+const stripPartialCache = new Map<string, SceneInfo>()
 const stripWaiting = new Map<string, Promise<SceneInfo | null>>()
 
 /**
- * Лента «Редко» в том же виде, что и кадры по сценам: тогда её рисует та же
- * `SceneStrip` — плитки во всю свою ширину, каждая показывает ближайший кадр.
- * Склеек нет, кадров мало, поэтому соседние плитки повторяются — так и видно,
- * что режим редкий. Сервер читает только опорные кадры ролика.
+ * Единая редкая/черновая лента с поэтапной подгрузкой слева направо (как у сцен):
+ * сервер сам подбирает частоту кадров по длине ролика (~1 кадр каждые 30 секунд
+ * на длинных видео, чаще на коротких) и отдаёт их пачками по 8 штук.
  */
 function loadStrip(path: string, low: boolean): Promise<SceneInfo | null> {
   const id = `${path}#strip${low ? '-low' : ''}`
   const known = stripWaiting.get(id)
   if (known) return known
-  const promise = api
-    .filmstrip(path, STRIP_FRAMES, low ? 36 : 72)
-    .then((strip): SceneInfo | null =>
-      strip.duration
-        ? {
-            url: strip.url,
-            tileWidth: strip.tileWidth,
-            tileHeight: strip.tileHeight,
-            columns: strip.frames,
+  const promise = (async (): Promise<SceneInfo | null> => {
+    try {
+      while (true) {
+        const res = await api.filmstripProgress(path, low ? 36 : 72)
+        if (res.ready) {
+          if (res.empty) return null
+          return {
+            url: res.url,
+            tileWidth: res.tileWidth,
+            tileHeight: res.tileHeight,
+            columns: res.columns,
             fps: 0,
-            times: Array.from({ length: strip.frames }, (_, index) => (index * strip.duration!) / strip.frames),
+            times: res.times,
             cuts: [],
           }
-        : null,
-    )
-    .catch(() => null)
-    .then((data) => {
-      stripCache.set(id, data)
-      stripWaiting.delete(id)
-      return data
-    })
+        }
+        if ('partial' in res && res.partial && res.times.length > 0) {
+          const prev = stripPartialCache.get(id)
+          if (!prev || prev.url !== res.url) {
+            stripPartialCache.set(id, {
+              url: res.url,
+              tileWidth: res.tileWidth,
+              tileHeight: res.tileHeight,
+              columns: res.columns,
+              fps: 0,
+              times: res.times,
+              cuts: [],
+              partial: true,
+              loadedUntil: res.loadedUntil,
+            })
+            listeners.forEach((listener) => listener())
+          }
+        }
+        await delay(420)
+      }
+    } catch {
+      return null
+    }
+  })().then((data) => {
+    stripPartialCache.delete(id)
+    stripCache.set(id, data)
+    stripWaiting.delete(id)
+    listeners.forEach((listener) => listener())
+    return data
+  })
   stripWaiting.set(id, promise)
   return promise
 }
@@ -186,17 +210,29 @@ function useStrip(
   delayMs = 0,
 ): SceneInfo | null {
   const id = path ? `${path}#strip${low ? '-low' : ''}` : ''
-  const [entry, setEntry] = useState<{ id: string; data: SceneInfo | null } | null>(() =>
-    id && stripCache.has(id) ? { id, data: stripCache.get(id) ?? null } : null,
-  )
+  const resolveNow = () => {
+    if (!id) return null
+    if (stripCache.has(id)) return stripCache.get(id) ?? null
+    return stripPartialCache.get(id) ?? null
+  }
+  const [entry, setEntry] = useState<{ id: string; data: SceneInfo | null } | null>(() => {
+    const initial = resolveNow()
+    return id && (stripCache.has(id) || initial) ? { id, data: initial } : null
+  })
   useEffect(() => {
     if (!path || !enabled) return
     if (stripCache.has(id)) {
       setEntry({ id, data: stripCache.get(id) ?? null })
       return
     }
-    setEntry(null)
+    setEntry(stripPartialCache.has(id) ? { id, data: stripPartialCache.get(id) ?? null } : null)
     let alive = true
+    const sync = () => {
+      if (!alive) return
+      const next = resolveNow()
+      if (next !== null || stripCache.has(id)) setEntry({ id, data: next })
+    }
+    listeners.add(sync)
     const run = () => {
       void loadStrip(path, low).then((data) => {
         if (alive) setEntry({ id, data })
@@ -206,16 +242,19 @@ function useStrip(
       const timer = window.setTimeout(run, delayMs)
       return () => {
         alive = false
+        listeners.delete(sync)
         window.clearTimeout(timer)
       }
     }
     run()
     return () => {
       alive = false
+      listeners.delete(sync)
     }
   }, [path, id, enabled, low, stamp, delayMs])
   if (!enabled || !id) return null
   if (stripCache.has(id)) return stripCache.get(id) ?? null
+  if (stripPartialCache.has(id)) return stripPartialCache.get(id) ?? null
   return entry && entry.id === id ? entry.data : null
 }
 

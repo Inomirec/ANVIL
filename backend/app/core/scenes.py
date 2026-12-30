@@ -327,7 +327,7 @@ async def build(source: Path, size: str = "normal") -> Scenes | None:
                 # На фронтенде черновая лента стартует с паузой 150 мс (чтобы не
                 # дёргаться на уже кэшированных склейках) — даём ей дойти.
                 await asyncio.sleep(0.22)
-            await filmstrip.yield_to_active(source, timeout=5.0)
+            await filmstrip.yield_to_active(source, timeout=10.0)
 
             # У длинных роликов (10+ минут) пропускаем промежуточные B-кадры:
             # это чисто процессорная оптимизация (видеокарта не нужна), ускоряет

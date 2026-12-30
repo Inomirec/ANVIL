@@ -326,27 +326,84 @@ async def video_filmstrip(
         raise HTTPException(404, "У файла нет видеодорожки")
 
     return {
-        "url": f"/api/library/filmstrip/image?path={quote(str(target))}&frames={strip.frames}&height={strip.tile_height}&v={strip.path.stem[:12]}",
-        "frames": strip.frames,
-        # Лента без склеек рисуется так же, как по сценам: каждой плитке —
-        # время, а для этого нужна длина ролика.
-        "duration": strip.duration,
-        "tileWidth": strip.tile_width,
-        "tileHeight": strip.tile_height,
+        "url": f"/api/library/filmstrip/image?path={quote(str(target))}&frames={frames}&height={strip.tile_height}&v={strip.path.stem[:12]}",
+        **strip.as_json(),
     }
+
+
+@router.get("/filmstrip/progress")
+async def video_filmstrip_progress(
+    path: str, frames: int = filmstrip.DEFAULT_FRAMES, height: int = filmstrip.TILE_HEIGHT
+) -> dict[str, Any]:
+    """Постепенная подгрузка редкой/черновой ленты кадров слева направо (раз в ~30 с)."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if fsutil.media_kind(target) != "video":
+        raise HTTPException(400, "Лента кадров есть только у видео")
+
+    try:
+        ready, inflight, empty = filmstrip.start_or_status(target, frames, height)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(500, f"Не удалось собрать ленту кадров: {exc}") from exc
+    if empty:
+        return {"ready": True, "empty": True}
+    if ready:
+        return {
+            "ready": True,
+            **ready.as_json(),
+            "url": f"/api/library/filmstrip/image?path={quote(str(target))}&frames={frames}&height={ready.tile_height}&v={ready.path.stem[:12]}",
+        }
+    if inflight and inflight.error:
+        raise HTTPException(500, f"Не удалось собрать ленту кадров: {inflight.error}")
+    if inflight and inflight.version > 0 and inflight.times:
+        loaded_until = min(inflight.duration, inflight.times[-1] + inflight.step)
+        return {
+            "ready": False,
+            "partial": True,
+            "loadedUntil": loaded_until,
+            "tileWidth": inflight.tile_width,
+            "tileHeight": inflight.tile_height,
+            "columns": inflight.columns,
+            "fps": 0,
+            "times": inflight.times,
+            "cuts": [],
+            "url": f"/api/library/filmstrip/partial?path={quote(str(target))}&frames={frames}&height={inflight.tile_height}&v={inflight.version}",
+        }
+    return {"ready": False, "pending": True}
+
+
+@router.get("/filmstrip/partial")
+async def video_filmstrip_partial(
+    path: str, frames: int = filmstrip.DEFAULT_FRAMES, height: int = filmstrip.TILE_HEIGHT, v: str = ""
+) -> FileResponse:
+    """Промежуточная сетка редкой/черновой ленты кадров."""
+    try:
+        target = fsutil.safe_path(path)
+    except (PermissionError, FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    file_path = filmstrip.partial_sprite(target, frames, height)
+    if not file_path:
+        raise HTTPException(404, "Кадры ещё не готовы")
+    return FileResponse(
+        file_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/filmstrip/image")
 async def video_filmstrip_image(
     path: str, frames: int = filmstrip.DEFAULT_FRAMES, height: int = filmstrip.TILE_HEIGHT, v: str = ""
 ) -> FileResponse:
-    """Сам спрайт с кадрами (одна картинка на всю дорожку)."""
+    """Сам спрайт с кадрами (2D-сетка на всю дорожку)."""
     try:
         target = fsutil.safe_path(path)
     except (PermissionError, FileNotFoundError, ValueError) as exc:
         raise HTTPException(404, str(exc)) from exc
 
-    strip = await filmstrip.build(target, frames, height)
+    strip = filmstrip.cached(target, frames, height) or await filmstrip.build(target, frames, height)
     if not strip:
         raise HTTPException(404, "Лента кадров недоступна")
     return FileResponse(

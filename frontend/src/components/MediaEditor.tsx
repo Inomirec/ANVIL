@@ -931,6 +931,9 @@ export function MediaEditor({
   const clearHoldFrame = useCallback(() => {
     holdTargetRef.current = null
     holdVisibleRef.current = false
+    if (holdCanvasRef.current) {
+      holdCanvasRef.current.style.opacity = '0'
+    }
     setHoldVisible(false)
   }, [])
 
@@ -949,7 +952,9 @@ export function MediaEditor({
       applyFades(video, realTime)
     },
     onShow: (streamStart) => {
-      clearHoldFrame()
+      // Живой слой стоит выше holdCanvas (z-[6] > z-[5]): снимаем заморозку
+      // на следующем кадре отрисовки, когда liveVideo уже гарантированно на экране.
+      window.requestAnimationFrame(() => clearHoldFrame())
       syncJassubToLive(streamStart)
       if (useAltAudio) {
         const liveEl = liveVideoRef.current
@@ -1297,6 +1302,9 @@ export function MediaEditor({
       if (!ctx) return
       try {
         ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+        // Синхронно поднимаем opacity прямо на DOM-узле до скрытия liveVideo,
+        // чтобы между ними не было даже однокадрового просвета.
+        canvas.style.opacity = '1'
         holdVisibleRef.current = true
         setHoldVisible(true)
       } catch {
@@ -1311,14 +1319,20 @@ export function MediaEditor({
       flushPendingSeek()
       return
     }
+    // Во время воспроизведения гибридного плеера НЕ открываем нативный <video> —
+    // держим заморозку до первого реального кадра liveVideo (onShow), чтобы
+    // системный декодер Windows HEVC не мог просунуть битый или старый кадр.
+    if (useLiveVideo && playingRef.current) return
     const videoEl = mediaRef.current
     const wanted = holdTargetRef.current
     if (!holdVisibleRef.current || wanted === null || !(videoEl instanceof HTMLVideoElement)) return
     if (Math.abs(videoEl.currentTime - wanted) < 0.35) {
-      // Ждём 1 кадр отрисовки, чтобы GPU точно вывел новый кадр под canvas,
-      // и только затем снимаем заморозку.
-      window.requestAnimationFrame(() => {
+      let cleared = false
+      const release = () => {
+        if (cleared) return
+        cleared = true
         if (
+          !playingRef.current &&
           !videoEl.seeking &&
           pendingSeekRef.current === null &&
           holdTargetRef.current !== null &&
@@ -1326,9 +1340,17 @@ export function MediaEditor({
         ) {
           clearHoldFrame()
         }
-      })
+      }
+      // На паузе ждём реальной выдачи нового кадра композитору (rVFC),
+      // а не просто события seeked, которое приходит на кадр раньше перерисовки DXVA.
+      if (typeof videoEl.requestVideoFrameCallback === 'function') {
+        videoEl.requestVideoFrameCallback(() => release())
+        window.setTimeout(release, 180)
+      } else {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(release))
+      }
     }
-  }, [flushPendingSeek, clearHoldFrame])
+  }, [flushPendingSeek, clearHoldFrame, useLiveVideo])
 
   const seek = useCallback(
     (value: number) => {
@@ -1375,9 +1397,31 @@ export function MediaEditor({
           }
           return
         }
-        // Замораживаем текущий видимый кадр до тех пор, пока нативный <video>
-        // реально не доедет до `at` (или живой поток не нарисует первый кадр),
-        // чтобы на экране никогда не мелькал старый кадр с прошлого места.
+        if (playingRef.current) {
+          // Во время воспроизведения держим замороженный текущий кадр на holdCanvas
+          // и запускаем сразу живой MSE-поток — нативный <video> не дёргаем,
+          // поэтому он не мелькает старым/битым кадром и не конкурирует за диск.
+          if (!nativeUnplayable) {
+            captureHoldFrame(at)
+          } else {
+            if (fallbackFrameTimerRef.current !== null) window.clearTimeout(fallbackFrameTimerRef.current)
+            fallbackFrameTimerRef.current = window.setTimeout(() => {
+              fallbackFrameTimerRef.current = null
+              setFallbackFrameAt(target)
+            }, 120)
+          }
+          live.playFrom(target, true)
+          if (useAltAudio) {
+            if (altCachedUrlRef.current && altAudioRef.current && altAudioRef.current.readyState >= 1) {
+              altAudioRef.current.currentTime = Math.min(target, altAudioRef.current.duration || target)
+            } else if (!altCachedUrlRef.current) {
+              startAltStream(target, false, false)
+            }
+          }
+          return
+        }
+        // На паузе показываем точный стоп-кадр (из нативного <video> или JPEG-запаса),
+        // прикрывая перемотку заморозкой holdCanvas до фактической отрисовки нового кадра.
         const nativeElForHold = mediaRef.current
         const nativeAlreadyAtTarget =
           !live.visible &&
@@ -1388,13 +1432,12 @@ export function MediaEditor({
         if (!nativeUnplayable && !nativeAlreadyAtTarget) {
           captureHoldFrame(at)
         }
-        // Показываем точный стоп-кадр мгновенно (из нативного <video> или JPEG-запаса).
         if (nativeUnplayable) {
           if (fallbackFrameTimerRef.current !== null) window.clearTimeout(fallbackFrameTimerRef.current)
           fallbackFrameTimerRef.current = window.setTimeout(() => {
             fallbackFrameTimerRef.current = null
             setFallbackFrameAt(target)
-          }, playingRef.current ? 120 : 60)
+          }, 60)
         } else {
           const nativeEl = mediaRef.current
           if (nativeEl instanceof HTMLVideoElement) {
@@ -1412,20 +1455,9 @@ export function MediaEditor({
             }
           }
         }
-        if (playingRef.current) {
-          live.playFrom(target, true)
-          if (useAltAudio) {
-            if (altCachedUrlRef.current && altAudioRef.current && altAudioRef.current.readyState >= 1) {
-              altAudioRef.current.currentTime = Math.min(target, altAudioRef.current.duration || target)
-            } else if (!altCachedUrlRef.current) {
-              startAltStream(target, false, false)
-            }
-          }
-        } else {
-          live.hideForNative()
-          syncJassubToNative(at)
-          if (useAltAudio && !altCachedUrlRef.current) stopAltStream()
-        }
+        live.hideForNative()
+        syncJassubToNative(at)
+        if (useAltAudio && !altCachedUrlRef.current) stopAltStream()
         return
       }
       const media = mediaRef.current
@@ -1498,10 +1530,16 @@ export function MediaEditor({
         setTime(frameOf(pos))
         setPlaying(false)
         // Тихо подгоняем нативное видео на место паузы, чтобы шаг стрелками был мгновенным.
+        // Если паузу нажали ещё во время буферизации (пока держится holdCanvas),
+        // обновляем цель заморозки — нативный кадр раскроется сразу после seeked.
         const nativeEl = mediaRef.current
         if (!nativeUnplayable && nativeEl instanceof HTMLVideoElement) {
+          const pauseAt = Math.min(pos + 0.25 / fps, duration || pos)
+          if (holdVisibleRef.current) {
+            holdTargetRef.current = pauseAt
+          }
           nativeEl.pause()
-          nativeEl.currentTime = Math.min(pos + 0.25 / fps, duration || pos)
+          nativeEl.currentTime = pauseAt
         }
         return
       }
@@ -2120,9 +2158,10 @@ export function MediaEditor({
               <canvas
                 ref={holdCanvasRef}
                 aria-hidden
+                style={{ opacity: holdVisible ? 1 : 0 }}
                 className={`pointer-events-none absolute inset-0 z-[5] ${
                   isFullscreen ? 'h-full w-full object-contain' : 'h-full w-full max-h-full max-w-full'
-                } ${holdVisible ? 'opacity-100' : 'opacity-0'}`}
+                }`}
               />
             )}
             {/* Живой H.264-поток (MSE) поверх нативного кадра: включается только для
