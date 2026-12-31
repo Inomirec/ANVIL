@@ -3233,10 +3233,32 @@ def build_segment(
             args += ["-progress", "pipe:1", "-nostats"]
         args.append(str(output))
         return args
-    if not still:
+    if still:
+        if output.suffix.lower() in {".jpg", ".jpeg"}:
+            # Для JPEG явно переводим gbrp в BT.601 full-range: без этого ffmpeg
+            # авто-конвертирует HD-кадр в yuv444p(bt709), а JFIF-декодеры браузера
+            # всегда читают JPEG как BT.601 — цвет заметно уплывает.
+            chain.append(
+                f"{layer}scale=out_color_matrix=bt601:out_range=full:flags=accurate_rnd+full_chroma_int,"
+                f"format=yuvj444p,setparams=colorspace=bt470bg:color_primaries=unknown:color_trc=unknown:range=pc[vout]"
+            )
+        else:
+            # PNG отдаём напрямую в чистом RGB без тегов bt709 (cICP/gAMA):
+            # так браузер рисует его в точности как sRGB без двойной гаммы и
+            # без лишнего YUV-пересчёта — цвета один в один совпадают с видео.
+            chain.append(
+                f"{layer}format=rgb24,setparams=colorspace=gbr:color_primaries=unknown:color_trc=unknown:range=pc[vout]"
+            )
+        layer = "[vout]"
+    else:
         # Сведённый кадр — обратно в обычный вид: его понимают все плееры.
-        # Перевод и пометка — bt709, у всех кусков одинаковые.
-        chain.append(f"{layer}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]")
+        # Перевод и пометка — bt709, у всех кусков одинаковые; setparams
+        # закрепляет теги в самом кадре, иначе ffmpeg сбрасывает primaries/trc
+        # в unknown при записи H.264.
+        chain.append(
+            f"{layer}scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
+            f"format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[vout]"
+        )
         layer = "[vout]"
     args += [*_graph_args(chain), "-map", layer]
     if not still:
@@ -3244,9 +3266,14 @@ def build_segment(
 
     if still:
         args += ["-frames:v", "1"]
-        # Кадру окна просмотра хватает JPEG; в Full HD — чуть выше качество,
-        # чтобы мелкий текст и детали не мылились.
-        args += codec or ["-q:v", "2" if width >= 1600 else "3"]
+        if codec:
+            args += codec
+        elif output.suffix.lower() in {".jpg", ".jpeg"}:
+            args += ["-q:v", "2" if width >= 1600 else "3"]
+        else:
+            # Быстрый PNG без потерь: по скорости равен JPEG (~110 мс), но
+            # полностью исключает сдвиг цветокоррекции между кадром и видео.
+            args += ["-c:v", "png", "-compression_level", "1"]
         # Один кадр пишется картинкой, а image2 читает «%d» в имени как номер
         # кадра: снимок «готово на 100%d» ложился под чужим именем.
         args += ["-update", "1"]
@@ -3274,11 +3301,13 @@ def build_segment(
 
 def build_frame(project: ComposeProject, output: Path, at: float, width: int) -> list[str]:
     """Команда для одного кадра под иглой."""
-    # Высота считается от кадра проекта, чтобы картинка не была растянутой.
-    height = round(width * project.height / project.width)
+    # Чётные размеры — как у черновика просмотра, чтобы кадр и видео
+    # совпадали по сетке пикселей до единицы.
+    even_w = max(2, round(width / 2) * 2)
+    even_h = max(2, round(even_w * project.height / project.width / 2) * 2)
     return build_segment(
         project, output, at=at, span=1.0 / max(project.fps, 1),
-        width=width, height=height, still=True, preview=True,
+        width=even_w, height=even_h, still=True, preview=True,
     )
 
 

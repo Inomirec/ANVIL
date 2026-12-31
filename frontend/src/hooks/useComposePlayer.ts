@@ -921,27 +921,41 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     }
   }, [element, reveal, schedule, preload, fill])
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (fromAt?: number) => {
     const mine = ++run.current
     dropRequests()
     setError(null)
     setPreparing(true)
+    for (const index of [0, 1]) element(index)?.pause()
     silence(current.current)
     silence(upcoming.current)
     current.current = null
     upcoming.current = null
     queue.current = []
+    const cancelPending = () => {
+      if (mine !== run.current) return
+      setPreparing(false)
+      if (playingRef.current && !current.current) {
+        setPlaying(false)
+        useCompose.getState().setPlayback(false, true)
+      }
+    }
     const state = useCompose.getState()
     // Играет то, что под иглой. Метки I и O сюда не вмешиваются: они только
     // для готового файла.
     const finish = state.duration()
     if (finish <= 0) {
-      if (mine === run.current) setPreparing(false)
+      cancelPending()
       return
     }
-    let at = state.playhead
+    let at = fromAt !== undefined ? fromAt : state.playhead
     // Игла осталась в самом конце — начинаем сначала, как любой плеер.
     if (at >= finish - 0.05) at = 0
+    if (fromAt !== undefined) {
+      // Мгновенно переносим иглу на целевую точку (Shift+Space с белой иглы или J/L),
+      // не сбрасывая `playing` и не запрашивая лишний статичный кадр.
+      useCompose.setState({ playhead: at, cue: at })
+    }
     // Первый кусок — прямо с иглы и короткий (`FIRST_SECONDS`): прежде он
     // шёл до ближайшей отметки сетки (6–18 с), и столько же приходилось ждать
     // перед стартом. Дальше куски растут сами (`pieceLength`) до отметки
@@ -985,27 +999,40 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       first = await fetchChunk(at, mine, at, plan.span)
     }
     if (!first || !alive.current || mine !== run.current) {
-      if (mine === run.current) setPreparing(false)
+      cancelPending()
       return
     }
     const { ctx } = graph()
     await ctx.resume()
     if (!alive.current || mine !== run.current) {
-      if (mine === run.current) setPreparing(false)
+      cancelPending()
       return
     }
-    const index = shownRef.current
+    const spareIndex = 1 - shownRef.current
+    const spare = element(spareIndex)
+    const reuseSpare = Boolean(spare && spare.dataset.chunk === first.url && !spare.error)
+    const index = reuseSpare ? spareIndex : shownRef.current
+    const other = element(1 - index)
+    // В Chromium два <video> с одинаковым URL делят блокировку HTTP-кэша:
+    // если запасной тег уже держит этот же файл, второй зависает на readyState=0.
+    // Если запасной уже загрузил нужный кусок — просто переключаемся на него;
+    // иначе сначала освобождаем дублирующий URL у второго элемента.
+    if (other && other.dataset.chunk === first.url) {
+      delete other.dataset.chunk
+      other.removeAttribute('src')
+      other.load()
+    }
     const offset = Math.max(0, at - first.at)
     const target = element(index)
     const cancelled = () => !alive.current || mine !== run.current
     if (!target) {
-      if (mine === run.current) setPreparing(false)
+      cancelPending()
       return
     }
     try {
       const ready = await waitVideoReady(target, first.url, offset, cancelled)
       if (cancelled()) {
-        if (mine === run.current) setPreparing(false)
+        cancelPending()
         return
       }
       if (!ready) throw new DOMException('Video failed to load', 'NotSupportedError')
@@ -1013,7 +1040,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
         await target.play()
       } catch (problem) {
         if (cancelled()) {
-          if (mine === run.current) setPreparing(false)
+          cancelPending()
           return
         }
         // Плеер не открыл кусок или залип на старом состоянии элемента: один
@@ -1023,7 +1050,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
         target.load()
         const retried = await waitVideoReady(target, first.url, offset, cancelled)
         if (cancelled()) {
-          if (mine === run.current) setPreparing(false)
+          cancelPending()
           return
         }
         if (!retried) throw problem
@@ -1033,7 +1060,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
       if (mine === run.current) {
         delete target.dataset.chunk
         usePreviewReady.getState().dirty([[first.at, first.at + first.span]])
-        setPreparing(false)
+        cancelPending()
         setError(
           (problem as Error).name === 'NotSupportedError'
             ? 'Не удалось открыть кусок просмотра. Нажмите «Смотреть» ещё раз — он соберётся заново'
@@ -1044,7 +1071,7 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     }
     if (cancelled()) {
       target.pause()
-      if (mine === run.current) setPreparing(false)
+      cancelPending()
       return
     }
     setPreparing(false)
@@ -1406,8 +1433,15 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
     }
   }, [])
 
+  /** Перезапуск просмотра с белой иглы (`Shift+Space`), не останавливая плеер. */
+  const restart = useCallback(() => {
+    const state = useCompose.getState()
+    const target = state.cue ?? state.playhead
+    void start(target)
+  }, [start])
+
   return {
     playing, preparing, error, volume, setVolume, loop, setLoop,
-    quality, setQuality, start, pause, stop, shown,
+    quality, setQuality, start, restart, pause, stop, shown,
   }
 }

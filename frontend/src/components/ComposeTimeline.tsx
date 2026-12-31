@@ -179,7 +179,8 @@ export function ComposeTimeline({
     setLoop: (value: boolean) => void
     volume: number
     setVolume: (value: number) => void
-    start: () => void
+    start: (fromAt?: number) => void
+    restart: () => void
     pause: () => void
     stop: () => void
   }
@@ -1267,10 +1268,15 @@ export function ComposeTimeline({
         setCompact(!useCompose.getState().compact)
       } else if (event.key === ' ') {
         event.preventDefault()
-        // Space — воспроизведение / пауза на месте; Shift+Space — стоп с откатом к началу.
+        // Space — воспроизведение / пауза на месте;
+        // Shift+Space — во время просмотра сразу продолжает воспроизведение с белой иглы.
         if (player.playing || player.preparing) {
-          if (event.shiftKey) player.stop()
-          else player.pause()
+          if (event.shiftKey) {
+            followPlayhead.current = true
+            player.restart()
+          } else {
+            player.pause()
+          }
         } else {
           player.start()
         }
@@ -1278,21 +1284,25 @@ export function ComposeTimeline({
         // J / L — перемотка на 5 секунд назад и вперёд, зажатая — дальше.
         // Просмотр в обратную сторону не играет (куски собираются со звуком
         // вперёд), поэтому оба — прыжком. Шёл просмотр — продолжается с
-        // нового места. Вперёд — не дальше конца монтажа.
+        // нового места без мигания паузой. Вперёд — не дальше конца монтажа.
         event.preventDefault()
         const was = player.playing || player.preparing
-        if (was) player.pause()
         const state = useCompose.getState()
         const end = Math.max(0, ...state.tracks.flatMap((track) => track.clips.map((clip) => clip.start + clip.duration)))
         const step = key === 'j' || key === 'о' ? -5 : 5
         const target = Math.min(end, Math.max(0, state.playhead + step))
+        const hitEnd = step > 0 && target >= end - 0.05
         followPlayhead.current = true
-        state.setPlayhead(target, step > 0 && Math.abs(target - end) < 1e-4)
-        if (was) player.start()
+        if (was && !hitEnd) {
+          player.start(target)
+        } else {
+          if (was) player.pause()
+          state.setPlayhead(target, step > 0 && Math.abs(target - end) < 1e-4)
+        }
       } else if (key === 'k' || key === 'л') {
         // K — ключ под иглой у настройки с включёнными часиками (Shift+K —
         // убрать ключ под иглой). Часиков нет — K, как в монтажных
-        // программах, запускает и ставит на паузу просмотр.
+        // программах, запускает и ставит на паузу просмотр (Shift+K — заново с белой иглы).
         event.preventDefault()
         const state = useCompose.getState()
         const focus = state.animFocus
@@ -1300,8 +1310,16 @@ export function ComposeTimeline({
           .flatMap((track) => track.clips)
           .find((item) => state.selected.includes(item.id) && focus && groupOf(item, focus))
         if (!clip || !focus) {
-          if (player.playing || player.preparing) player.pause()
-          else player.start()
+          if (player.playing || player.preparing) {
+            if (event.shiftKey) {
+              followPlayhead.current = true
+              player.restart()
+            } else {
+              player.pause()
+            }
+          } else {
+            player.start()
+          }
           return
         }
         if (event.shiftKey) state.unkeyHere(clip.id, focus)
@@ -1824,8 +1842,8 @@ export function ComposeTimeline({
               player.preparing
                 ? 'Готовлю просмотр… Нажмите, чтобы отменить'
                 : player.playing
-                  ? 'Пауза — остановиться на текущем месте (Space или K)'
-                  : 'Смотреть с иглы (Space или K). J и L — на 5 секунд назад и вперёд'
+                  ? 'Пауза — остановиться на текущем месте (Space или K). Shift+Space — продолжить заново с белой иглы'
+                  : 'Смотреть с иглы (Space или K). Shift+Space — заново с белой иглы, J и L — на 5 секунд назад и вперёд'
             }
             onClick={() => (player.playing || player.preparing ? player.pause() : player.start())}
             active={player.playing}
@@ -1839,7 +1857,7 @@ export function ComposeTimeline({
             )}
           </IconButton>
           <IconButton className={TOOL}
-            title="Стоп — остановить и вернуть иглу туда, откуда начали смотреть (Shift+Space)"
+            title="Стоп — остановить и вернуть иглу туда, откуда начали смотреть"
             onClick={() => player.stop()}
             disabled={!player.playing && !player.preparing && cue === null}
           >

@@ -11,6 +11,7 @@ import re
 import tempfile
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -62,7 +63,9 @@ async def frame(request: ComposeFrameRequest) -> Response:
 
     # Свой файл на каждый запрос: два кадра могут считаться одновременно, и
     # общее имя означало бы, что один затирает другой на полуслове.
-    handle, name = tempfile.mkstemp(suffix=".jpg", prefix="sgh-frame-")
+    # Отдаём быстрый PNG без потерь — без BT.601/BT.709 сдвига JPEG, чтобы
+    # стоп-кадр по цветам один в один совпадал с воспроизводимым видео.
+    handle, name = tempfile.mkstemp(suffix=".png", prefix="sgh-frame-")
     import os
 
     os.close(handle)
@@ -70,11 +73,12 @@ async def frame(request: ComposeFrameRequest) -> Response:
     try:
         # Заливки со скруглением, рамкой и тенью рисуются заранее и отдельно:
         # внутри сборки команды ждать ffmpeg было бы нельзя.
-        preview_height = round(request.preview_width * project.height / project.width)
+        preview_width = max(2, round(request.preview_width / 2) * 2)
+        preview_height = max(2, round(preview_width * project.height / project.width / 2) * 2)
         await compose.prepare_fills(
-            project, request.preview_width, preview_height, at=request.at, span=0.05
+            project, preview_width, preview_height, at=request.at, span=0.05
         )
-        args = compose.build_frame(project, target, request.at, request.preview_width)
+        args = compose.build_frame(project, target, request.at, preview_width)
         process = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.DEVNULL,
@@ -94,7 +98,7 @@ async def frame(request: ComposeFrameRequest) -> Response:
 
     return Response(
         content=data,
-        media_type="image/jpeg",
+        media_type="image/png",
         headers={
             "Cache-Control": "no-store",
             # Какие файлы пропали — окно откроет по ним список пропавших.
@@ -109,7 +113,7 @@ async def frame(request: ComposeFrameRequest) -> Response:
 _DRAFT_KEEP = 600
 #: Версия сборки черновиков. Меняется, когда меняется то, как собирается
 #: кусок, — иначе просмотр брал бы из запаса куски, собранные по-старому.
-_DRAFT_VERSION = "28"
+_DRAFT_VERSION = "29"
 #: Пока собирается один кусок, следующий ждёт: иначе десяток ffmpeg разом
 #: положит машину, ради которой всё это и затевалось.
 _draft_lock = asyncio.Lock()
@@ -124,7 +128,11 @@ def _draft_dir() -> Path:
 
 
 def _prune_drafts(directory: Path) -> None:
-    files = sorted(directory.iterdir(), key=lambda item: item.stat().st_mtime, reverse=True)
+    files = sorted(
+        (item for item in directory.iterdir() if ".part." not in item.name),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
     for stale in files[_DRAFT_KEEP:]:
         with contextlib.suppress(OSError):
             stale.unlink()
@@ -143,20 +151,27 @@ async def _draft_sound(video: Path, span: float) -> Path | None:
         with contextlib.suppress(OSError):
             os.utime(target)
         return target
+    part = target.with_name(f"{target.stem}.{uuid.uuid4().hex[:6]}.part.wav")
     process = await asyncio.create_subprocess_exec(
         binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(video), "-map", "0:a:0", "-vn",
         "-af", "apad", "-t", f"{span:.3f}",
-        "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(target),
+        "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(part),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
         creationflags=binaries.CREATE_NO_WINDOW,
         env=binaries.subprocess_env(),
     )
     await process.wait()
-    if process.returncode != 0 or not target.exists():
-        target.unlink(missing_ok=True)
+    if process.returncode != 0 or not part.exists() or not part.stat().st_size:
+        part.unlink(missing_ok=True)
         return None
+    try:
+        os.replace(part, target)
+    except OSError:
+        part.unlink(missing_ok=True)
+        if not target.exists():
+            return None
     return target
 
 
@@ -204,8 +219,9 @@ async def warm(request: ComposeDraftRequest) -> dict:
         project = await compose.prepare(request.project, skip_missing=True, lost=[])
     except FileNotFoundError:
         return {"ok": False}
-    width = round(request.height * project.width / project.height)
-    await compose.prepare_fills(project, width, request.height, at=request.at, span=request.span)
+    height = max(2, round(request.height / 2) * 2)
+    width = max(2, round(height * project.width / project.height / 2) * 2)
+    await compose.prepare_fills(project, width, height, at=request.at, span=request.span)
     return {"ok": True}
 
 
@@ -264,13 +280,20 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
             if target.exists():
                 cached = True
             else:
-                width = round(request.height * project.width / project.height)
-                await compose.prepare_fills(project, width, request.height, at=at, span=span)
+                height = max(2, round(request.height / 2) * 2)
+                width = max(2, round(height * project.width / project.height / 2) * 2)
+                await compose.prepare_fills(project, width, height, at=at, span=span)
+
+                part = target.with_name(f"{target.stem}.{uuid.uuid4().hex[:6]}.part.mp4")
 
                 async def _encode_draft(codec_args: list[str]) -> tuple[int, bytes]:
+                    # Пишем во временный файл и атомарно переименовываем только по
+                    # завершении: иначе параллельный запрос на тот же кусок (например,
+                    # перемотка J/L во время фонового предпросчёта) видел `target.exists()`
+                    # на недописанном MP4 и падал с MEDIA_ERR_SRC_NOT_SUPPORTED.
                     args = compose.build_segment(
-                        project, target, at=at, span=span,
-                        width=width, height=request.height, preview=True,
+                        project, part, at=at, span=span,
+                        width=width, height=height, preview=True,
                         compare=request.compare, codec=codec_args,
                     )
                     proc = await asyncio.create_subprocess_exec(
@@ -300,13 +323,13 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
                 # Если аппаратное кодирование черновика не прошло (например,
                 # заняты сессии видеокарты или редкий размер кадра) — тихо
                 # повторяем на процессоре, чтобы просмотр не обрывался.
-                if (rc != 0 or not target.exists()) and chosen_codec is not compose.DRAFT_CODEC:
-                    target.unlink(missing_ok=True)
+                if (rc != 0 or not part.exists() or not part.stat().st_size) and chosen_codec is not compose.DRAFT_CODEC:
+                    part.unlink(missing_ok=True)
                     if not await http.is_disconnected():
                         rc, err = await _encode_draft(compose.DRAFT_CODEC)
 
-                if rc != 0 or not target.exists():
-                    target.unlink(missing_ok=True)
+                if rc != 0 or not part.exists() or not part.stat().st_size:
+                    part.unlink(missing_ok=True)
                     if await http.is_disconnected():
                         raise HTTPException(409, "Кусок больше не нужен")
                     detail = err.decode("utf-8", "replace").strip().splitlines()
@@ -315,6 +338,7 @@ async def draft(request: ComposeDraftRequest, http: Request) -> dict:
                         "Не удалось собрать просмотр: "
                         + (detail[0] if detail else "неизвестно"),
                     )
+                os.replace(part, target)
                 _prune_drafts(target.parent)
 
     sound = await _draft_sound(target, span)

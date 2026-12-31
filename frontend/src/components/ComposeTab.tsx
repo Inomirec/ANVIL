@@ -330,6 +330,9 @@ export function ComposeTab() {
   const spareRef = useRef<HTMLVideoElement>(null)
   const videoPair = useRef<[typeof videoRef, typeof videoRef]>([videoRef, spareRef]).current
   const frameBox = useRef<HTMLDivElement>(null)
+  const stageBox = useRef<HTMLDivElement>(null)
+  const [stageRect, setStageRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
+  const [dpr, setDpr] = useState(() => window.devicePixelRatio || 1)
   const player = useComposePlayer(videoPair, compare)
   // Чтение файла занимает мгновение, но окно без этого выглядит зависшим.
   // Держим и место, откуда началась работа: значок должен появиться под
@@ -575,8 +578,8 @@ export function ComposeTab() {
       const fullWidth = (() => {
         if (curQuality === 'auto') return Math.min(view.width, 960)
         const targetShort = view.custom ? curQuality : Math.min(curQuality, view.quality)
-        const targetH = Math.round((targetShort * view.height) / Math.min(view.width, view.height))
-        return Math.min(3840, Math.max(160, Math.round((targetH * view.width) / view.height)))
+        const targetH = Math.max(2, Math.round(((targetShort * view.height) / Math.min(view.width, view.height)) / 2) * 2)
+        return Math.min(3840, Math.max(160, Math.round(((targetH * view.width) / view.height) / 2) * 2))
       })()
       // Пока человек активно водит иглой — берём качество из настройки
       // «Качество кадра при ведении иглы» (по умолчанию 480p), чтобы кадры
@@ -1208,6 +1211,87 @@ export function ComposeTab() {
       ? tracks.flatMap((track) => track.clips).find((clip) => clip.id === selected[0])
       : undefined
 
+  // Отслеживаем смену масштаба монитора (например, перетаскивание окна между
+  // мониторами 100% и 125%), чтобы `frameLayout` сразу перепривязался к целым
+  // физическим пикселям нового монитора.
+  useEffect(() => {
+    const syncDpr = () => setDpr(window.devicePixelRatio || 1)
+    const mq = window.matchMedia?.(`(resolution: ${dpr}dppx)`)
+    mq?.addEventListener('change', syncDpr)
+    window.addEventListener('resize', syncDpr)
+    return () => {
+      mq?.removeEventListener('change', syncDpr)
+      window.removeEventListener('resize', syncDpr)
+    }
+  }, [dpr])
+
+  // Меряем сцену просмотра, чтобы привязать контейнер кадра (и <img>, и <video>)
+  // строго к целым физическим пикселям экрана на любом масштабе (view/pan и DPI):
+  // без этого Chromium привязывает текстуру <video> к целым пикселям, а <img>
+  // рисует с дробным смещением — при старте/паузе кадр прыгает на 1 px.
+  useLayoutEffect(() => {
+    const el = stageBox.current
+    if (!el) return
+    const measure = () => {
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
+      setStageRect((prev) =>
+        prev &&
+        Math.abs(prev.left - r.left) < 0.001 &&
+        Math.abs(prev.top - r.top) < 0.001 &&
+        Math.abs(prev.width - r.width) < 0.001 &&
+        Math.abs(prev.height - r.height) < 0.001
+          ? prev
+          : { left: r.left, top: r.top, width: r.width, height: r.height },
+      )
+    }
+    measure()
+    const watch = new ResizeObserver(measure)
+    watch.observe(el)
+    window.addEventListener('resize', measure)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [clips, width, height, shownTimeline, meterWidth, dpr])
+
+  // Базовый размер вписанного кадра (при view=1, pan=0) и его итоговые
+  // координаты в целых физических пикселях экрана (без CSS scale() поверх видео).
+  const frameLayout = (() => {
+    if (!stageRect || !clips || width <= 0 || height <= 0) return null
+    const padTop = 34
+    const availW = Math.max(1, stageRect.width)
+    const availH = Math.max(1, stageRect.height - padTop)
+    const aspect = width / height
+    const baseW = Math.min(availW, availH * aspect)
+    const baseH = baseW / aspect
+    const baseCenterX = availW / 2
+    const baseCenterY = padTop + availH / 2
+    const rawW = baseW * view
+    const rawH = baseH * view
+    const rawLeft = baseCenterX + pan.x - rawW / 2
+    const rawTop = baseCenterY + pan.y - rawH / 2
+    // Шаг в CSS-пикселях, дающий одновременно целые CSS-пиксели (без 1/64
+    // погрешности Blink LayoutUnit) и целые физические пиксели монитора:
+    // 100%/200% → 1px, 150% → 2px, 125%/175% → 4px.
+    const cssStep = [1, 2, 4, 5, 8].find((k) => Math.abs(k * dpr - Math.round(k * dpr)) < 1e-3) ?? 1 / dpr
+    const snap = (px: number) => Math.round(px / cssStep) * cssStep
+    const absLeft = snap(stageRect.left + rawLeft)
+    const absTop = snap(stageRect.top + rawTop)
+    const absRight = snap(stageRect.left + rawLeft + rawW)
+    const absBottom = snap(stageRect.top + rawTop + rawH)
+    return {
+      baseW,
+      baseH,
+      screenCenterX: stageRect.left + baseCenterX,
+      screenCenterY: stageRect.top + baseCenterY,
+      left: absLeft - stageRect.left,
+      top: absTop - stageRect.top,
+      width: Math.max(1, absRight - absLeft),
+      height: Math.max(1, absBottom - absTop),
+    }
+  })()
+
   return (
     // Пока файл читается, у курсора висит подпись: файл ложится на дорожку не
     // мгновенно, и без этого кажется, что окно зависло. Одного вида курсора
@@ -1236,24 +1320,23 @@ export function ComposeTab() {
               // нужный кусок кадра уезжает неизвестно куда.
               if (!clips) return
               event.preventDefault()
-              const box = frameBox.current?.getBoundingClientRect()
               // Отдалять можно до половины: клип, вылезший за край кадра,
               // иначе не ухватить за уголок — он оказывается за пределами окна.
               const next = Math.min(
                 6,
                 Math.max(0.5, Number((view * (event.deltaY < 0 ? 1.15 : 1 / 1.15)).toFixed(3))),
               )
-              if (box) {
-                const toX = event.clientX - (box.left + box.width / 2)
-                const toY = event.clientY - (box.top + box.height / 2)
+              if (frameLayout) {
+                const toX = event.clientX - frameLayout.screenCenterX
+                const toY = event.clientY - frameLayout.screenCenterY
                 const keep = next / view
                 const x = toX - (toX - pan.x) * keep
                 const y = toY - (toY - pan.y) * keep
                 // Отдалённый кадр уходит от середины не дальше 20% своего
                 // размера — как и при перетаскивании, иначе первое же
                 // движение мыши прыжком вернуло бы его к краю запаса.
-                const edgeX = next < 1 ? box.width * 0.2 : Infinity
-                const edgeY = next < 1 ? box.height * 0.2 : Infinity
+                const edgeX = next < 1 ? frameLayout.baseW * 0.2 : Infinity
+                const edgeY = next < 1 ? frameLayout.baseH * 0.2 : Infinity
                 setPan({
                   x: Math.max(-edgeX, Math.min(edgeX, x)),
                   y: Math.max(-edgeY, Math.min(edgeY, y)),
@@ -1270,9 +1353,10 @@ export function ComposeTab() {
               event.preventDefault()
               const from = { x: event.clientX, y: event.clientY }
               const was = { ...pan }
-              const box = frameBox.current
               const reach =
-                view <= 1 && box ? { x: box.offsetWidth * 0.2, y: box.offsetHeight * 0.2 } : null
+                view <= 1 && frameLayout
+                  ? { x: frameLayout.baseW * 0.2, y: frameLayout.baseH * 0.2 }
+                  : null
               const limit = (value: number, edge: number | undefined) =>
                 edge === undefined ? value : Math.max(-edge, Math.min(edge, value))
               const move = (moved: MouseEvent) => {
@@ -1373,7 +1457,8 @@ export function ComposeTab() {
                 стоит под ней, а не заходит под неё. Под плашку уходит только
                 увеличенный кадр. */}
             <div
-              className={`flex min-h-0 min-w-0 flex-1 items-center justify-center ${
+              ref={stageBox}
+              className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center ${
                 clips > 0 ? 'pt-[34px]' : ''
               }`}
               style={{ containerType: 'size' }}
@@ -1391,30 +1476,25 @@ export function ComposeTab() {
                 // Без обрезки по своему краю: увеличенный кадр выходит на всю
                 // сцену, а не остаётся в окошке обычного размера с пустыми
                 // полями по бокам. Обрезает сам кадр (ниже) и сцена.
-                className="relative"
-                style={{
-                  aspectRatio: `${width} / ${height}`,
-                  // Кадр вписывается в свободное место целиком, сохраняя свою
-                  // форму. Пары «высота 100% и ширина по форме» не хватало:
-                  // когда места по ширине меньше, чем просит форма, ограничение
-                  // срезало ширину, а высота оставалась прежней — и кадр 16:9
-                  // показывался почти квадратным. Считаем ширину сами, по
-                  // меньшей из двух сторон свободного места.
-                  width: `min(100cqw, calc(100cqh * ${width} / ${height}))`,
-                  // Надпись в кадре задана долями его высоты: объявляем кадр
-                  // контейнером, и её размер считается прямо в CSS, как в
-                  // готовом файле, — без замеров на каждое изменение окна.
-                  containerType: 'size',
-                }}
-              >
-              {/* Всё содержимое кадра увеличивается целиком — и картинка, и
-                  сетка, и рамка клипа. Точка увеличения та, где было колесо,
-                  поэтому нужное место остаётся под курсором. */}
-              <div
-                className="absolute inset-0"
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${view})`,
-                }}
+                // Координаты и размер с учётом view/pan привязаны к целым
+                // физическим пикселям без CSS scale(), чтобы <img> и <video>
+                // не расходились на 1 px при воспроизведении и паузе.
+                className={frameLayout ? 'absolute' : 'relative'}
+                style={
+                  frameLayout
+                    ? {
+                        left: frameLayout.left,
+                        top: frameLayout.top,
+                        width: frameLayout.width,
+                        height: frameLayout.height,
+                        containerType: 'size',
+                      }
+                    : {
+                        aspectRatio: `${width} / ${height}`,
+                        width: `min(100cqw, calc(100cqh * ${width} / ${height}))`,
+                        containerType: 'size',
+                      }
+                }
               >
                 {/* Обрезается по краю кадра только сама картинка. Рамки клипов
                     и надпись лежат поверх и выходят на сцену: за краем кадра
@@ -1440,15 +1520,14 @@ export function ComposeTab() {
                     muted
                     playsInline
                     onError={() => {
-                      if (player.playing && player.shown === index) player.stop()
+                      if (player.playing && !player.preparing && player.shown === index) player.stop()
                     }}
                   />
                 ))}
                 {!player.playing && !holdVideo && frameUrl && (
-                  // Во весь кадр без полей: размер картинки чётный и чуть
-                  // расходится с формой кадра, и при вписывании снизу
-                  // оставалась чёрная полоса, которой в файле нет.
-                  <img src={frameUrl} alt="" decoding="sync" className="h-full w-full object-fill" />
+                  // Во весь кадр без полей: те же absolute inset-0, что у <video>,
+                  // чтобы <img> и <video> делили идентичный прямоугольник.
+                  <img src={frameUrl} alt="" decoding="sync" className="absolute inset-0 block h-full w-full object-fill" />
                 )}
                 {/* Сравнение: левая половина — без эффектов, правая — с ними
                     (и на остановленном кадре, и во время воспроизведения). */}
@@ -1547,10 +1626,6 @@ export function ComposeTab() {
                       hideInk={item.hideInk}
                     />
                   ))}
-
-              </div>
-
-
               </div>
             )}
             </div>

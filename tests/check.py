@@ -1059,10 +1059,78 @@ def _server_compose_checks(server: Server, media: dict[str, Path]) -> None:
         print("\n== Монтаж")
         project = montage(media)
         status, data = server.call("POST", "/api/compose/frame", {"project": project, "at": 1.0, "preview_width": 640})
-        check("кадр под иглой", status == 200 and isinstance(data, bytes) and len(data) > 1000, f"код {status}")
+        check("кадр под иглой (PNG без потерь)", status == 200 and isinstance(data, bytes) and data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 1000, f"код {status}")
         status, data = server.call("POST", "/api/compose/draft", {"project": project, "at": 0, "span": 2, "total": 6, "height": 360})
         check("кусок просмотра", status == 200 and isinstance(data, dict) and abs(data.get("span", 0) - 2) < 0.01,
               f"код {status}: {str(data)[:200]}")
+
+        # Совпадение цветокоррекции между стоп-кадром (/frame) и куском просмотра (/draft):
+        # раньше JPEG кодировался матрицей BT.709 без тегов (браузер читал как BT.601),
+        # а PNG с унаследованным color_trc=bt709 получал двойную гамму.
+        color_src = MEDIA / "color_bt709.mp4"
+        run([
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i",
+            "color=c=#252831:s=360x640:r=30:d=1,"
+            "drawbox=x=40:y=60:w=110:h=110:color=#c85032:t=fill,"
+            "drawbox=x=210:y=60:w=110:h=110:color=#32a852:t=fill,"
+            "drawbox=x=40:y=210:w=110:h=110:color=#3264c8:t=fill,"
+            "drawbox=x=210:y=210:w=110:h=110:color=#d0b040:t=fill,"
+            "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,"
+            "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            str(color_src),
+        ])
+        color_proj = {
+            "width": 360, "height": 640, "fps": 30, "quality": 360, "shape": "16:9", "turned": True, "custom": False,
+            "tracks": [{"id": "cv", "kind": "video", "level": 1, "name": "Видео", "clips": [
+                {"id": "cc1", "source": str(color_src), "kind": "video",
+                 "start": 0.0, "duration": 1.0, "sourceIn": 0.0, "sourceDuration": 1.0, "hasAudio": False},
+            ]}],
+        }
+        scf, dcf = server.call("POST", "/api/compose/frame", {"project": color_proj, "at": 0.2, "preview_width": 360})
+        scd, dcd = server.call("POST", "/api/compose/draft", {"project": color_proj, "at": 0.0, "span": 1.0, "total": 1.0, "height": 640})
+        color_ok = False
+        color_msg = f"frame={scf} draft={scd}"
+        if scf == 200 and isinstance(dcf, bytes) and scd == 200 and isinstance(dcd, dict) and dcd.get("url"):
+            f_png = WORK / "color_frame.png"
+            f_png.write_bytes(dcf)
+            sv, raw_mp4 = server.call("GET", dcd["url"])
+            if sv == 200 and isinstance(raw_mp4, (bytes, bytearray)):
+                f_mp4 = WORK / "color_draft.mp4"
+                f_mp4.write_bytes(raw_mp4)
+                fi = stream(probe(f_png), "video") or {}
+                di = stream(probe(f_mp4), "video") or {}
+                tags_ok = (
+                    fi.get("codec_name") == "png"
+                    and fi.get("color_transfer", "unknown") == "unknown"
+                    and di.get("color_space") == "bt709"
+                    and di.get("color_transfer") == "bt709"
+                    and di.get("color_primaries") == "bt709"
+                    and di.get("color_range") == "tv"
+                )
+                raw_f = run([FFMPEG, "-v", "error", "-i", str(f_png), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+                raw_d = run([FFMPEG, "-v", "error", "-i", str(f_mp4), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+                max_diff = 999.0
+                if len(raw_f) == 360 * 640 * 3 and len(raw_d) == 360 * 640 * 3:
+                    max_diff = 0.0
+                    for px, py in [(95, 115), (265, 115), (95, 265), (265, 265), (180, 480)]:
+                        rf = gf = bf = rd = gd = bd = n = 0
+                        for yy in range(py - 8, py + 9):
+                            for xx in range(px - 8, px + 9):
+                                idx = (yy * 360 + xx) * 3
+                                rf += raw_f[idx]; gf += raw_f[idx + 1]; bf += raw_f[idx + 2]
+                                rd += raw_d[idx]; gd += raw_d[idx + 1]; bd += raw_d[idx + 2]
+                                n += 1
+                        max_diff = max(max_diff, abs(rf - rd) / n, abs(gf - gd) / n, abs(bf - bd) / n)
+                color_ok = tags_ok and max_diff <= 2.0
+                color_msg = (
+                    f"frame={fi.get('codec_name')}/{fi.get('color_transfer')} "
+                    f"draft={di.get('color_space')}/{di.get('color_transfer')}/{di.get('color_primaries')}/{di.get('color_range')} "
+                    f"max_rgb_diff={max_diff:.2f}"
+                )
+        check("цвет стоп-кадра и черновика просмотра совпадает (BT.709 / sRGB)", color_ok, color_msg)
 
         gap_proj = {
             "width": 640, "height": 360, "fps": 30, "quality": 360, "shape": "16:9", "turned": False, "custom": False,
