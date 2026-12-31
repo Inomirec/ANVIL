@@ -763,21 +763,26 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
   }, [graph, load, sound])
 
   /** Собирает куски впрок: первые 60 с держит с готовым звуком в очереди,
-   * а дальше продолжает предпросчёт на сервере вплоть до конца ролика. */
+   * а дальше продолжает предпросчёт на сервере до конца ролика и, если
+   * просмотр начинали с середины, дособирает начало до полного покрытия. */
   const fill = useCallback(async () => {
     if (filling.current) return
     filling.current = true
     const mine = run.current
     // Указатель для дальнего предпросчёта (дальше 60 с в очереди — на диск сервера).
     let farCursor: number | null = null
+    // После того как дошли до конца ролика, один раз заворачиваем в 0:00,
+    // чтобы дорендерить куски до точки старта (полный фон-предпросчёт).
+    let wrapped = false
     try {
       while (alive.current && mine === run.current) {
         if (!current.current) break
         const ahead = queue.current.reduce((sum, item) => sum + item.span, 0)
-        if (ahead < AHEAD_SECONDS) {
+        const nextAt = ahead < AHEAD_SECONDS ? nextStart() : null
+        if (ahead < AHEAD_SECONDS && nextAt !== null) {
           farCursor = null
-          const at = nextStart()
-          if (at === null) break
+          wrapped = false
+          const at = nextAt
           const version = usePreviewReady.getState().version
           const ranges = usePreviewReady.getState().ranges
           const maxEnd = loopRange(at)?.end ?? Infinity
@@ -803,13 +808,14 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
           schedule()
           preload()
         } else {
-          // Очередь на 60 с вперёд уже забита — продолжаем собирать оставшийся
-          // ролик на диск сервера до самого конца (не раздувая память браузера
-          // декодированным звуком; когда просмотр дойдёт сюда, файлы уже в кэше).
+          // Очередь вперёд уже забита (или дошла до конца ролика) — продолжаем
+          // собирать оставшиеся куски на диск сервера, не раздувая память браузера
+          // декодированным звуком. Дойдя до конца — заворачиваем в 0:00, чтобы
+          // дособрать пропущенную половину до точки старта.
           const finish = useCompose.getState().duration()
           const playingAt = current.current.chunk.at
           const activeLoop = loopRange(playingAt)
-          const endLimit = activeLoop ? activeLoop.end : finish
+          const endLimit = !wrapped && activeLoop ? activeLoop.end : finish
           if (farCursor === null) {
             const last =
               queue.current[queue.current.length - 1] ??
@@ -817,15 +823,24 @@ export function useComposePlayer(videos: [VideoRef, VideoRef], compare = false) 
               current.current?.chunk
             farCursor = last ? last.at + last.span : finish
           }
-          if (farCursor >= endLimit - 0.05) break
+          if (farCursor >= endLimit - 0.05) {
+            if (wrapped) break
+            wrapped = true
+            farCursor = 0
+            continue
+          }
           const ranges = usePreviewReady.getState().ranges
           const existing = findReadyCovering(ranges, farCursor, endLimit, finish)
           if (existing && existing.at + existing.span > farCursor + 0.05) {
             farCursor = existing.at + existing.span
             continue
           }
-          const len = Math.min(CHUNK_SECONDS, endLimit - farCursor)
-          if (len <= 0.05) break
+          const rawLen = Math.min(CHUNK_SECONDS, endLimit - farCursor)
+          const len = clipToNextReady(ranges, farCursor, rawLen)
+          if (len <= 0.05) {
+            farCursor += Math.max(0.1, rawLen)
+            continue
+          }
           const built = await fetchChunk(farCursor, mine, farCursor, len, undefined, true)
           if (!built || mine !== run.current || !alive.current) break
           farCursor = built.at + built.span

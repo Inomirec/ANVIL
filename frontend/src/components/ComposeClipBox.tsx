@@ -890,7 +890,7 @@ export function ClipBox({
               fading
                 ? 'opacity-0 group-hover/level:opacity-60'
                 : level >= 1
-                ? 'opacity-20 group-hover/level:opacity-90 group-hover:opacity-60'
+                ? 'opacity-0 group-hover/level:opacity-80'
                 : 'opacity-100'
             }`}
             style={sound ? { background: hexRgba(soundColor, 0.9) } : undefined}

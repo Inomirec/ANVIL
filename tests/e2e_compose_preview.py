@@ -491,6 +491,60 @@ def main() -> int:
                 if await playing():
                     failures.append("Space pause failed")
 
+                # Проверка 1: верхняя полоска уровня/непрозрачности скрыта (opacity: 0), пока её не трогали
+                level_opacities = await ev(
+                    "JSON.stringify([...document.querySelectorAll('.cursor-ns-resize > div')].map(el => getComputedStyle(el).opacity))"
+                )
+                print(f"  Скрытая верхняя полоска клипов (opacity): {level_opacities}")
+                ops = json.loads(level_opacities)
+                if not ops or any(float(v) > 0.01 for v in ops):
+                    failures.append(f"Top level line still visible at rest: {ops}")
+
+                # Проверка 2: старт с середины ролика (5 с) дорендеривает хвост до конца,
+                # а затем автоматически заворачивает в 0:00 и добирает первую половину.
+                await cdp("Page.navigate", {"url": f"http://127.0.0.1:{srv_port}/?r=2"})
+                for _ in range(60):
+                    ok = await ev(
+                        """(() => {
+                        if (window.location.search !== '?r=2') return false;
+                        const tab = [...document.querySelectorAll('button')].find(b => b.textContent && b.textContent.trim() === 'Монтаж');
+                        if (tab && !document.querySelector('video')) tab.click();
+                        const img = document.querySelector('.stage img');
+                        return Boolean(img && img.complete && img.naturalWidth > 0);
+                    })()"""
+                    )
+                    if ok:
+                        break
+                    await asyncio.sleep(0.15)
+                # Прыгаем на 5 с на паузе и запускаем просмотр с середины (чистый usePreviewReady)
+                await asyncio.sleep(0.2)
+                await key("l", "KeyL")
+                await asyncio.sleep(0.15)
+                await key(" ", "Space")
+                assert await wait_playing(), "Start from middle failed"
+                # Ждём, пока фоновый предпросчёт покроет и 0:00..5:00, и 5:00..10:00
+                covered_start = False
+                bars = []
+                for _ in range(60):
+                    bars = json.loads(
+                        await ev(
+                            """JSON.stringify([...document.querySelectorAll('[class*="bg-accent/45"]')].map(el => ({
+                                left: parseFloat(el.style.left || '0'),
+                                width: parseFloat(el.style.width || '0')
+                            })))"""
+                        )
+                    )
+                    # Должен быть единый или покрывающий отрезок начиная от 0:00 (left <= 2) и шириной на весь ролик
+                    if any(b["left"] <= 2 and b["width"] > 50 for b in bars):
+                        covered_start = True
+                        break
+                    await asyncio.sleep(0.15)
+                tc_mid = await tc()
+                await key(" ", "Space")
+                print(f"  Полный фон-предпросчёт со старта в середине (tc={tc_mid}): covered_start={covered_start} bars={bars}")
+                if not covered_start:
+                    failures.append("Wrap-around background prebuild did not render 0:00..5:00 when started from middle")
+
         asyncio.run(run_browser())
     finally:
         if edge:
