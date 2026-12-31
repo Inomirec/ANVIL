@@ -433,12 +433,16 @@ export function ClipMenu({
           !state.hasTextStyleCopy(),
         )}
       {clip.kind === 'text' &&
-        speech.status?.ready &&
-        item(
-          many ? `Время слов по речи (${state.selected.length})` : 'Время слов по речи',
-          '',
-          () => void timeBySpeech(state.selected.length ? state.selected : [clipId]),
-          speech.busy,
+        speech.status?.ready && (
+          <>
+            <div className="my-1 h-px bg-line-soft" />
+            {item(
+              many ? `Подсветить слова по речи (${state.selected.length})` : 'Подсветить слова по речи',
+              '',
+              () => void timeBySpeech(state.selected.length ? state.selected : [clipId]),
+              speech.busy,
+            )}
+          </>
         )}
       {(clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio') && (
         <>
