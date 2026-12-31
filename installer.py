@@ -400,6 +400,10 @@ class Worker:
                 shutil.copytree(
                     src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
                 )
+            for doc in ("ДЛЯ-НЕЙРОСЕТИ.md",):
+                src = source / doc
+                if src.is_file():
+                    shutil.copy2(src, self.target / doc)
 
         # Кладём рядом с программой самих себя: этот же файл будет её запускать.
         if getattr(sys, "frozen", False):

@@ -21,6 +21,7 @@ echo   Собираю...
   --add-data "%CD%\backend;backend" ^
   --add-data "%CD%\assets;assets" ^
   --add-data "%CD%\scripts;scripts" ^
+  --add-data "%CD%\ДЛЯ-НЕЙРОСЕТИ.md;." ^
   --distpath "%CD%\dist-setup" --workpath "%CD%\build-setup" ^
   --specpath "%CD%\build-setup" installer.py
 if errorlevel 1 goto :fail
