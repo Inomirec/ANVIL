@@ -120,7 +120,7 @@ export function PhraseShapeFields({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-1.5">
         <button
           type="button"
           onClick={toggleUnit}
@@ -129,29 +129,29 @@ export function PhraseShapeFields({
               ? 'Предел — в словах. Нажмите — задавать в символах (удобнее для коротких слов и точной ширины)'
               : 'Предел — в символах. Нажмите — задавать в словах'
           }
-          className="inline-flex items-center gap-1 rounded-md border border-line-soft px-1.5 py-0.5 text-[11.5px] text-ink-dim transition-colors hover:border-line hover:text-ink"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line-soft px-1.5 py-0.5 text-[11.5px] text-ink-dim transition-colors hover:border-line hover:text-ink"
         >
           {words ? 'Слов' : 'Символов'}
           <ArrowLeftRight size={11} className="text-ink-faint" />
         </button>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => onChange({ ...shape, limit: 0 })}
             title="Автоматически: фразами до конца предложения или паузы"
-            className={`rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            className={`whitespace-nowrap rounded-lg px-2 py-1 text-[12px] font-medium transition-colors ${
               isAuto
                 ? 'bg-surface-3 text-ink shadow-sm'
-                : 'text-ink-faint hover:bg-surface-2 hover:text-ink'
+                : 'text-ink-faint hover:bg-surface-3/60 hover:text-ink'
             }`}
           >
             Авто
           </button>
           <div
-            className={`flex items-center rounded-lg border px-1 py-0.5 transition-colors ${
+            className={`flex items-center rounded-lg border px-0.5 py-0.5 transition-colors ${
               !isAuto
-                ? 'border-line-soft bg-surface-2 text-ink'
-                : 'border-transparent bg-surface-2/60 text-ink-faint'
+                ? 'border-line bg-surface-3/60 text-ink'
+                : 'border-line-soft bg-surface/40 text-ink-faint'
             }`}
           >
             <button

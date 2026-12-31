@@ -122,12 +122,14 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
       summary={status === null || status.ready ? undefined : 'не установлено'}
     >
       {status === null ? (
-        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
-          <Spinner size={12} />
-          Проверяю…
-        </p>
+        <div className="rounded-xl bg-surface-2 px-3 py-2.5">
+          <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+            <Spinner size={12} />
+            Проверяю…
+          </p>
+        </div>
       ) : !status.ready ? (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Субтитры по речи, поиск по словам и время слов у надписей — нейросетью (Whisper или
             GigaAM). Ставится по желанию в настройках на вкладке «Нейросети».
@@ -138,18 +140,16 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
         </div>
       ) : (
         <div className="space-y-2.5">
-          {/* Язык и дорожка — одной строкой, как «Скорость» и «Контейнер».
-              Дорожка — какую слушать: в сложном монтаже звук разный —
-              озвучка, музыка, звуки, вставки на другом языке. */}
-          <div className="flex gap-2">
+          {/* Язык и дорожка — общие для субтитров и поиска по речи. */}
+          <div className="flex gap-2 rounded-xl bg-surface-2 px-3 py-2.5">
             {status.activeBackend === 'gigaam' ? (
-              <div className="min-w-0 flex-1 space-y-1">
+              <div className="min-w-0 flex-1">
                 <span className="label">Язык</span>
                 <div
-                  className="field flex h-8 items-center truncate text-[12px] text-ink-soft"
+                  className="field flex h-[34px] items-center truncate text-[12.5px] text-ink-soft"
                   title="GigaAM v4 автоматически распознаёт русский и английский"
                 >
-                  Русский + англ.
+                  RU + EN
                 </div>
               </div>
             ) : (
@@ -170,112 +170,118 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             />
           </div>
 
-          <PhraseShapeFields shape={shape} onChange={setShape} />
+          <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+            <span className="label">Субтитры</span>
+            <PhraseShapeFields shape={shape} onChange={setShape} />
 
-          {!(shape.unit === 'words' && shape.limit === 1) && (
-            <Toggle
-              checked={timed}
-              onChange={(value) => {
-                setTimed(value)
-                remember(TIMED_KEY, value)
-              }}
-              label="Подсветка слов по речи"
-              hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
-            />
-          )}
+            {!(shape.unit === 'words' && shape.limit === 1) && (
+              <Toggle
+                checked={timed}
+                onChange={(value) => {
+                  setTimed(value)
+                  remember(TIMED_KEY, value)
+                }}
+                label="Подсветка слов по речи"
+                hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
+              />
+            )}
 
-          <div className="space-y-1.5 pt-0.5">
-            <Segmented<SpeechTarget>
-              value={target}
-              onChange={chooseTarget}
-              options={[
-                {
-                  value: 'timeline',
-                  label: 'На таймлайн',
-                  title: 'Надписи фразами речи — новой дорожкой сверху монтажа',
-                },
-                {
-                  value: 'srt',
-                  label: 'Файлом .srt',
-                  title: 'Субтитры отдельным файлом рядом с готовым роликом',
-                },
-              ]}
-            />
-            <Button
-              tone="primary"
-              disabled={busy}
-              onClick={handleCreate}
-              className="w-full py-2.5 font-medium"
-              title={
-                target === 'timeline'
-                  ? `Надписи по речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`
-                  : `Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`
-              }
-            >
-              {busy ? <Spinner size={14} /> : <Sparkles size={14} className="text-white" />}
-              Создать субтитры
-            </Button>
+            <div className="space-y-1.5 pt-0.5">
+              <Segmented<SpeechTarget>
+                value={target}
+                onChange={chooseTarget}
+                options={[
+                  {
+                    value: 'timeline',
+                    label: 'На таймлайн',
+                    title: 'Надписи фразами речи — новой дорожкой сверху монтажа',
+                  },
+                  {
+                    value: 'srt',
+                    label: 'Файлом .srt',
+                    title: 'Субтитры отдельным файлом рядом с готовым роликом',
+                  },
+                ]}
+              />
+              <Button
+                tone="primary"
+                disabled={busy}
+                onClick={handleCreate}
+                className="w-full py-2.5 font-medium"
+                title={
+                  target === 'timeline'
+                    ? `Надписи по речи — новой дорожкой сверху${marked ? ', между флажками' : ''}. Вид потом переносится «Вставить вид надписи»`
+                    : `Субтитры файлом .srt — рядом с готовым роликом: ${directory ?? 'папка по умолчанию'}`
+                }
+              >
+                {busy ? <Spinner size={14} /> : <Sparkles size={14} className="text-white" />}
+                Создать субтитры
+              </Button>
+            </div>
           </div>
 
-          <form
-            className="flex items-center gap-1.5 pt-1"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void find()
-            }}
-          >
-            <span className="relative min-w-0 flex-1">
-              <input
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value)
-                  // Стёрли искомое — прежние находки больше ни к чему.
-                  if (!event.target.value.trim()) setHits(null)
-                }}
-                placeholder="Найти слово в речи"
-                className="field w-full pr-7"
-              />
-              {query && (
-                <button
-                  type="button"
-                  title="Очистить"
-                  onClick={() => {
-                    setQuery('')
-                    setHits(null)
+          <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
+            <span className="label">Поиск по речи</span>
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void find()
+              }}
+            >
+              <span className="relative min-w-0 flex-1">
+                <input
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.target.value)
+                    // Стёрли искомое — прежние находки больше ни к чему.
+                    if (!event.target.value.trim()) setHits(null)
                   }}
-                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-faint hover:text-ink"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </span>
-            <Button type="submit" disabled={busy || !query.trim()} title="Где в монтаже это говорят">
-              <Search size={13} />
-            </Button>
-          </form>
-          {hits && (
-            <div className="max-h-48 overflow-y-auto rounded-lg border border-line-soft">
-              {hits.length ? (
-                hits.map((hit, index) => (
+                  placeholder="Найти слово в речи"
+                  className={`field w-full ${query ? 'pr-7' : ''}`}
+                />
+                {query && (
                   <button
-                    key={index}
                     type="button"
-                    onClick={() => setPlayhead(hit.time)}
-                    className="flex w-full items-baseline gap-2 px-2 py-1 text-left hover:bg-surface-3/60"
+                    title="Очистить"
+                    onClick={() => {
+                      setQuery('')
+                      setHits(null)
+                    }}
+                    className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-faint hover:text-ink"
                   >
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent-soft">
-                      {frameCode(hit.time, fps)}
-                    </span>
-                    <span className="truncate text-[11.5px] text-ink-dim" title={hit.text}>
-                      {hit.text}
-                    </span>
+                    <X size={13} />
                   </button>
-                ))
-              ) : (
-                <p className="px-2 py-1.5 text-[11.5px] text-ink-faint">Не нашлось</p>
-              )}
-            </div>
-          )}
+                )}
+              </span>
+              <Button type="submit" disabled={busy || !query.trim()} title="Где в монтаже это говорят">
+                <Search size={13} />
+              </Button>
+            </form>
+            {hits && (
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-line bg-surface/50">
+                {hits.length ? (
+                  hits.map((hit, index) => (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setPlayhead(hit.time)}
+                      className="flex w-full items-baseline gap-2 px-2 py-1 text-left hover:bg-surface-3/60"
+                    >
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent-soft">
+                        {frameCode(hit.time, fps)}
+                      </span>
+                      <span className="truncate text-[11.5px] text-ink-dim" title={hit.text}>
+                        {hit.text}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="px-2 py-1.5 text-[11.5px] text-ink-faint">Не нашлось</p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </Section>

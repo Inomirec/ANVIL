@@ -66,12 +66,14 @@ export function MediaSubtitles({
       summary={status === null || status.ready ? undefined : 'не установлено'}
     >
       {status === null ? (
-        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
-          <Spinner size={12} />
-          Проверяю…
-        </p>
+        <div className="rounded-xl bg-surface-2 px-3 py-2.5">
+          <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+            <Spinner size={12} />
+            Проверяю…
+          </p>
+        </div>
       ) : !status.ready ? (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Субтитры .srt по речи — нейросетью (Whisper или GigaAM). Она ставится по желанию, в
             настройках на вкладке «Нейросети».
@@ -81,7 +83,7 @@ export function MediaSubtitles({
           </Button>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
           {status.activeBackend === 'gigaam' ? (
             <p className="text-[11.5px] leading-snug text-ink-faint">
               Модель GigaAM v4 распознаёт русскую и английскую речь автоматически.
@@ -112,10 +114,12 @@ export function MediaSubtitles({
             disabled={sources.length === 0}
             title={sources.length === 0 ? 'Выберите файл в списке слева' : undefined}
             onClick={() => void run()}
-            className="w-full py-2.5 font-medium"
+            className="w-full px-2.5 py-2.5 font-medium"
           >
-            <FileText size={14} />
-            {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}
+            <FileText size={14} className="shrink-0" />
+            <span className="truncate">
+              {sources.length > 1 ? `Сохранить субтитры (${sources.length})` : 'Сохранить субтитры .srt'}
+            </span>
           </Button>
         </div>
       )}

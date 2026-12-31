@@ -123,12 +123,14 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
       summary={status === null || status.ready ? undefined : 'не установлено'}
     >
       {status === null ? (
-        <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
-          <Spinner size={12} />
-          Проверяю…
-        </p>
+        <div className="rounded-xl bg-surface-2 px-3 py-2.5">
+          <p className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+            <Spinner size={12} />
+            Проверяю…
+          </p>
+        </div>
       ) : !status.ready ? (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
           <p className="text-[11.5px] leading-snug text-ink-faint">
             Находит вшитые субтитры и надписи в кадре: переносит на таймлайн с перекрытием или в .srt,
             ищет слова по кадрам. Ставится по желанию в разделе «Нейросети».
@@ -139,35 +141,35 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="flex gap-2">
-            <Choice
-              label="Язык"
-              hint="Язык текста в кадре"
-              value={language}
-              options={status.languages.map((item) => ({
-                ...item,
-                short:
-                  item.value === 'ru'
-                    ? 'RU + EN'
-                    : item.value === 'zh'
-                      ? 'ZH + EN'
-                      : undefined,
-              }))}
-              onChange={(val) => {
-                setLanguage(val)
-                saveStored(LANG_KEY, val)
-              }}
-            />
-            <Choice
-              label="Дорожка"
-              hint="Видеодорожка, на которой искать вшитый текст"
-              value={trackId ?? ''}
-              options={trackOptions.length ? trackOptions : [{ value: '', label: trackLabel }]}
-              onChange={setChosenTrack}
-            />
-          </div>
+          <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+            <div className="flex gap-2">
+              <Choice
+                label="Язык"
+                hint="Язык текста в кадре"
+                value={language}
+                options={status.languages.map((item) => ({
+                  ...item,
+                  short:
+                    item.value === 'ru'
+                      ? 'RU + EN'
+                      : item.value === 'zh'
+                        ? 'ZH + EN'
+                        : undefined,
+                }))}
+                onChange={(val) => {
+                  setLanguage(val)
+                  saveStored(LANG_KEY, val)
+                }}
+              />
+              <Choice
+                label="Дорожка"
+                hint="Видеодорожка, на которой искать вшитый текст"
+                value={trackId ?? ''}
+                options={trackOptions.length ? trackOptions : [{ value: '', label: trackLabel }]}
+                onChange={setChosenTrack}
+              />
+            </div>
 
-          <div className="flex gap-2">
             <Choice
               label="Область"
               hint="Где в кадре искать вшитый текст"
@@ -176,13 +178,11 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                 {
                   value: 'bottom',
                   label: 'Нижняя часть',
-                  short: 'Низ',
                   title: 'Сканируется нижняя зона субтитров, а для вертикальных роликов она автоматически берётся шире',
                 },
                 {
                   value: 'top',
                   label: 'Верхняя часть',
-                  short: 'Верх',
                   title: 'Искать только в верхней части кадра — удобно для мемных шапок и верхних подписей',
                 },
                 { value: 'full', label: 'Весь кадр', title: 'Искать по всему кадру целиком' },
@@ -192,34 +192,20 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                 saveStored(REGION_KEY, val)
               }}
             />
-            <Choice
-              label="Перекрытие"
-              hint="Чем перекрывать исходные надписи при добавлении на таймлайн"
-              value={coverMode}
-              options={[
-                { value: 'none', label: 'Без плашки', title: 'Только текстовые клипы поверх кадра' },
-                { value: 'solid', label: 'Чёрная плашка', short: 'Плашка', title: 'Чёрная заливка под каждой надписью' },
-                { value: 'blur', label: 'Размытие', title: 'Размытый корректирующий клип поверх оригинала' },
-                { value: 'retouch', label: 'Ретушь', title: 'Закрасить область от её краёв корректирующим клипом' },
-              ]}
-              onChange={(val) => {
-                setCoverMode(val as OcrCoverMode)
-                saveStored(COVER_KEY, val)
+
+            <Toggle
+              checked={ignoreWm}
+              onChange={(value) => {
+                setIgnoreWm(value)
+                saveStored(WM_KEY, value ? '1' : '0')
               }}
+              label="Игнорировать вотермарки"
+              hint="Отфильтровывать статичные логотипы, плавающие подписи и @ники автора"
             />
           </div>
 
-          <Toggle
-            checked={ignoreWm}
-            onChange={(value) => {
-              setIgnoreWm(value)
-              saveStored(WM_KEY, value ? '1' : '0')
-            }}
-            label="Игнорировать вотермарки"
-            hint="Отфильтровывать статичные логотипы, плавающие подписи и @ники автора"
-          />
-
-          <div className="space-y-1.5 pt-0.5">
+          <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
+            <span className="label">Субтитры</span>
             <Segmented<OcrTarget>
               value={target}
               onChange={(next) => {
@@ -239,6 +225,21 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                 },
               ]}
             />
+            <Choice
+              label="Перекрытие"
+              hint="Чем перекрывать исходные надписи при добавлении на таймлайн"
+              value={coverMode}
+              options={[
+                { value: 'none', label: 'Без плашки', title: 'Только текстовые клипы поверх кадра' },
+                { value: 'solid', label: 'Чёрная плашка', title: 'Чёрная заливка под каждой надписью' },
+                { value: 'blur', label: 'Размытие', title: 'Размытый корректирующий клип поверх оригинала' },
+                { value: 'retouch', label: 'Ретушь', title: 'Закрасить область от её краёв корректирующим клипом' },
+              ]}
+              onChange={(val) => {
+                setCoverMode(val as OcrCoverMode)
+                saveStored(COVER_KEY, val)
+              }}
+            />
             <Button
               tone="primary"
               disabled={busy}
@@ -255,64 +256,67 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
             </Button>
           </div>
 
-          <form
-            className="flex items-center gap-1.5 pt-1"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void find()
-            }}
-          >
-            <span className="relative min-w-0 flex-1">
-              <input
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value)
-                  if (!event.target.value.trim()) setHits(null)
-                }}
-                placeholder="Найти слово в кадре"
-                className="field w-full pr-7"
-              />
-              {query && (
-                <button
-                  type="button"
-                  title="Очистить"
-                  onClick={() => {
-                    setQuery('')
-                    setHits(null)
+          <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
+            <span className="label">Поиск по кадрам</span>
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void find()
+              }}
+            >
+              <span className="relative min-w-0 flex-1">
+                <input
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.target.value)
+                    if (!event.target.value.trim()) setHits(null)
                   }}
-                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-faint hover:text-ink"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </span>
-            <Button type="submit" disabled={busy || !query.trim()} title="Где в кадре появляется это слово">
-              <Search size={13} />
-            </Button>
-          </form>
-          {hits && (
-            <div className="max-h-48 overflow-y-auto rounded-lg border border-line-soft">
-              {hits.length ? (
-                hits.map((hit, index) => (
+                  placeholder="Найти слово в кадре"
+                  className={`field w-full ${query ? 'pr-7' : ''}`}
+                />
+                {query && (
                   <button
-                    key={index}
                     type="button"
-                    onClick={() => setPlayhead(hit.time)}
-                    className="flex w-full items-baseline gap-2 px-2 py-1 text-left hover:bg-surface-3/60"
+                    title="Очистить"
+                    onClick={() => {
+                      setQuery('')
+                      setHits(null)
+                    }}
+                    className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-faint hover:text-ink"
                   >
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent-soft">
-                      {frameCode(hit.time, fps)}
-                    </span>
-                    <span className="truncate text-[11.5px] text-ink-dim" title={hit.text}>
-                      {hit.text}
-                    </span>
+                    <X size={13} />
                   </button>
-                ))
-              ) : (
-                <p className="px-2 py-1.5 text-[11.5px] text-ink-faint">Не нашлось</p>
-              )}
-            </div>
-          )}
+                )}
+              </span>
+              <Button type="submit" disabled={busy || !query.trim()} title="Где в кадре появляется это слово">
+                <Search size={13} />
+              </Button>
+            </form>
+            {hits && (
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-line bg-surface/50">
+                {hits.length ? (
+                  hits.map((hit, index) => (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setPlayhead(hit.time)}
+                      className="flex w-full items-baseline gap-2 px-2 py-1 text-left hover:bg-surface-3/60"
+                    >
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent-soft">
+                        {frameCode(hit.time, fps)}
+                      </span>
+                      <span className="truncate text-[11.5px] text-ink-dim" title={hit.text}>
+                        {hit.text}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="px-2 py-1.5 text-[11.5px] text-ink-faint">Не нашлось</p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </Section>
