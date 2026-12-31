@@ -3,6 +3,7 @@ import {
   AudioLines,
   ChevronDown,
   Contrast,
+  FastForward,
   FlagTriangleLeft,
   FlagTriangleRight,
   HeadphoneOff,
@@ -12,6 +13,7 @@ import {
   Pause,
   Play,
   Repeat,
+  Rewind,
   Scissors,
   SkipBack,
   Subtitles,
@@ -1361,7 +1363,7 @@ export function MediaEditor({
       }
       return standaloneTargetRef.current
     }
-    return media?.currentTime ?? 0
+    return pendingSeekRef.current ?? media?.currentTime ?? 0
   }, [isStandaloneLive, useLiveVideo, live])
 
   const fps = isVideo ? file.media?.fps || 30 : 100
@@ -1895,14 +1897,21 @@ export function MediaEditor({
         })
         return
       }
-      // Стрелки: на кадр; со Shift — к соседней склейке или метке; с Ctrl —
-      // на 5 секунд.
+      // Стрелки: в обычном окне — покадрово (Shift — к склейке/метке, Ctrl — ±5 с);
+      // в полном экране — пролистывание по ±5 с (Ctrl — ±15 с, Shift — к склейке/метке).
       if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && !event.altKey && !event.metaKey) {
         event.preventDefault()
         const forward = event.code === 'ArrowRight'
-        if (event.ctrlKey) nudge(forward ? 5 : -5)
-        else if (event.shiftKey) toScene(forward)
-        else nudge((forward ? 1 : -1) / fps)
+        if (isFullscreen) {
+          if (event.ctrlKey) nudge(forward ? 15 : -15)
+          else if (event.shiftKey) toScene(forward)
+          else nudge(forward ? 5 : -5)
+          revealFsHud()
+        } else {
+          if (event.ctrlKey) nudge(forward ? 5 : -5)
+          else if (event.shiftKey) toScene(forward)
+          else nudge((forward ? 1 : -1) / fps)
+        }
         return
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -1911,6 +1920,21 @@ export function MediaEditor({
         case 'Space':
           event.preventDefault()
           togglePlay()
+          if (isFullscreen) revealFsHud()
+          break
+        case 'Comma':
+          if (isFullscreen) {
+            event.preventDefault()
+            nudge(-1 / fps)
+            revealFsHud()
+          }
+          break
+        case 'Period':
+          if (isFullscreen) {
+            event.preventDefault()
+            nudge(1 / fps)
+            revealFsHud()
+          }
           break
         case 'KeyI':
           event.preventDefault()
@@ -1922,6 +1946,7 @@ export function MediaEditor({
           break
         case 'KeyL':
           setLoopSelection((value) => !value)
+          if (isFullscreen) revealFsHud()
           break
         case 'KeyS':
           event.preventDefault()
@@ -1929,6 +1954,7 @@ export function MediaEditor({
           break
         case 'KeyM':
           setMuted((value) => !value)
+          if (isFullscreen) revealFsHud()
           break
         case 'KeyF':
           if (isVideo) {
@@ -1938,15 +1964,17 @@ export function MediaEditor({
           break
         case 'Home':
           seek(0)
+          if (isFullscreen) revealFsHud()
           break
         case 'End':
           seek(duration)
+          if (isFullscreen) revealFsHud()
           break
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [togglePlay, toggleFullscreen, isVideo, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps, toast])
+  }, [togglePlay, toggleFullscreen, isVideo, isFullscreen, revealFsHud, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps, toast])
 
   const onTimeUpdate = () => {
     if (useLiveVideo) return
@@ -2481,7 +2509,17 @@ export function MediaEditor({
                 </div>
 
                 {/* Кнопки плеера и звук */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-fs-back
+                    onClick={() => nudge(-5)}
+                    title="Назад на 5 секунд (←)"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-white/15 hover:text-ink"
+                  >
+                    <Rewind size={16} />
+                  </button>
+
                   <button
                     type="button"
                     data-fs-play
@@ -2492,7 +2530,17 @@ export function MediaEditor({
                     {playing ? <Pause size={17} /> : <Play size={17} />}
                   </button>
 
-                  <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-fs-forward
+                    onClick={() => nudge(5)}
+                    title="Вперёд на 5 секунд (→)"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-white/15 hover:text-ink"
+                  >
+                    <FastForward size={16} />
+                  </button>
+
+                  <div className="ml-1 flex items-center gap-1.5">
                     <button
                       type="button"
                       data-fs-mute
@@ -2509,6 +2557,8 @@ export function MediaEditor({
                       max={100}
                       value={Math.round(shownVolume * 100)}
                       onChange={(event) => changeVolume(Number(event.target.value) / 100)}
+                      onPointerUp={(event) => event.currentTarget.blur()}
+                      onMouseUp={(event) => event.currentTarget.blur()}
                       title={`Громкость просмотра ${Math.round(shownVolume * 100)}% — на файл не влияет`}
                       className="w-24"
                     />
