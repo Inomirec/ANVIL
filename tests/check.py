@@ -1021,6 +1021,77 @@ def _server_encode_checks(server: Server, media: dict[str, Path]) -> None:
               bool(out_raster_top) and rgb_raster_top[0] > 200 and rgb_raster_top[1] < 30,
               f"rgb={rgb_raster_top}")
 
+        # Точность цветов тёмного интерфейса при сжатии (AVIF, WebP 100, JPEG):
+        # 4 полосы — [27,27,27], [32,32,32], [39,39,39], [31,106,100].
+        # В TV-диапазоне 8 бит (16–235) градации 32 и 39 пропадали (32→31, 39→40),
+        # а без явного BT.709 Windows «Фотографии» сдвигали бирюзу в сине-тёмный.
+        def _swatch_px(x: int, _y: int) -> tuple[int, int, int, int]:
+            if x < 64:
+                return (27, 27, 27, 255)
+            if x < 128:
+                return (32, 32, 32, 255)
+            if x < 192:
+                return (39, 39, 39, 255)
+            return (31, 106, 100, 255)
+
+        import base64 as _b64
+        swatch_png = MEDIA / "ui_swatches.png"
+        swatch_png.write_bytes(_b64.b64decode(make_rgba_b64(256, 64, _swatch_px).split(",", 1)[1]))
+
+        def _read_swatches(path: Path) -> list[tuple[int, int, int]]:
+            raw = run([FFMPEG, "-v", "error", "-i", str(path), "-frames:v", "1",
+                       "-vf", "scale=flags=accurate_rnd+full_chroma_int",
+                       "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout
+            pts = []
+            for cx in (32, 96, 160, 224):
+                off = (32 * 256 + cx) * 3
+                pts.append((raw[off], raw[off + 1], raw[off + 2]))
+            return pts
+
+        expected_swatches = [(27, 27, 27), (32, 32, 32), (39, 39, 39), (31, 106, 100)]
+
+        job_av_col = server.export({"source": str(swatch_png), "kind": "image",
+                                    "image": {"format": "avif", "quality": 90}})
+        out_av_col = done_file(job_av_col)
+        av_nclx_ok = bool(out_av_col) and (b"colrnclx\x00\x01\x00\r\x00\x01\x80" in out_av_col.read_bytes())
+        av_pts = _read_swatches(out_av_col) if out_av_col else []
+        av_tol_ok = len(av_pts) == 4 and all(
+            max(abs(a - b) for a, b in zip(got, exp)) <= 1
+            for got, exp in zip(av_pts, expected_swatches)
+        )
+        check("AVIF: 10-бит полный BT.709 (без сдвига тёмных панелей и бирюзы)",
+              av_nclx_ok and av_tol_ok, f"nclx={av_nclx_ok}, pts={av_pts}")
+
+        job_wp100 = server.export({"source": str(swatch_png), "kind": "image",
+                                   "image": {"format": "webp", "quality": 100}})
+        out_wp100 = done_file(job_wp100)
+        wp_vp8l = bool(out_wp100) and (b"VP8L" in out_wp100.read_bytes()[:32])
+        wp_pts = _read_swatches(out_wp100) if out_wp100 else []
+        check("WebP (качество 100): без потерь VP8L, точные цвета RGB",
+              wp_vp8l and wp_pts == expected_swatches, f"vp8l={wp_vp8l}, pts={wp_pts}")
+
+        job_jpg_col = server.export({"source": str(swatch_png), "kind": "image",
+                                     "image": {"format": "jpg", "quality": 85}})
+        out_jpg_col = done_file(job_jpg_col)
+        jpg_pts = _read_swatches(out_jpg_col) if out_jpg_col else []
+        jpg_tol_ok = len(jpg_pts) == 4 and all(
+            max(abs(a - b) for a, b in zip(got, exp)) <= 2
+            for got, exp in zip(jpg_pts, expected_swatches)
+        )
+        check("JPEG: полный BT.601 без зелёного оттенка на серых панелях",
+              jpg_tol_ok, f"pts={jpg_pts}")
+
+        alpha_png = MEDIA / "alpha_10bit.png"
+        alpha_png.write_bytes(_b64.b64decode(
+            make_rgba_b64(64, 64, lambda x, y: (31, 106, 100, 0 if x < 32 else 255)).split(",", 1)[1]
+        ))
+        job_av_alpha = server.export({"source": str(alpha_png), "kind": "image",
+                                      "image": {"format": "avif", "quality": 90}})
+        out_av_alpha = done_file(job_av_alpha)
+        alpha_streams = [s.get("pix_fmt") for s in (probe(out_av_alpha).get("streams") or [])] if out_av_alpha else []
+        check("AVIF с прозрачностью: цвет и альфа одной 10-битной глубины",
+              alpha_streams == ["yuv420p10le", "gray10le"], f"streams={alpha_streams}")
+
         print("\n== Кадр и отмена")
         status, data = server.call("POST", "/api/export/frame", {"source": str(media["video"]), "time": 1.0})
         job = server.wait(data) if status == 200 else {"status": f"отказ {status}"}

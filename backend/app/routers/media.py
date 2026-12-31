@@ -915,7 +915,9 @@ async def image_preview(request: ImagePreviewRequest, http_request: Request) -> 
         raise HTTPException(404, "Это не файл")
 
     options = request.image
-    stamp = f"{source}|{source.stat().st_mtime_ns}|{options.model_dump_json()}"
+    # Версия v2 в ключе кэша: чтобы после правки цветовых параметров AVIF/WebP/JPEG
+    # превью пересчиталось заново, а не подтянуло старый файл с искажённым цветом.
+    stamp = f"v2|{source}|{source.stat().st_mtime_ns}|{options.model_dump_json()}"
     key = hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:20]
     output = _preview_dir() / f"{key}{images.EXTENSIONS[options.format]}"
 

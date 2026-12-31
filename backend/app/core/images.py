@@ -245,7 +245,7 @@ def build_args(
     elif source_width and source_height:
         resize = _target_dimensions(source_width, source_height, options.max_dimension)
     if resize:
-        chain.append(f"scale={resize[0]}:{resize[1]}:flags=lanczos")
+        chain.append(f"scale={resize[0]}:{resize[1]}:flags=lanczos+accurate_rnd+full_chroma_int")
 
     scale = ",".join(chain) if chain else None
 
@@ -253,10 +253,27 @@ def build_args(
     keep_alpha = has_alpha and fmt in {"avif", "webp", "png"}
 
     if fmt == "avif":
+        out_w = resize[0] if resize else (source_width or 0)
+        out_h = resize[1] if resize else (source_height or 0)
+        # 10-битный полный диапазон BT.709 (full/pc): 8-битный TV-диапазон
+        # (16–235) сжимает 256 градаций в 219 (тёмные оттенки 32→31, 39→40,
+        # скачок контраста на тёмных интерфейсах), а без явной матрицы BT.709
+        # Windows «Фотографии» читают BT.601-пиксели по BT.709 и сдвигают цвет.
+        # zscale точнее swscale на чётных размерах, но на нечётных отказывается
+        # от 4:2:0 — для них используем scale с accurate_rnd+full_chroma_int.
+        even = out_w > 0 and out_h > 0 and out_w % 2 == 0 and out_h % 2 == 0
+        avif_tags = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1:range=full"
+        color_after_rgb = (
+            f"format=rgb24,zscale=matrix=709:range=full,format=yuv420p10le,{avif_tags}"
+            if even
+            else f"scale=out_color_matrix=bt709:out_range=pc:flags=accurate_rnd+full_chroma_int,format=yuv420p10le,{avif_tags}"
+        )
         if keep_alpha:
             # Муксер AVIF хранит прозрачность отдельным потоком, поэтому
             # альфу приходится выдёргивать фильтром и подавать вторым входом.
             #
+            # Разрядность альфы обязана совпадать с цветом (10 бит → gray10le),
+            # иначе Chromium/Edge отбрасывает канал прозрачности.
             # setparams обязателен: без него ffmpeg помечает канал
             # прозрачности «тождественной» цветовой матрицей, а с ней libaom
             # требует полной цветности и отказывается кодировать —
@@ -264,23 +281,25 @@ def build_args(
             # format=rgba обязателен: у палитровых PNG (а логотипы почти всегда
             # такие) отдельного канала прозрачности нет, и alphaextract падает
             # с «Requested planes not available».
-            prefix = f"format=rgba,{scale}," if scale else "format=rgba,"
-            alpha = (
-                "alphaextract,format=gray,"
-                "setparams=colorspace=bt470bg:color_primaries=bt709:color_trc=bt709"
+            prefix = (
+                f"scale=flags=accurate_rnd+full_chroma_int,format=rgba,{scale},"
+                if scale
+                else "scale=flags=accurate_rnd+full_chroma_int,format=rgba,"
             )
+            alpha = f"alphaextract,format=gray10le,{avif_tags}"
             args += [
                 "-filter_complex",
-                f"[0:v]{prefix}split=2[base][tmp];[tmp]{alpha}[alpha]",
-                "-map", "[base]",
+                f"[0:v]{prefix}split=2[base][tmp];[base]{color_after_rgb}[color];[tmp]{alpha}[alpha]",
+                "-map", "[color]",
                 "-map", "[alpha]",
             ]
         else:
-            if scale:
-                args += ["-vf", scale]
+            if even:
+                avif_vf = f"scale=flags=accurate_rnd+full_chroma_int,{color_after_rgb}"
+            else:
+                avif_vf = color_after_rgb
+            args += ["-vf", f"{scale},{avif_vf}" if scale else avif_vf]
             args += ["-map", "0:v:0"]
-        out_w = resize[0] if resize else (source_width or 0)
-        out_h = resize[1] if resize else (source_height or 0)
         large_avif = max(out_w, out_h) >= 1920
         args += [
             "-c:v", "libaom-av1",
@@ -291,21 +310,23 @@ def build_args(
             "-cpu-used", str(max(0, min(8, options.effort))),
             "-row-mt", "1",
             *(["-tiles", "2x2"] if large_avif else []),
-            # Формат пикселей задаём каждому потоку отдельно: у картинки он
-            # обычный, а у прозрачности — одноплоскостной серый. Общий
-            # -pix_fmt превратил бы альфу в трёхплоскостную, и муксер AVIF
-            # отказывался писать файл.
-            # Формат пикселей задаём только картинке: у канала прозрачности
-            # он уже выставлен фильтром, и общий -pix_fmt его бы испортил.
-            *(["-pix_fmt:v:0", "yuv420p"] if keep_alpha else ["-pix_fmt", "yuv420p"]),
             *still,
             "-f", "avif",
         ]
     elif fmt == "webp":
-        if scale:
-            args += ["-vf", scale]
+        # accurate_rnd+full_chroma_int обязателен перед bgra: при перекодировании
+        # 10-битного AVIF или YUV-исходников в WebP дефолтный swscale даёт
+        # фиолетовый сдвиг (−2 в зелёном канале).
+        webp_vf = f"{scale},scale=flags=accurate_rnd+full_chroma_int" if scale else "scale=flags=accurate_rnd+full_chroma_int"
+        args += ["-vf", webp_vf]
+        # На качестве 100 включаем режим без потерь (VP8L, настоящий RGB 0–255):
+        # формат WebP с потерями (VP8) по стандарту ограничен 8-битным
+        # TV-диапазоном 16–235, где часть градаций тёмного интерфейса не
+        # существует физически (32→31, 39→40). VP8L хранит точный RGB.
+        webp_lossless = quality >= 100 and not animated
         args += [
             "-c:v", "libwebp",
+            *(["-lossless", "1"] if webp_lossless else []),
             # Именно -qscale:v. Параметр -quality в свежих сборках ffmpeg
             # кодировщиком не читается: файл получался одинаковым при любом
             # значении ползунка, а текст на скриншотах превращался в кашу.
@@ -322,18 +343,22 @@ def build_args(
             "-f", "webp",
         ]
     elif fmt == "jpg":
-        if scale:
-            args += ["-vf", scale]
+        # Явный перевод в полный диапазон BT.601 (стандарт JFIF): без него
+        # ffmpeg на PNG с пометкой bt709 мог путать матрицу и давать зелёный
+        # оттенок на серых панелях и сдвиг бирюзы.
+        jpg_color = "scale=out_color_matrix=bt470bg:out_range=pc:flags=accurate_rnd+full_chroma_int,format=yuvj420p"
+        args += ["-vf", f"{scale},{jpg_color}" if scale else jpg_color]
         args += [
             "-c:v", "mjpeg",
             "-q:v", str(native),
-            "-pix_fmt", "yuvj420p",
+            "-colorspace", "bt470bg",
+            "-color_range", "pc",
             *still,
             "-f", "image2",
         ]
     elif fmt == "png":
-        if scale:
-            args += ["-vf", scale]
+        png_vf = f"{scale},scale=flags=accurate_rnd+full_chroma_int" if scale else "scale=flags=accurate_rnd+full_chroma_int"
+        args += ["-vf", png_vf]
         args += [
             "-c:v", "png",
             "-compression_level", "9",
