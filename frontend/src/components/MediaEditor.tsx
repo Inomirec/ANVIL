@@ -2564,8 +2564,8 @@ export function MediaEditor({
                     />
                   </div>
 
-                  <span className="ml-1.5 font-mono text-[12px] tabular-nums text-ink">
-                    <SplitTime seconds={time} />
+                  <span data-fs-time className="ml-1.5 font-mono text-[12px] tabular-nums text-ink">
+                    {timecode(time)}
                     <span className="text-ink-dim"> / {timecode(duration)}</span>
                   </span>
 
