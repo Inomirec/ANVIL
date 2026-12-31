@@ -181,7 +181,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
                   setTimed(value)
                   remember(TIMED_KEY, value)
                 }}
-                label="Подсветка слов по речи"
+                label="Подсветка слов"
                 hint="У каждой фразы слова подсвечиваются по очереди, когда их произносят. То же делает кнопка «Время по речи» в разделе «Выделение слов» у надписи — для уже готовых субтитров."
               />
             )}

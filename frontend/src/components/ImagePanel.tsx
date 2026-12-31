@@ -727,42 +727,44 @@ export function ImagePanel({
               marks={[
                 ...(deleteOriginal ? [{ icon: FileX2, label: 'Оригинал уйдёт в корзину', danger: true }] : []),
                 ...(showPreview ? [{ icon: Eye, label: 'Показывать превью' }] : []),
-                ...(intoSubfolder ? [{ icon: FolderInput, label: 'Результат — в подпапку' }] : []),
-                ...(command !== null ? [{ icon: Terminal, label: 'Своя команда ffmpeg' }] : []),
+                ...(intoSubfolder ? [{ icon: FolderInput, label: 'Результат в подпапку' }] : []),
+                ...(command !== null ? [{ icon: Terminal, label: 'Консоль FFmpeg' }] : []),
               ]}
             />
           }
         >
-          <Toggle
-            checked={showPreview}
-            onChange={setShowPreview}
-            label="Показывать превью"
-            hint="Каждое движение ползунка пересчитывает картинку по-настоящему. На слабой машине это заметно — тогда выключите."
-          />
-          <Toggle
-            checked={intoSubfolder}
-            onChange={(value) => {
-              setIntoSubfolder(value)
-              savePrefs({ subfolder: value })
-            }}
-            label="Положить результат в подпапку"
-            hint="Программа создаст подпапку рядом с оригиналом и сложит файл туда. Имя подпапки задаётся в настройках. Если выключить — результат ляжет в ту же папку, где лежит оригинал."
-          />
-          <Toggle
-            checked={deleteOriginal}
-            onChange={(value) => {
-              setDeleteOriginal(value)
-              savePrefs({ imageReplace: value })
-            }}
-            label="Удалить оригинал"
-            hint="После успешного сжатия исходная картинка уйдёт в корзину Windows — оттуда её можно вернуть. По умолчанию выключено."
-          />
-          <Toggle
-            checked={command !== null}
-            onChange={(value) => (value ? void loadCommand() : setCommand(null))}
-            label="Задать параметры в консоли ffmpeg"
-            hint="Для тех, кто знает ffmpeg: показывает готовую команду, её можно поправить и запустить как есть."
-          />
+          <div className="space-y-1 rounded-xl bg-surface-2 px-3 py-2.5">
+            <Toggle
+              checked={showPreview}
+              onChange={setShowPreview}
+              label="Показывать превью"
+              hint="Каждое движение ползунка пересчитывает картинку по-настоящему. На слабой машине это заметно — тогда выключите."
+            />
+            <Toggle
+              checked={intoSubfolder}
+              onChange={(value) => {
+                setIntoSubfolder(value)
+                savePrefs({ subfolder: value })
+              }}
+              label="Результат в подпапку"
+              hint="Программа создаст подпапку рядом с оригиналом и сложит файл туда. Имя подпапки задаётся в настройках. Если выключить — результат ляжет в ту же папку, где лежит оригинал."
+            />
+            <Toggle
+              checked={deleteOriginal}
+              onChange={(value) => {
+                setDeleteOriginal(value)
+                savePrefs({ imageReplace: value })
+              }}
+              label="Удалить оригинал"
+              hint="После успешного сжатия исходная картинка уйдёт в корзину Windows — оттуда её можно вернуть. По умолчанию выключено."
+            />
+            <Toggle
+              checked={command !== null}
+              onChange={(value) => (value ? void loadCommand() : setCommand(null))}
+              label="Консоль FFmpeg"
+              hint="Для тех, кто знает ffmpeg: показывает готовую команду, её можно поправить и запустить как есть."
+            />
+          </div>
           {command !== null && (
             <div className="space-y-2">
               <textarea

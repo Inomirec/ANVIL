@@ -199,7 +199,7 @@ export function ComposeOcr({ directory, name }: { directory: string | null; name
                 setIgnoreWm(value)
                 saveStored(WM_KEY, value ? '1' : '0')
               }}
-              label="Игнорировать вотермарки"
+              label="Без вотермарок"
               hint="Отфильтровывать статичные логотипы, плавающие подписи и @ники автора"
             />
           </div>
