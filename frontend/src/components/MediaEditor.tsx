@@ -5,7 +5,10 @@ import {
   Contrast,
   FlagTriangleLeft,
   FlagTriangleRight,
+  HeadphoneOff,
+  Headphones,
   Maximize2,
+  Minimize2,
   Pause,
   Play,
   Repeat,
@@ -217,6 +220,12 @@ export function MediaEditor({
   const [nativeUnplayable, setNativeUnplayable] = useState(false)
   const [fallbackFrameAt, setFallbackFrameAt] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [fsHudVisible, setFsHudVisible] = useState(true)
+  const [fsBarHover, setFsBarHover] = useState(false)
+  const [fsScrubbing, setFsScrubbing] = useState(false)
+  const fsHideTimerRef = useRef<number | null>(null)
+  const fsTrackRef = useRef<HTMLDivElement | null>(null)
+  const fsLastMouseRef = useRef<{ x: number; y: number } | null>(null)
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(file.media?.duration ?? 0)
   const [volume, setVolume] = useState(() => Number(localStorage.getItem(VOLUME_KEY) ?? '1'))
@@ -362,6 +371,12 @@ export function MediaEditor({
     const onFs = () => {
       const active = Boolean(videoWrapRef.current && document.fullscreenElement === videoWrapRef.current)
       setIsFullscreen(active)
+      setFsHudVisible(true)
+      if (!active) {
+        setFsBarHover(false)
+        setFsScrubbing(false)
+        fsLastMouseRef.current = null
+      }
       if (jassubRef.current) {
         requestAnimationFrame(() => void jassubRef.current?.resize(true).catch(() => {}))
       }
@@ -369,6 +384,59 @@ export function MediaEditor({
     document.addEventListener('fullscreenchange', onFs)
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
+
+  // Автоскрытие нижней панели плеера в полном экране: на паузе, при наведении
+  // на панель или при перетаскивании полосы она держится, во время просмотра
+  // прячется через 2.4 с без движения мыши.
+  const clearFsHideTimer = useCallback(() => {
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current)
+      fsHideTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleFsHide = useCallback(() => {
+    clearFsHideTimer()
+    fsHideTimerRef.current = window.setTimeout(() => {
+      fsHideTimerRef.current = null
+      setFsHudVisible(false)
+    }, 2400)
+  }, [clearFsHideTimer])
+
+  useEffect(() => {
+    clearFsHideTimer()
+    if (!isFullscreen) return
+    if (!playing || fsBarHover || fsScrubbing) {
+      setFsHudVisible(true)
+      return
+    }
+    scheduleFsHide()
+    return clearFsHideTimer
+  }, [isFullscreen, playing, fsBarHover, fsScrubbing, clearFsHideTimer, scheduleFsHide])
+
+  const revealFsHud = useCallback(
+    (clientX?: number, clientY?: number) => {
+      if (!isFullscreen) return
+      if (clientX !== undefined && clientY !== undefined) {
+        const prev = fsLastMouseRef.current
+        if (prev && prev.x === clientX && prev.y === clientY) return
+        fsLastMouseRef.current = { x: clientX, y: clientY }
+      }
+      setFsHudVisible(true)
+      clearFsHideTimer()
+      if (playing && !fsBarHover && !fsScrubbing) {
+        scheduleFsHide()
+      }
+    },
+    [isFullscreen, playing, fsBarHover, fsScrubbing, clearFsHideTimer, scheduleFsHide],
+  )
+
+  const toggleFullscreen = useCallback(() => {
+    if (!isVideo) return
+    const element = videoWrapRef.current ?? mediaRef.current
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else void element?.requestFullscreen?.()
+  }, [isVideo])
 
   // Сетка поверх ролика — как в монтаже, со своим запомненным выбором.
   const grid = useGridChoice('sgh.mediaGrid')
@@ -1862,6 +1930,12 @@ export function MediaEditor({
         case 'KeyM':
           setMuted((value) => !value)
           break
+        case 'KeyF':
+          if (isVideo) {
+            event.preventDefault()
+            toggleFullscreen()
+          }
+          break
         case 'Home':
           seek(0)
           break
@@ -1872,7 +1946,7 @@ export function MediaEditor({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [togglePlay, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps, toast])
+  }, [togglePlay, toggleFullscreen, isVideo, setIn, setOut, nudge, seek, duration, grabFrame, toScene, fps, toast])
 
   const onTimeUpdate = () => {
     if (useLiveVideo) return
@@ -2074,16 +2148,24 @@ export function MediaEditor({
   const farRight = isVideo ? (
     <IconButton
       className="h-7 w-7"
-      onClick={() => {
-        const element = videoWrapRef.current ?? mediaRef.current
-        if (document.fullscreenElement) void document.exitFullscreen()
-        else void element?.requestFullscreen?.()
-      }}
-      title="Полный экран"
+      onClick={toggleFullscreen}
+      title="Полный экран (F)"
     >
       <Maximize2 size={14} />
     </IconButton>
   ) : null
+
+  const scrubFsAt = (clientX: number) => {
+    const track = fsTrackRef.current
+    if (!track || duration <= 0) return
+    const rect = track.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+    seek(ratio * duration)
+  }
+  const fsProgress = duration > 0 ? Math.min(100, Math.max(0, (time / duration) * 100)) : 0
+  const fsTrimInPct = duration > 0 && trim.in !== null ? Math.min(100, Math.max(0, (trim.in / duration) * 100)) : 0
+  const fsTrimOutPct = duration > 0 && trim.out !== null ? Math.min(100, Math.max(0, (trim.out / duration) * 100)) : 100
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -2186,9 +2268,11 @@ export function MediaEditor({
               поэтому фейд картинки и субтитры работают и в полноэкранном режиме. */}
           <div
             ref={videoWrapRef}
+            onMouseMove={isFullscreen ? (event) => revealFsHud(event.clientX, event.clientY) : undefined}
+            onMouseDown={isFullscreen ? () => revealFsHud() : undefined}
             className={`flex items-center justify-center bg-black ${
               isFullscreen
-                ? 'relative h-screen w-screen'
+                ? `relative h-full w-full${!fsHudVisible ? ' cursor-none' : ''}`
                 : `${fitSize ? 'absolute' : 'relative max-h-full max-w-full'} shadow-xl ring-1 ring-line`
             }`}
             style={
@@ -2333,6 +2417,135 @@ export function MediaEditor({
               className="pointer-events-none absolute inset-0 z-10 bg-black will-change-[opacity]"
               style={{ opacity: 0 }}
             />
+            {/* Панель управления плеером в полном экране: в fullscreen уходит обёртка
+                (ради субтитров и затухания), поэтому встроенная панель <video> не
+                показывается — рисуем свою, синхронизированную со звуком и перемоткой. */}
+            {isFullscreen && (
+              <div
+                data-fs-controls
+                onClick={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onMouseEnter={() => setFsBarHover(true)}
+                onMouseLeave={() => setFsBarHover(false)}
+                className={`absolute inset-x-0 bottom-0 z-30 select-none bg-gradient-to-t from-black/85 via-black/55 to-transparent px-5 pb-4 pt-12 transition-opacity duration-200 ${
+                  fsHudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+                }`}
+              >
+                {/* Полоса перемотки */}
+                <div
+                  ref={fsTrackRef}
+                  data-fs-seek
+                  role="slider"
+                  aria-label="Перемотка"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(duration)}
+                  aria-valuenow={Math.round(time)}
+                  className="group/fsbar mb-2.5 flex h-5 cursor-pointer items-center"
+                  onPointerDown={(event) => {
+                    event.stopPropagation()
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                    setFsScrubbing(true)
+                    scrubFsAt(event.clientX)
+                  }}
+                  onPointerMove={(event) => {
+                    if (fsScrubbing) scrubFsAt(event.clientX)
+                  }}
+                  onPointerUp={() => setFsScrubbing(false)}
+                  onLostPointerCapture={() => setFsScrubbing(false)}
+                >
+                  <div
+                    className={`relative w-full rounded-full bg-white/25 transition-[height] duration-100 ${
+                      fsScrubbing ? 'h-1.5' : 'h-1 group-hover/fsbar:h-1.5'
+                    }`}
+                  >
+                    {cutting && (
+                      <div
+                        className="absolute inset-y-0 rounded-full bg-accent/40"
+                        style={{
+                          left: `${fsTrimInPct}%`,
+                          width: `${Math.max(0, fsTrimOutPct - fsTrimInPct)}%`,
+                        }}
+                      />
+                    )}
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-accent"
+                      style={{ width: `${fsProgress}%` }}
+                    />
+                    <div
+                      className={`absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-black/80 bg-ink shadow transition-transform ${
+                        fsScrubbing ? 'scale-110' : 'scale-90 group-hover/fsbar:scale-110'
+                      }`}
+                      style={{ left: `${fsProgress}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Кнопки плеера и звук */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-fs-play
+                    onClick={togglePlay}
+                    title="Воспроизведение / пауза (Space)"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-ink transition-colors hover:bg-white/15"
+                  >
+                    {playing ? <Pause size={17} /> : <Play size={17} />}
+                  </button>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-fs-mute
+                      onClick={() => setMuted((value) => !value)}
+                      title={`Громкость просмотра ${Math.round(shownVolume * 100)}% — на файл не влияет. Нажмите, чтобы ${muted ? 'включить' : 'выключить'} (M)`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-ink transition-colors hover:bg-white/15"
+                    >
+                      {shownVolume === 0 ? <HeadphoneOff size={16} /> : <Headphones size={16} />}
+                    </button>
+                    <input
+                      type="range"
+                      data-fs-volume
+                      min={0}
+                      max={100}
+                      value={Math.round(shownVolume * 100)}
+                      onChange={(event) => changeVolume(Number(event.target.value) / 100)}
+                      title={`Громкость просмотра ${Math.round(shownVolume * 100)}% — на файл не влияет`}
+                      className="w-24"
+                    />
+                  </div>
+
+                  <span className="ml-1.5 font-mono text-[12px] tabular-nums text-ink">
+                    <SplitTime seconds={time} />
+                    <span className="text-ink-dim"> / {timecode(duration)}</span>
+                  </span>
+
+                  <div className="flex-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => setLoopSelection((value) => !value)}
+                    title="Повторять отрезок по кругу (L)"
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                      loopSelection
+                        ? 'bg-accent/30 text-accent-soft hover:bg-accent/40'
+                        : 'text-ink-dim hover:bg-white/15 hover:text-ink'
+                    }`}
+                  >
+                    <Repeat size={15} />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-fs-exit
+                    onClick={toggleFullscreen}
+                    title="Выйти из полного экрана (Esc / F)"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-ink transition-colors hover:bg-white/15"
+                  >
+                    <Minimize2 size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           {useAltAudio && altCachedUrl && (
             <audio

@@ -243,6 +243,10 @@ def server_checks(media: dict[str, Path], groups: set[str]) -> None:
             check("отключение окна отвечает detached=true",
                   status == 200 and isinstance(data, dict) and data.get("detached") is True,
                   f"код {status}, {data}")
+            status, data = server.call("GET", "/api/window/state")
+            check("состояние окна включает флаг fullscreen",
+                  status == 200 and isinstance(data, dict) and data.get("fullscreen") is False,
+                  f"код {status}, {data}")
 
             # Подбор актуальной стабильной сборки ffmpeg из релиза BtbN.
             from app.core import toolchain

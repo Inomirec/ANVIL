@@ -379,6 +379,50 @@ _permission_handler = None
 #: Обработчик переходов встроенного браузера — не даёт уйти назад на заставку.
 _navigation_handler = None
 
+#: Обработчик полноэкранного режима WebView2 — разворачивает само окно поверх панели задач.
+_fullscreen_handler = None
+
+
+def _enable_fullscreen(window) -> None:
+    """Связывает ``requestFullscreen()`` на странице с полноэкранным режимом окна Windows.
+
+    По правилам WebView2 сама страница разворачивается только до границ окна,
+    а перевести окно на весь монитор (поверх панели задач) должно приложение
+    по событию ``ContainsFullScreenElementChanged``.
+    """
+    global _fullscreen_handler
+
+    log = logging.getLogger("anvil")
+    if _fullscreen_handler is not None:
+        return
+    form = getattr(window, "native", None)
+    browser = getattr(getattr(form, "browser", None), "webview", None)
+    if form is None or browser is None:
+        return
+    try:
+        from System import Action  # type: ignore[import-not-found]
+
+        from app.core import titlebar
+
+        def handler(sender, _args) -> None:
+            try:
+                want = bool(sender.ContainsFullScreenElement)
+                handle = int(form.Handle.ToInt64())
+                if titlebar.set_fullscreen(want, hwnd=handle, on_ui_thread=True):
+                    log.info("полноэкранный режим окна: %s", "вкл" if want else "выкл")
+            except Exception:
+                log.warning("не удалось переключить полноэкранный режим окна", exc_info=True)
+
+        def attach() -> None:
+            browser.CoreWebView2.ContainsFullScreenElementChanged += handler
+            log.info("полноэкранный режим окна подключён к WebView2")
+
+        _fullscreen_handler = handler
+        form.Invoke(Action(attach))
+    except Exception:
+        _fullscreen_handler = None
+        log.warning("полноэкранный режим окна не подключён", exc_info=True)
+
 
 def _lock_navigation(window, url: str) -> None:
     """Запрещает окну уходить со страницы программы на пустую заставку.
@@ -1081,6 +1125,8 @@ def launch_window(
         window.events.loaded += _on_app_page(window, url, lambda: _allow_microphone(window))
         # Боковая кнопка мыши (Mouse 4) и Alt+← не должны уводить на заставку.
         window.events.loaded += _on_app_page(window, url, lambda: _lock_navigation(window, url))
+        # Настоящий полный экран (поверх панели задач Windows) при requestFullscreen().
+        window.events.loaded += _on_app_page(window, url, lambda: _enable_fullscreen(window))
 
     attached_hwnd: list[int] = [0]
     owned_server: list[ServerHandle | None] = [None]

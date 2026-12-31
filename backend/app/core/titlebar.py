@@ -38,14 +38,28 @@ SC_MINIMIZE = 0xF020
 SC_MAXIMIZE = 0xF030
 SC_RESTORE = 0xF120
 SC_CLOSE = 0xF060
+GWL_STYLE = -16
 GWLP_WNDPROC = -4
-SWP_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0020  # NOSIZE | NOMOVE | NOZORDER | FRAMECHANGED
+WS_OVERLAPPEDWINDOW = 0x00CF0000
+WS_MAXIMIZE = 0x01000000
+SW_RESTORE = 9
+HWND_TOP = 0
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+SWP_NOOWNERZORDER = 0x0200
+SWP_FLAGS = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED
 
 #: Окно, которому заменили заголовок, и как исполнять код в его потоке.
 _hwnd = 0
 _invoke: Callable[[Callable[[], None]], None] | None = None
 #: Ссылки держим, иначе сборщик мусора уберёт обработчик из-под окна.
 _keep: list[Any] = []
+#: Полноэкранный режим самого окна (поверх панели задач Windows).
+_fullscreen = False
+_saved_style: int = 0
+_saved_placement: Any = None
 
 
 MONITOR_DEFAULTTONEAREST = 2
@@ -74,8 +88,23 @@ class _NCCALCSIZE_PARAMS(ctypes.Structure):
     _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
 
 
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", wintypes.RECT),
+    ]
+
+
 def _user32():
     user32 = ctypes.windll.user32
+    user32.GetWindowLongW.restype = ctypes.c_uint32
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowLongW.restype = ctypes.c_uint32
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_uint32]
     user32.SetWindowLongPtrW.restype = ctypes.c_void_p
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
     user32.CallWindowProcW.restype = ctypes.c_ssize_t
@@ -87,6 +116,12 @@ def _user32():
     user32.MonitorFromRect.restype = ctypes.c_void_p
     user32.MonitorFromRect.argtypes = [ctypes.c_void_p, wintypes.DWORD]
     user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     return user32
 
@@ -132,6 +167,10 @@ def install(
             info.ptMinTrackSize.y = round(minimum[1] * scale)
             return result
         if message == WM_NCCALCSIZE and wparam:
+            if _fullscreen:
+                # В полноэкранном режиме страница занимает весь монитор целиком
+                # (включая область панели задач Windows), без рамок и обрезки по rcWork.
+                return 0
             params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
             top = params.rgrc[0].top
             # Куда окно встанет — до обработки, пока это ещё прямоугольник окна.
@@ -200,8 +239,93 @@ def install(
 def state() -> dict[str, bool]:
     """Своя ли строка заголовка и развёрнуто ли окно."""
     if not _hwnd:
-        return {"custom": False, "maximized": False}
-    return {"custom": True, "maximized": bool(ctypes.windll.user32.IsZoomed(_hwnd))}
+        return {"custom": False, "maximized": False, "fullscreen": _fullscreen}
+    return {
+        "custom": True,
+        "maximized": bool(ctypes.windll.user32.IsZoomed(_hwnd)),
+        "fullscreen": _fullscreen,
+    }
+
+
+def set_fullscreen(enabled: bool, *, hwnd: int = 0, on_ui_thread: bool = False) -> bool:
+    """Переводит окно в настоящий полноэкранный режим поверх панели задач и обратно.
+
+    WebView2 при ``element.requestFullscreen()`` разворачивает элемент только
+    внутри клиентской области окна и шлёт событие ``ContainsFullScreenElementChanged``,
+    ожидая, что само окно развернёт приложение-хозяин. Без этого при развёрнутом
+    окне внизу оставалась панель задач Windows, а при обычном — окно вообще не
+    росло на весь экран.
+    """
+    global _fullscreen, _saved_style, _saved_placement
+
+    target = _hwnd or hwnd
+    if sys.platform != "win32" or not target:
+        return False
+    if bool(enabled) == _fullscreen:
+        return True
+
+    user32 = _user32()
+    done: list[bool] = [False]
+
+    def apply() -> None:
+        global _fullscreen, _saved_style, _saved_placement
+        if enabled:
+            placement = _WINDOWPLACEMENT()
+            placement.length = ctypes.sizeof(_WINDOWPLACEMENT)
+            if not user32.GetWindowPlacement(target, ctypes.byref(placement)):
+                return
+            style = int(user32.GetWindowLongW(target, GWL_STYLE))
+            monitor = user32.MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                return
+            _saved_style = style & ~WS_MAXIMIZE
+            _saved_placement = placement
+            _fullscreen = True
+            mon = info.rcMonitor
+            if user32.IsZoomed(target):
+                # Развёрнутое WinForms-окно при снятии WS_MAXIMIZE откатывает границы
+                # к сохранённому обычному размеру: сначала штатно выходим из Maximized,
+                # а уже затем снимаем рамку и ставим окно ровно на весь монитор.
+                user32.ShowWindow(target, SW_RESTORE)
+            user32.SetWindowLongW(
+                target, GWL_STYLE, _saved_style & ~WS_OVERLAPPEDWINDOW
+            )
+            user32.SetWindowPos(
+                target,
+                HWND_TOP,
+                mon.left,
+                mon.top,
+                mon.right - mon.left,
+                mon.bottom - mon.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            )
+            done[0] = True
+        else:
+            _fullscreen = False
+            if _saved_style:
+                user32.SetWindowLongW(target, GWL_STYLE, _saved_style & ~WS_MAXIMIZE)
+            if _saved_placement is not None:
+                user32.SetWindowPlacement(target, ctypes.byref(_saved_placement))
+            user32.SetWindowPos(
+                target,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            )
+            _saved_style = 0
+            _saved_placement = None
+            done[0] = True
+
+    if on_ui_thread or _invoke is None:
+        apply()
+    else:
+        _invoke(apply)
+    return done[0]
 
 
 def act(action: str) -> bool:

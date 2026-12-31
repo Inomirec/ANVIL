@@ -138,9 +138,16 @@ export function installTooltips(): () => void {
     if (!event.relatedTarget) release()
   }
 
+  const onFullscreen = () => {
+    release()
+    const host = document.fullscreenElement ?? document.body
+    if (tip.parentElement !== host) host.append(tip)
+  }
+
   document.addEventListener('mouseover', over)
   document.addEventListener('mousemove', move, { passive: true })
   document.addEventListener('mouseout', leave)
+  document.addEventListener('fullscreenchange', onFullscreen)
   // Нажали, прокрутили, ушли из окна — подсказка больше не нужна.
   document.addEventListener('mousedown', release, true)
   window.addEventListener('scroll', release, true)
@@ -153,6 +160,7 @@ export function installTooltips(): () => void {
     document.removeEventListener('mouseover', over)
     document.removeEventListener('mousemove', move)
     document.removeEventListener('mouseout', leave)
+    document.removeEventListener('fullscreenchange', onFullscreen)
     document.removeEventListener('mousedown', release, true)
     window.removeEventListener('scroll', release, true)
     window.removeEventListener('blur', release)

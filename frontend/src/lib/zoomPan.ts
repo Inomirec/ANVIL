@@ -31,6 +31,7 @@ export function useZoomPan(resetKey: unknown, max = 8, min = 1) {
     const box = shell.current
     if (!box) return
     const onWheel = (event: WheelEvent) => {
+      if (document.fullscreenElement) return
       event.preventDefault()
       const { view: was, pan: moved } = state.current
       let next = Math.min(max, Math.max(min, Number((was * (event.deltaY < 0 ? 1.15 : 1 / 1.15)).toFixed(3))))
