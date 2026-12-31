@@ -1980,6 +1980,10 @@ export function MediaEditor({
     if (useLiveVideo) return
     const media = mediaRef.current
     if (!media) return
+    // Пока декодер дотягивает перемотку или в очереди уже ждёт новая цель,
+    // не откатываем ползунок на старый кадр — иначе при быстром пролистывании
+    // стрелками точка двоится и прыгает назад-вперёд.
+    if (media.seeking || pendingSeekRef.current !== null) return
     const pos = isStandaloneLive ? standaloneLiveStartRef.current + media.currentTime : media.currentTime
     // Зацикливание выделенного отрезка — предпросмотр будущего среза.
     if (loopSelection && trim.out !== null && pos >= trim.out) {
@@ -2005,7 +2009,7 @@ export function MediaEditor({
 
   const onLiveTimeUpdate = () => {
     const liveEl = liveVideoRef.current
-    if (!liveEl || !useLiveVideo || !live.hasBufferRef.current) return
+    if (!liveEl || !useLiveVideo || !live.hasBufferRef.current || liveEl.seeking) return
     live.checkBufferTail()
     const pos = live.streamStartRef.current + liveEl.currentTime
     if (loopSelection && trim.out !== null && pos >= trim.out) {
