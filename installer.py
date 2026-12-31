@@ -313,7 +313,7 @@ def branded_python(folder: Path, pythonw: Path) -> Path:
         return pythonw
     target = pythonw.with_name(f"{APP_NAME}.exe")
     ico = folder / "assets" / "icon.ico"
-    version = read_version(folder) or "2.2.2"
+    version = read_version(folder) or "2.2.3"
     stamp_file = pythonw.with_name(f".{APP_NAME.lower()}-brand")
     try:
         py_st = pythonw.stat()
