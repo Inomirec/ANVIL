@@ -108,3 +108,17 @@ export function shortVersion(version?: string | null): string {
   if (date) return `${date[1]}-${date[2]}-${date[3]}`
   return version.split('-').slice(0, 2).join('-')
 }
+
+
+/** Один раз округляем до миллисекунд, включая перенос 59.9999 → 1:00.000. */
+export function preciseTime(seconds: number): string {
+  const ms = Math.max(0, Math.round(seconds * 1000))
+  return timecode(Math.floor(ms / 1000)) + '.' + String(ms % 1000).padStart(3, '0')
+}
+
+export function parseTrimTime(raw: string): number | null {
+  const text = raw.trim().replace(',', '.')
+  if (!/^\d+(?::[0-5]?\d){0,2}(?:\.\d{1,3})?$/.test(text)) return null
+  const seconds = text.split(':').reduce((total, part) => total * 60 + Number(part), 0)
+  return Number.isFinite(seconds) ? seconds : null
+}

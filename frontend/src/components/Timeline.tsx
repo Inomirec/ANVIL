@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Magnet, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { timecode } from '../lib/format'
+import { preciseTime, timecode } from '../lib/format'
 import { loadPrefs, onPrefs } from '../lib/prefs'
 import type { FilmstripInfo, SceneInfo } from '../lib/types'
 import { drawWaveChannel, useWavePcm, type WavePcmState } from '../lib/waveDetail'
@@ -105,6 +105,7 @@ export function Timeline({
   onFadesChange,
   playing = false,
   toolbar,
+  preciseHover = false,
   framesOff = false,
 }: {
   duration: number
@@ -152,9 +153,11 @@ export function Timeline({
    */
   toolbar?: { left?: ReactNode; center?: ReactNode; right?: ReactNode; farRight?: ReactNode }
   /** Кадры на дорожке видео выключены в настройках — дорожка остаётся пустой. */
+  preciseHover?: boolean
   framesOff?: boolean
 }) {
   const trackRef = useRef<HTMLDivElement>(null)
+  const timeHint = useRef<HTMLSpanElement>(null)
   const hoverLineRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<Drag>(null)
   // Меню формы затухания — по правой кнопке на уголке.
@@ -445,6 +448,20 @@ export function Timeline({
     setDrag(mode)
   }
 
+  const showTime = (time: number | null) => {
+    const hint = timeHint.current
+    if (!hint) return
+    hint.hidden = time === null
+    if (time === null) return
+    hint.textContent = preciseTime(time)
+    hint.style.left = `clamp(58px, ${toRatio(time) * 100}%, calc(100% - 58px))`
+  }
+  useLayoutEffect(() => {
+    if (!preciseHover) return
+    showTime(drag?.kind === 'in' ? from : drag?.kind === 'out' ? to :
+      drag?.kind === 'playhead' ? currentTime : null)
+  }, [preciseHover, drag, from, to, start, span, drag?.kind === 'playhead' ? currentTime : null])
+
   const updateHover = (clientX: number) => {
     const line = hoverLineRef.current
     if (!line) return
@@ -452,7 +469,9 @@ export function Timeline({
       line.style.display = 'none'
       return
     }
-    const ratio = toRatio(timeAt(clientX))
+    const time = timeAt(clientX)
+    showTime(time)
+    const ratio = toRatio(time)
     if (ratio < 0 || ratio > 1) {
       line.style.display = 'none'
       return
@@ -468,6 +487,7 @@ export function Timeline({
   }
 
   const clearHover = () => {
+    if (!drag) showTime(null)
     if (hoverLineRef.current) hoverLineRef.current.style.display = 'none'
   }
 
@@ -538,6 +558,10 @@ export function Timeline({
 
       <div className="px-3 pb-2">
         <div ref={trackRef} className="relative">
+          {preciseHover && (
+            <span ref={timeHint} hidden
+              className="pointer-events-none absolute top-0 z-40 -translate-x-1/2 rounded bg-black/95 px-2 py-1 font-mono text-[11px] tabular-nums text-white shadow" />
+          )}
           {/* Линейка со временем: приподнятые подписи с зазором снизу, как в
               монтаже, чтобы цифры не слипались с дорожками и не перекрывались
               засечками ключевых кадров в режиме «Без перекодирования». */}
