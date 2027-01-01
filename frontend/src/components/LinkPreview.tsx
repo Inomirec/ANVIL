@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AlertTriangle, ChevronDown, Download, Pause, Play, RefreshCw, Scissors, SkipBack } from 'lucide-react'
 import { api } from '../lib/api'
-import { humanDuration, timecode } from '../lib/format'
+import { humanDuration, timecode, preciseTime, parseTrimTime } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { FilmstripInfo, ResolvedLink } from '../lib/types'
 import { useStore } from '../store'
@@ -323,6 +323,11 @@ export function LinkPreview({
   }
 
   const canPreview = Boolean(info?.previewToken)
+  const [edit, setEdit] = useState<{ side: keyof Trim; text: string } | null>(null)
+  useEffect(() => setEdit(null), [open, url])
+  const parsed = edit ? parseTrimTime(edit.text) : null
+  const invalid = edit && (parsed === null || parsed > duration || (edit.side === 'in'
+    ? parsed >= (trim.out ?? duration) : parsed <= (trim.in ?? 0)))
   const selection =
     trim.in !== null && trim.out !== null ? Math.max(trim.out - trim.in, 0) : null
   const cutting =
@@ -341,37 +346,24 @@ export function LinkPreview({
   const left = (
     <>
       <span className="shrink-0 cursor-text select-text font-mono text-[11px] tabular-nums text-ink-dim">
-        {timecode(time, true)}
+        {preciseTime(time)}
         <span className="text-ink-faint"> / {timecode(duration)}</span>
       </span>
       <span className="mx-0.5 h-4 w-px shrink-0 bg-line-soft" />
       <IconButton
         className="h-7 w-7"
         onClick={() => setTrim({ ...trim, in: Math.min(time, trim.out ?? duration) })}
-        title={`Метка начала (I)${trim.in !== null ? ` — сейчас ${timecode(trim.in, true)}` : ''}`}
+        title={`Метка начала (I)${trim.in !== null ? ` — сейчас ${preciseTime(trim.in)}` : ''}`}
       >
         <span className="text-[12px] font-bold text-accent-soft">I</span>
       </IconButton>
       <IconButton
         className="h-7 w-7"
         onClick={() => setTrim({ ...trim, out: Math.max(time, trim.in ?? 0) })}
-        title={`Метка конца (O)${trim.out !== null ? ` — сейчас ${timecode(trim.out, true)}` : ''}`}
+        title={`Метка конца (O)${trim.out !== null ? ` — сейчас ${preciseTime(trim.out)}` : ''}`}
       >
         <span className="text-[12px] font-bold text-accent-soft">O</span>
       </IconButton>
-      {selection !== null && (
-        <button
-          type="button"
-          onClick={() => setTrim({ in: 0, out: duration })}
-          title="Длина отрезка. Нажмите, чтобы вернуть метки на края ролика"
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 font-mono text-[11px] tabular-nums ${
-            cutting ? 'bg-accent/15 text-accent-soft hover:bg-accent/25' : 'text-ink-faint hover:bg-surface-3 hover:text-ink-dim'
-          }`}
-        >
-          <Scissors size={11} />
-          {timecode(selection, true)}
-        </button>
-      )}
     </>
   )
   const center = (
@@ -522,7 +514,58 @@ export function LinkPreview({
               </div>
 
               <div className="-mx-5 border-b border-line-soft">
+                {duration > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-line-soft px-3 py-1.5">
+                    {(['in', 'out'] as const).map(side => {
+                      const label = side === 'in' ? 'Начало' : 'Конец'
+                      const value = trim[side] ?? (side === 'in' ? 0 : duration)
+                      const editing = edit?.side === side
+                      return (
+                        <label key={side} className="flex items-center gap-2 text-[12px] text-ink-dim">
+                          {label}
+                          <input
+                            className="field h-7 w-[116px] px-2 text-center font-mono text-[12px] tabular-nums text-ink aria-invalid:ring-1 aria-invalid:ring-warn"
+                            title="Введите время, например 3:18.250 или 1:03:18.250"
+                            aria-label={label + ' отрезка'}
+                            aria-invalid={Boolean(editing && invalid)}
+                            value={editing ? edit.text : preciseTime(value)}
+                            onFocus={e => e.currentTarget.select()}
+                            onChange={e => setEdit({ side, text: e.target.value })}
+                            onBlur={() => {
+                              if (!editing) return
+                              if (!invalid && parsed !== null) setTrim({ ...trim, [side]: parsed })
+                              else toast('Проверьте время и порядок границ отрезка', 'error')
+                              setEdit(null)
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' || e.key === 'Escape') {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                if (e.key === 'Escape') setEdit(null)
+                                else if (!invalid) e.currentTarget.blur()
+                              }
+                            }}
+                          />
+                        </label>
+                      )
+                    })}
+                    {selection !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setTrim({ in: 0, out: duration })}
+                        title="Длина отрезка. Нажмите, чтобы вернуть метки на края ролика"
+                        className={`flex h-7 rounded-md shrink-0 items-center gap-1 px-2 font-mono text-[11px] tabular-nums ${
+                          cutting ? 'bg-accent/15 text-accent-soft hover:bg-accent/25' : 'text-ink-faint hover:bg-surface-3 hover:text-ink-dim'
+                        }`}
+                      >
+                        <Scissors size={11} />
+                        Длительность · {preciseTime(selection)}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <Timeline
+                  preciseHover
                   toolbar={{ left, center, right }}
                   duration={duration}
                   currentTime={time}
@@ -545,7 +588,7 @@ export function LinkPreview({
                 <Button
                   tone="primary"
                   className="flex-1 py-2.5"
-                  disabled={busy}
+                  disabled={busy || Boolean(invalid)}
                   onClick={() => void downloadSection()}
                 >
                   <Download size={15} />
@@ -556,7 +599,7 @@ export function LinkPreview({
                     onApply(trim.in, trim.out)
                     onClose()
                   }}
-                  disabled={busy}
+                  disabled={busy || Boolean(invalid)}
                 >
                   Перенести тайминги в список
                 </Button>

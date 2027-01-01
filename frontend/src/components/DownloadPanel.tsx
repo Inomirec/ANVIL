@@ -16,7 +16,7 @@ import {
   ZoomIn,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { plural, timecode } from '../lib/format'
+import { plural, preciseTime, timecode } from '../lib/format'
 import { loadPrefs, savePrefs } from '../lib/prefs'
 import type { GalleryItem } from '../lib/types'
 import { useStore } from '../store'
@@ -124,8 +124,7 @@ const emptyRow = (url = ''): Row => ({ id: nextId++, url, start: null, end: null
 /** Форматирует тайминг отрезка: без лишних «.00» для целых секунд. */
 function formatTrimTime(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return ''
-  const hasFraction = Math.abs(seconds - Math.round(seconds)) > 0.005
-  return timecode(seconds, hasFraction)
+  return Math.round(seconds * 1000) % 1000 ? preciseTime(seconds) : timecode(Math.round(seconds))
 }
 
 /** «1:23» / «83» / «01:10:25» -> секунды. Пустая строка -> null. */
@@ -976,7 +975,7 @@ function TimeField({
   useEffect(() => {
     const cur = parseTime(text)
     if (cur === value) return
-    if (cur !== null && value !== null && Math.abs(cur - value) < 1e-3) return
+    if (cur !== null && value !== null && Math.round(cur * 1000) === Math.round(value * 1000)) return
     setText(formatTrimTime(value))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
@@ -1003,7 +1002,7 @@ function TimeField({
     <label className="flex shrink-0 items-center gap-1 text-[11px] text-ink-faint">
       {label}
       <input
-        className="field w-[86px] px-2 py-1 text-left font-mono text-[12px] placeholder:text-center focus:placeholder:text-transparent"
+        className="field w-[114px] px-2 py-1 text-left font-mono text-[12px] placeholder:text-center focus:placeholder:text-transparent"
         value={text}
         placeholder="—"
         onChange={(event) => {
