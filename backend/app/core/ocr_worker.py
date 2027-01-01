@@ -92,6 +92,8 @@ def _build_engine_params(lang: str, models_dir: str, *, use_gpu: bool = True) ->
             "Rec.lang_type": LangRec.CH,
         })
 
+    if _external:
+        params["Det.model_path"], params["Rec.model_path"] = _external
     dml = False
     if use_gpu:
         try:
@@ -999,7 +1001,11 @@ def _scan_video(args) -> None:
     _emit_progress(0.97, "Обработка результатов OCR")
 
 
+_external: list[str] | None = None
+
+
 def main() -> int:
+    global _external
     parser = argparse.ArgumentParser()
     parser.add_argument("--packages", required=True)
     parser.add_argument("--models", required=True)
@@ -1017,7 +1023,9 @@ def main() -> int:
     parser.add_argument("--min-score", type=float, default=0.55)
     parser.add_argument("--refine", action="store_true")
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--external", nargs=2)
     args = parser.parse_args()
+    _external = args.external
 
     sys.path.insert(0, args.packages)
     os.makedirs(args.models, exist_ok=True)

@@ -2221,14 +2221,15 @@ def speech_checks() -> None:
     ids = [m["id"] for m in st["models"]]
     backends = {m["id"]: m["backend"] for m in st["models"]}
     check(
-        "список моделей речи содержит ровно 5 моделей (3 Whisper + 2 GigaAM v4)",
-        ids == ["turbo-q5", "turbo", "large-v3", "gigaam-v4-int8", "gigaam-v4"]
+        "список моделей речи содержит 6 моделей (3 Whisper + 2 GigaAM v4 + TinyASR)",
+        ids == ["turbo-q5", "turbo", "large-v3", "gigaam-v4-int8", "gigaam-v4", "tinyasr"]
         and backends == {
             "turbo-q5": "whisper",
             "turbo": "whisper",
             "large-v3": "whisper",
             "gigaam-v4-int8": "gigaam",
             "gigaam-v4": "gigaam",
+            "tinyasr": "tinyasr",
         },
         str((ids, backends)),
     )

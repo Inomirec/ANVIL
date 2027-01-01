@@ -393,9 +393,11 @@ export const api = {
     post<{ missing: string }>('/api/compose/fonts/missing', { name, bold, italic, text }),
 
   /** Что из распознавания речи установлено и что можно поставить. */
+  bindLocalModel: (id: string, path: string) =>
+    post<{ ok: boolean }>('/api/settings/local-model', { id, path }),
   speechStatus: () => request<import('./speech').SpeechStatus>('/api/compose/speech'),
   /** Поставить программу распознавания (``engine``) или модель — задачей в очереди. */
-  speechInstall: (kind: 'engine' | 'model', id: string) => post<Job>('/api/compose/speech/install', { kind, id }),
+  speechInstall: (kind: 'engine' | 'model', id: string, languages?: string[]) => post<Job>('/api/compose/speech/install', { kind, id, languages }),
   speechRemove: (kind: 'engine' | 'model', id: string) =>
     post<import('./speech').SpeechStatus>('/api/compose/speech/remove', { kind, id }),
 
@@ -409,6 +411,8 @@ export const api = {
       { captions, language },
     ),
   /** Фразы речи монтажа со временем монтажа — для субтитров на таймлайне. */
+  speechCompare: (payload: { pieces: SpeechPiece[]; language: string; models: string[] }) =>
+    post<{ lines: import('./speechCompare').ComparedLine[] }>('/api/compose/speech/compare', payload),
   speechLines: (payload: {
     pieces: SpeechPiece[]
     language: string
@@ -419,6 +423,7 @@ export const api = {
   }) =>
     post<{ lines: { start: number; end: number; text: string }[] }>('/api/compose/speech/lines', payload),
   speechSrt: (payload: {
+    prepared?: { start: number; end: number; text: string }[]
     pieces: SpeechPiece[]
     language: string
     words: boolean

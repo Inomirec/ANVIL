@@ -102,6 +102,56 @@ ENGINES = (
     ),
 )
 
+TINY_BASE = "https://raw.githubusercontent.com/dkaraush/tinyasr/388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454/"
+TINY_PACKS = json.loads(Path(__file__).with_name("tinyasr_languages.json").read_text("utf-8"))
+TINY_LANGS = {code: (name, label) for name, pack in TINY_PACKS.items()
+              for code, label in pack["languages"].items()}
+
+
+def tiny_selection(codes: list[str] | None = None) -> list[str]:
+    if codes is None:
+        codes = config.load().speech.tiny_languages
+    valid = list(dict.fromkeys(code for code in codes if code in TINY_LANGS))
+    if "ru" in valid:
+        valid.remove("ru")
+        valid.insert(0, "ru")
+    return valid or ["ru", "en"]
+
+
+def tiny_weights(item: Model, language: str) -> tuple[str, Path]:
+    enabled = tiny_selection()
+    lang = language if language in enabled else enabled[0]
+    name = TINY_LANGS[lang][0]
+    path = local_path(item) if name == item.file else ""
+    return lang, Path(path) if path else root() / "tinyasr" / name
+
+
+def tiny_catalog() -> list[dict]:
+    local = config.load().speech.local_paths.get("tinyasr")
+    return [
+        {"file": name, "size": pack["size"], "languages": pack["languages"],
+         "installed": (Path(local) if local and name == TINY_LANGS["ru"][0]
+                       else root() / "tinyasr" / name).is_file()}
+        for name, pack in TINY_PACKS.items()
+    ]
+
+
+def valid_pack(path: Path, blob: str) -> bool:
+    # Git blob ID из зафиксированной версии репозитория TinyASR.
+    if not path.is_file():
+        return False
+    digest = hashlib.sha1(f"blob {path.stat().st_size}\0".encode())
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 512), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == blob
+
+
+TINY_RUNTIME = {
+    "web/tinyasr.wasm": "feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7",
+    "models/silero_vad.onnx.gz": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+}
+
 MODELS = (
     Model(
         "turbo-q5", "Whisper Large v3 Turbo (сжатая)",
@@ -132,6 +182,12 @@ MODELS = (
         "Самая точная русская (+ англ.) модель Сбера на обычном процессоре: чуть точнее на редких терминах.",
         "gigaam-v4-e2e-rnnt", 947_000_000, "", "",
         backend="gigaam", quant=None,
+    ),
+    Model(
+        "tinyasr", "TinyASR",
+        "Компактная модель для процессора. Укажите язык речи перед запуском. Выберите языки в дополнительных настройках.",
+        "en-ru-uk.tzf.gz", 33_400_935,
+        "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", "", backend="tinyasr",
     ),
 )
 
@@ -183,6 +239,8 @@ def _program(engine: str) -> Path:
 
 
 def _model_path(model: Model) -> Path:
+    if model.backend == "tinyasr":
+        return root() / "tinyasr" / model.file
     return root() / "models" / model.file
 
 
@@ -226,7 +284,27 @@ def _gigaam_runtime_ready() -> bool:
     )
 
 
+def _load_runtimes() -> dict:
+    # Only a local operator can supply Python executables. Never accept them from HTTP.
+    try:
+        return json.loads((paths.data_dir() / "local-asr.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+_LOCAL_RUNTIMES = _load_runtimes()
+
+
+def runtime(item: Model, path: str | None = None) -> dict | None:
+    binding = _LOCAL_RUNTIMES.get(item.id)
+    if binding and binding["path"] == (local_path(item) if path is None else path):
+        return binding
+    return None
+
+
 def _model_installed(item: Model) -> bool:
+    if item.backend == "tinyasr":
+        return any(tiny_weights(item, code)[1].is_file() for code in tiny_selection())
     if item.backend == "gigaam":
         folder = _gigaam_model_dir(item)
         files = _GIGAAM_FILES.get(item.id, ())
@@ -234,7 +312,15 @@ def _model_installed(item: Model) -> bool:
     return _model_path(item).is_file()
 
 
+def tiny_ready() -> bool:
+    return all((root() / "tinyasr" / Path(name).name).is_file() for name in TINY_RUNTIME)
+
+
 def backend_ready(item: Model) -> bool:
+    if entry := runtime(item):
+        return Path(entry["python"]).is_file()
+    if item.backend == "tinyasr":
+        return tiny_ready()
     return _gigaam_runtime_ready() if item.backend == "gigaam" else (engine() is not None)
 
 
@@ -252,10 +338,53 @@ def engine() -> Path | None:
     return None
 
 
-def model() -> Model | None:
+MISSING_MODEL = "файл(ы) модели транскрибирования не найдены"
+
+
+def local_path(item: Model) -> str:
+    return config.load().speech.local_paths.get(item.id, "")
+
+
+def model_files(item: Model, path: str) -> list[Path]:
+    if runtime(item, path):
+        if item.backend == "whisper":
+            return [Path(path).with_name(name) for name in ("model.bin", "config.json", "tokenizer.json", "vocabulary.json")]
+        return [Path(path) / name for name in ("model.safetensors", "config.json", "modeling_gigaam.py",
+                "vad.safetensors", "vad_config.json", "e2e_tokenizer.model", "raw_tokenizer.model")]
+    if item.backend == "gigaam":
+        return [Path(path) / name for name in _GIGAAM_FILES[item.id]]
+    return [Path(path)]
+
+
+def check_local(item: Model, path: str) -> None:
+    if not all(file.is_file() for file in model_files(item, path)):
+        raise RuntimeError(MISSING_MODEL)
+
+
+def available(item: Model, language: str) -> bool:
+    if not backend_ready(item):
+        return False
+    if item.backend == "tinyasr":
+        return language in tiny_selection() and tiny_weights(item, language)[1].is_file()
+    if path := local_path(item):
+        return all(file.is_file() for file in model_files(item, path))
+    return _model_installed(item)
+
+
+def model(*, validate: bool = True, language: str = "") -> Model | None:
     """Модель из настроек, если она и её движок стоят, иначе первая готовая по списку."""
-    have = [item for item in MODELS if _model_installed(item) and backend_ready(item)]
     chosen = config.load().speech.model
+    for item in MODELS:
+        if item.id == chosen and item.backend == "tinyasr" and (local_path(item) or tiny_ready()):
+            if validate and not tiny_weights(item, language)[1].is_file():
+                raise RuntimeError(MISSING_MODEL)
+            if local_path(item) or _model_installed(item):
+                return item if backend_ready(item) else None
+        if item.id == chosen and (path := local_path(item)):
+            if validate:
+                check_local(item, path)
+            return item if backend_ready(item) else None
+    have = [item for item in MODELS if not local_path(item) and _model_installed(item) and backend_ready(item)]
     for item in have:
         if item.id == chosen:
             return item
@@ -263,7 +392,7 @@ def model() -> Model | None:
 
 
 def ready() -> bool:
-    return model() is not None
+    return model(validate=False) is not None
 
 
 def _path_size(path: Path) -> int:
@@ -280,9 +409,9 @@ def _path_size(path: Path) -> int:
 
 def status() -> dict[str, Any]:
     settings = config.load().speech
-    chosen = model()
+    chosen = model(validate=False)
     working = engine()
-    selected = settings.model if any(item.id == settings.model for item in MODELS) else MODELS[0].id
+    selected = settings.model if any(item.id == settings.model for item in MODELS) else (chosen or MODELS[0]).id
     gigaam_ok = _gigaam_runtime_ready()
     return {
         "ready": ready(),
@@ -290,6 +419,9 @@ def status() -> dict[str, Any]:
         # тогда кнопка «Скачать». Не выбрано ничего или старый id — первая в списке.
         "chosen": selected,
         "engine": working.parent.name if working else None,
+        "tinyReady": tiny_ready(),
+        "tinyPacks": tiny_catalog(),
+        "tinyLanguages": tiny_selection(),
         "gigaamReady": gigaam_ok,
         "gigaamRuntimeSize": (_path_size(_gigaam_packages()) + _path_size(_gigaam_silero())) if gigaam_ok else _GIGAAM_RUNTIME_ESTIMATE,
         "activeBackend": chosen.backend if chosen else None,
@@ -302,14 +434,19 @@ def status() -> dict[str, Any]:
         ],
         "models": [
             {"id": item.id, "label": item.label, "hint": item.hint, "size": item.size,
-             "backend": item.backend,
+             "runtimeLabel": (runtime(item) or {}).get("label"),
+             "compareLanguages": [lang for lang in ("ru", "en") if available(item, lang)],
+             "backend": item.backend, "localPath": local_path(item),
              "installed": _model_installed(item),
-             "diskSize": (_path_size(_gigaam_model_dir(item)) if item.backend == "gigaam" else _path_size(_model_path(item)))
+             "diskSize": (sum(p["size"] for p in tiny_catalog() if p["installed"]) if item.backend == "tinyasr" else
+                          _path_size(_gigaam_model_dir(item)) if item.backend == "gigaam" else _path_size(_model_path(item)))
              if _model_installed(item) else 0}
             for item in MODELS
         ],
         "model": chosen.id if chosen else None,
-        "languages": [{"value": code, "label": label} for code, label in LANGUAGES],
+        "languages": ([{"value": code, "label": TINY_LANGS[code][1]} for code in tiny_selection()]
+                      if chosen and chosen.backend == "tinyasr" else
+                      [{"value": code, "label": label} for code, label in LANGUAGES]),
         "folder": str(root()),
     }
 
@@ -411,7 +548,7 @@ async def _install_gigaam_runtime(say: Callable[[float, str], Awaitable[None]]) 
             part.unlink(missing_ok=True)
 
 
-async def install(kind: str, ident: str, report: Report) -> str:
+async def install(kind: str, ident: str, report: Report, languages: list[str] | None = None) -> str:
     """Ставит программу распознавания (``engine``) или модель (``model``)."""
     loop = asyncio.get_running_loop()
 
@@ -429,11 +566,49 @@ async def install(kind: str, ident: str, report: Report) -> str:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(say(value, text)))
         return on_chunk
 
+    if kind == "model" and any(m.id == ident and runtime(m) for m in MODELS):
+        raise RuntimeError("Используется локальный движок")
+    # Установка движка тоже берёт _install_lock.
+    if kind == "model" and any(m.id == ident and m.backend == "whisper" for m in MODELS) and engine() is None:
+        await install("engine", "cuda" if nvidia() else "cpu", lambda value, text: say(value * 0.5, text))
     async with _install_lock:
         if kind == "model":
             item = next((one for one in MODELS if one.id == ident), None)
             if item is None:
                 raise RuntimeError("Такой модели нет в списке")
+            if item.backend == "tinyasr":
+                binaries.require("deno")
+                folder = root() / "tinyasr"
+                folder.mkdir(parents=True, exist_ok=True)
+                files = dict(TINY_RUNTIME)
+                path = local_path(item)
+                selected = tiny_selection(languages)
+                for code in selected:
+                    pack = TINY_LANGS[code][0]
+                    if path and pack == item.file:
+                        check_local(item, path)
+                    else:
+                        files["models/" + pack] = item.sha256 if pack == item.file else ""
+                for index, (name, digest) in enumerate(files.items()):
+                    target = folder / Path(name).name
+                    blob = TINY_PACKS.get(target.name, {}).get("blob")
+                    if blob and await asyncio.to_thread(valid_pack, target, blob):
+                        continue
+                    if not blob and target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+                        continue
+                    part = target.with_suffix(target.suffix + ".part")
+                    try:
+                        await say(index / len(files), f"TinyASR · {target.name}")
+                        cb = progress(1, target.name, index / len(files), 1 / len(files))
+                        await asyncio.to_thread(_download, TINY_BASE + name, part, cb, digest)
+                        if blob and not await asyncio.to_thread(valid_pack, part, blob):
+                            raise RuntimeError(f"Ошибка проверки файла {target.name}")
+                        part.replace(target)
+                    finally:
+                        part.unlink(missing_ok=True)
+                config.update({"speech": {"tiny_languages": selected}})
+                await say(1, "TinyASR установлен")
+                return str(folder)
             if item.backend == "gigaam":
                 need_rt = not _gigaam_runtime_ready()
                 if need_rt:
@@ -441,6 +616,9 @@ async def install(kind: str, ident: str, report: Report) -> str:
                     base, scale = 0.25, 0.75
                 else:
                     base, scale = 0.0, 1.0
+                if path := local_path(item):
+                    check_local(item, path)
+                    return path
                 folder = _gigaam_model_dir(item)
                 folder.mkdir(parents=True, exist_ok=True)
                 files = _GIGAAM_FILES[item.id]
@@ -461,13 +639,10 @@ async def install(kind: str, ident: str, report: Report) -> str:
                 await say(1.0, f"Готово · {item.label}")
                 return str(folder)
 
-            if engine() is None:
-                # Программа распознавания приезжает вместе с первой моделью:
-                # отдельно её ставить незачем. Для видеокарты — если она есть.
-                await install("engine", "cuda" if nvidia() else "cpu", lambda value, text: say(value * 0.5, text))
-                base, scale = 0.5, 0.5
-            else:
-                base, scale = 0.0, 1.0
+            base, scale = 0.0, 1.0
+            if path := local_path(item):
+                check_local(item, path)
+                return path
             target = _model_path(item)
             target.parent.mkdir(parents=True, exist_ok=True)
             part = target.with_suffix(".part")
@@ -517,8 +692,13 @@ def _unpack(archive: Path, target: Path) -> None:
 def remove(kind: str, ident: str) -> None:
     if kind == "model":
         item = next((one for one in MODELS if one.id == ident), None)
+        if item and local_path(item):
+            raise RuntimeError("Сначала отвяжите локальную модель")
         if item and item.backend == "gigaam":
             shutil.rmtree(_gigaam_model_dir(item), ignore_errors=True)
+        elif item and item.backend == "tinyasr":
+            for name in TINY_PACKS:
+                (root() / "tinyasr" / name).unlink(missing_ok=True)
         elif item:
             _model_path(item).unlink(missing_ok=True)
     elif any(one.id == ident for one in ENGINES):
@@ -538,19 +718,27 @@ def _cache_file(source: Path, item: Model, language: str, audio_track: int = 0) 
     ]
     if audio_track > 0:
         parts.append(audio_track)
+    if item.backend == "tinyasr":
+        lang, weights = tiny_weights(item, language)
+        if not weights.is_file():
+            raise RuntimeError(MISSING_MODEL)
+        parts.extend([lang, str(weights), weights.stat().st_mtime_ns])
+    elif path := local_path(item):
+        check_local(item, path)
+        parts.append([(str(file), file.stat().st_mtime_ns) for file in model_files(item, path)])
     stamp = json.dumps(parts)
     folder = paths.data_dir() / "speech"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{hashlib.sha1(stamp.encode('utf-8')).hexdigest()[:20]}.json"
 
 
-async def transcript(source: str, language: str = "") -> dict[str, Any]:
+async def transcript(source: str, language: str = "", *, selected: Model | None = None) -> dict[str, Any]:
     """Расшифровка файла: ``{"words": [...], "segments": [...]}``, секунды файла.
 
     Если её ещё нет — ставится задачей в очередь (там видна полоса
     готовности), а вызов ждёт, когда она закончится.
     """
-    item = model()
+    item = selected or model(language=language)
     if item is None:
         raise RuntimeError(
             "Распознавание речи не установлено: поставьте его в настройках, раздел «Нейросети»."
@@ -568,7 +756,7 @@ async def transcript(source: str, language: str = "") -> dict[str, Any]:
         _running[target] = waiting
         from . import pipeline
 
-        pipeline.submit_transcription(path, item.label, language, target, waiting)
+        pipeline.submit_transcription(path, item, language, target, waiting)
     return await asyncio.shield(waiting)
 
 
@@ -579,11 +767,12 @@ async def run_transcription(
     target: Path,
     waiting: asyncio.Future,
     audio_track: int = 0,
+    selected: Model | None = None,
 ) -> dict[str, Any]:
     """Тело задачи очереди: звук отдельным файлом, whisper-cli, разбор, кэш."""
     try:
         async with _lock:
-            result = await _transcribe(ctx, source, language, audio_track=audio_track)
+            result = await _transcribe(ctx, source, language, audio_track=audio_track, selected=selected)
         target.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
         if not waiting.done():
             waiting.set_result(result)
@@ -600,14 +789,14 @@ async def run_transcription(
 
 async def _transcribe_gigaam(ctx: Any, item: Model, sound: Path, out_json: Path) -> dict[str, Any]:
     """Запускает локальный ONNX-воркер GigaAM v4 на извлечённом 16 кГц WAV."""
-    if not (_model_installed(item) and _gigaam_runtime_ready()):
+    if not ((local_path(item) or _model_installed(item)) and _gigaam_runtime_ready()):
         raise RuntimeError("Модель GigaAM установлена не полностью — переустановите её в настройках")
     args = [
         _python_exe(),
         "-X", "utf8",
         str(_gigaam_worker()),
         "--packages", str(_gigaam_packages()),
-        "--model-dir", str(_gigaam_model_dir(item)),
+        "--model-dir", str(local_path(item) or _gigaam_model_dir(item)),
         "--vad-dir", str(_gigaam_silero()),
         "--quant", "int8" if item.quant == "int8" else "fp32",
         "--audio", str(sound),
@@ -698,9 +887,9 @@ def _snap_to_voice_onset(sound: Path, words: list[dict[str, Any]]) -> None:
 
 
 async def _transcribe(
-    ctx: Any, source: Path, language: str, *, audio_track: int = 0
+    ctx: Any, source: Path, language: str, *, audio_track: int = 0, selected: Model | None = None
 ) -> dict[str, Any]:
-    item = model()
+    item = selected or model(language=language)
     if item is None:
         raise RuntimeError("Распознавание речи не установлено")
     folder = Path(tempfile.mkdtemp(prefix="anvil-speech-"))
@@ -708,12 +897,41 @@ async def _transcribe(
         ctx.progress(0.01, "Достаю звук")
         # Звук отдельным файлом 16 кГц: так его ждут и whisper, и GigaAM.
         # Берём выбранную дорожку (по умолчанию первую).
-        sound = folder / "sound.wav"
+        tiny = item.backend == "tinyasr"
+        sound = folder / ("sound.pcm" if tiny else "sound.wav")
         track_idx = max(0, int(audio_track))
         await _run(ctx, [
             binaries.ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-            "-map", f"0:a:{track_idx}", "-ac", "1", "-ar", "16000", str(sound),
+            "-map", f"0:a:{track_idx}", "-ac", "1", "-ar", "16000", *(["-f", "s16le"] if tiny else []), str(sound),
         ], "ffmpeg не смог достать звук")
+        binding = runtime(item)
+        if binding:
+            path = local_path(item)
+            check_local(item, path)
+            folder_path = Path(path).parent if item.backend == "whisper" else Path(path)
+            output = folder / "local.json"
+            ctx.progress(0.03, binding["label"])
+            await _run(ctx, [binding["python"], "-I", "-B", "-X", "utf8",
+                             str(Path(__file__).with_name("local_asr_worker.py")), item.backend,
+                             str(folder_path), str(sound), language, str(output)],
+                       binding["label"], progress=True)
+            words = json.loads(output.read_text("utf-8"))
+            return {"words": words, "segments": phrases(words, False)}
+        if tiny:
+            tiny_dir = root() / "tinyasr"
+            lang, weights = tiny_weights(item, language)
+            if not weights.is_file() or not tiny_ready():
+                raise RuntimeError(MISSING_MODEL)
+            output = folder / "out.json"
+            inputs = [tiny_dir / "tinyasr.wasm", tiny_dir / "silero_vad.onnx.gz", weights, sound]
+            readable = ",".join(str(p).replace(",", ",,") for p in inputs)
+            await _run(ctx, [
+                binaries.require("deno"), "run", "--no-prompt", "--no-config", "--no-remote",
+                f"--allow-read={readable}", f"--allow-write={output}",
+                str(Path(__file__).with_name("tinyasr_worker.js")),
+                *map(str, inputs[:3]), lang, str(sound), str(output),
+            ], "Ошибка TinyASR", progress=True)
+            return json.loads(output.read_text("utf-8"))
         if item.backend == "gigaam":
             result = await _transcribe_gigaam(ctx, item, sound, folder / "out.json")
             await asyncio.to_thread(_snap_to_voice_onset, sound, result.get("words", []))
@@ -728,7 +946,7 @@ async def _transcribe(
             total_sec = max(0.1, _wf.getnframes() / float(_sr))
 
         args = [
-            str(program), "-m", str(_model_path(item)), "-f", str(sound), "-l", language,
+            str(program), "-m", str(local_path(item) or _model_path(item)), "-f", str(sound), "-l", language,
             "-ojf", "-of", str(folder / "out"), "-pp",
             # DTW — точное время слов; со «вспышкой внимания» он не работает,
             # а без неё ещё и не теряются знаки препинания и заглавные буквы.
@@ -1156,6 +1374,7 @@ def phrases(
     unit: str = "words",
     limit: int = 0,
     two_lines: bool = False,
+    group_sizes: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Фразы для субтитров из слов: ``[{"start", "end", "text"}]``.
 
@@ -1169,6 +1388,8 @@ def phrases(
     строки (`_lines`).
     """
     if by_words:
+        if group_sizes is not None:
+            group_sizes.extend([1] * len(words))
         return [
             {"start": item["start"], "end": max(item["end"], item["start"] + 0.1), "text": item["word"]}
             for item in words
@@ -1224,6 +1445,8 @@ def phrases(
 
     if limit > 0:
         groups = [part for group in groups for part in _split_even(group, unit, limit)]
+    if group_sizes is not None:
+        group_sizes.extend(map(len, groups))
     out = [
         {
             "start": group[0]["start"],

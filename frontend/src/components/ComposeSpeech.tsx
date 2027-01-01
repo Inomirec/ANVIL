@@ -49,6 +49,16 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   const setPlayhead = useCompose((state) => state.setPlayhead)
   const fps = useCompose((state) => state.fps)
   const marked = useCompose((state) => state.renderIn !== null || state.renderOut !== null)
+  const [compare, setCompare] = useState(false)
+  const [disabledModels, setDisabledModels] = useState<string[]>([])
+  const [comparisonLang, setComparisonLang] = useState<'ru' | 'en'>('ru')
+  const candidates = (status?.models ?? []).filter(m => m.compareLanguages?.includes(comparisonLang))
+    .sort((a, b) => Number(b.id === status?.model) - Number(a.id === status?.model))
+  const engines = candidates.filter((m, i) => candidates.findIndex(n => n.backend === m.backend) === i)
+  const selectedIds = engines.filter(m => !disabledModels.includes(m.id)).map(m => m.id)
+  const languageCode = useCompose((state) => state.speechLanguage)
+  const activeLanguage = status?.languages.find(l => l.value === languageCode)?.value ?? status?.languages[0]?.value
+  const [fitWidth, setFitWidth] = useState(() => remembered('sgh.fitWidth'))
   const [timed, setTimed] = useState(() => remembered(TIMED_KEY))
   const [target, setTarget] = useState<SpeechTarget>(() => {
     try {
@@ -58,7 +68,6 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
     }
   })
   const [shape, setShape] = usePhraseShape()
-  const languageCode = useCompose((state) => state.speechLanguage)
   const setLanguage = useCompose((state) => state.setSpeechLanguage)
   // Дорожки перечитываем при каждой правке монтажа: могли добавить звук.
   useCompose((state) => state.tracks)
@@ -91,12 +100,16 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
   }
 
   const handleCreate = () => {
+    if (compare && selectedIds.length < 2) return
+    const comparison = compare ? { language: comparisonLang, models: selectedIds } : undefined
     const isOneWord = shape.unit === 'words' && shape.limit === 1
     if (target === 'timeline') {
       void captionsFromSpeech({
         words: isOneWord,
         timed: timed && !isOneWord,
         ...shapeFields(shape),
+        fitWidth,
+        compare: comparison,
       })
     } else {
       void srtFromSpeech({
@@ -104,6 +117,8 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
         directory,
         name,
         ...shapeFields(shape),
+        fitWidth,
+        compare: comparison,
       })
     }
   }
@@ -112,7 +127,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
     status?.activeBackend === 'gigaam'
       ? 'Транскрибация · GigaAM'
       : status?.ready
-        ? 'Транскрибация · Whisper'
+        ? (status.activeBackend === 'tinyasr' ? 'Транскрибация · TinyASR' : 'Транскрибация · Whisper')
         : 'Транскрибация речи'
 
   return (
@@ -131,8 +146,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
       ) : !status.ready ? (
         <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
           <p className="text-[11.5px] leading-snug text-ink-faint">
-            Субтитры по речи, поиск по словам и время слов у надписей — нейросетью (Whisper или
-            GigaAM). Ставится по желанию в настройках на вкладке «Нейросети».
+            Субтитры по речи, поиск по словам и время слов у надписей — нейросетью (Whisper, TinyASR или GigaAM). Ставится по желанию в настройках на вкладке «Нейросети».
           </p>
           <Button onClick={openSettings} className="w-full">
             Установить распознавание
@@ -142,7 +156,11 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
         <div className="space-y-2.5">
           {/* Язык и дорожка — общие для субтитров и поиска по речи. */}
           <div className="flex gap-2 rounded-xl bg-surface-2 px-3 py-2.5">
-            {status.activeBackend === 'gigaam' ? (
+            {compare ? (
+              <Choice label="Язык сравнения" value={comparisonLang}
+                options={[{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'Английский' }]}
+                onChange={value => setComparisonLang(value === 'en' ? 'en' : 'ru')} />
+            ) : status.activeBackend === 'gigaam' ? (
               <div className="min-w-0 flex-1">
                 <span className="label">Язык</span>
                 <div
@@ -155,8 +173,8 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
             ) : (
               <Choice
                 label="Язык"
-                hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
-                value={languageCode}
+                hint={status.activeBackend === 'tinyasr' ? 'Выберите язык записи' : 'На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке'}
+                value={status.languages.some(item => item.value === languageCode) ? languageCode : status.languages[0].value}
                 options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
                 onChange={setLanguage}
               />
@@ -173,7 +191,26 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
           <div className="space-y-2.5 rounded-xl bg-surface-2 px-3 py-2.5">
             <span className="label">Субтитры</span>
             <PhraseShapeFields shape={shape} onChange={setShape} />
+            <Toggle checked={fitWidth}
+              onChange={value => { setFitWidth(value); remember('sgh.fitWidth', value) }}
+              label="Вписать в ширину видео"
+              hint="До трёх строк с полями по краям. Если места мало, на таймлайне шрифт уменьшится. В SRT сохраняются только переносы."
+            />
 
+            <Toggle checked={compare} onChange={value => {
+              if (value) setComparisonLang(activeLanguage === 'en' ? 'en' : 'ru')
+              setCompare(value)
+            }} label="Сравнить модели"
+              hint="Сравнить расшифровки по времени и вручную выбрать текст." />
+            {compare && <div className="space-y-1.5 text-[11px] text-ink-dim">
+              {engines.map(m => <label key={m.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={e =>
+                  setDisabledModels(e.target.checked ? disabledModels.filter(id => id !== m.id) : [...disabledModels, m.id])} />
+                {m.runtimeLabel ?? m.label}
+              </label>)}
+              {selectedIds.length < 2 ? <p className="text-warn">Нужны хотя бы два движка. Проверьте выбор и настройки нейросетей.</p>
+                : <p>Время субтитров задаёт первая выбранная модель. Вы сможете прослушать расхождения.</p>}
+            </div>}
             {!(shape.unit === 'words' && shape.limit === 1) && (
               <Toggle
                 checked={timed}
@@ -205,7 +242,7 @@ export function ComposeSpeech({ directory, name }: { directory: string | null; n
               />
               <Button
                 tone="primary"
-                disabled={busy}
+                disabled={busy || (compare && selectedIds.length < 2)}
                 onClick={handleCreate}
                 className="w-full py-2.5 font-medium"
                 title={

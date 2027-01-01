@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable
 
 import certifi
 
-from .. import paths
+from .. import config, paths
 from ..models import ComposeProject
 from . import binaries, compose, fonts
 from .probe import MediaInfo, probe
@@ -114,6 +114,28 @@ def _has_directml() -> bool:
     return any(pkg.glob("onnxruntime_directml-*.dist-info"))
 
 
+MISSING_MODEL = "файл(ы) модели распознавания текста в кадре не найдены"
+_REC = {
+    "ru": "eslav_PP-OCRv5_rec_mobile.onnx",
+    "ru_only": "eslav_PP-OCRv5_rec_mobile.onnx",
+    "en": "en_PP-OCRv5_rec_mobile.onnx",
+    "ko": "korean_PP-OCRv5_rec_mobile.onnx",
+}
+
+
+def local_files(folder: str, language: str = "") -> list[Path]:
+    if not folder:
+        return []
+    root = Path(folder)
+    detector = root / "PP-OCRv6_det_small.onnx"
+    default = "PP-OCRv6_rec_small.onnx"
+    names = [_REC.get(language, default)] if language else [default, *_REC.values()]
+    for name in names:
+        if detector.is_file() and (root / name).is_file():
+            return [detector, root / name]
+    raise RuntimeError(MISSING_MODEL)
+
+
 def ready() -> bool:
     pkg = packages_dir()
     return (
@@ -126,6 +148,7 @@ def ready() -> bool:
 def status() -> dict[str, Any]:
     return {
         "ready": ready(),
+        "localPath": config.load().ocr_models,
         "gpu": _has_directml(),
         "gpuCapable": sys.platform == "win32",
         "folder": str(ocr_dir()),
@@ -292,6 +315,12 @@ async def install(
                     shutil.rmtree(pkg, ignore_errors=True)
                 staging.replace(pkg)
 
+            if folder := config.load().ocr_models:
+                local_files(folder)
+                _ready_marker().write_text("ok\n", encoding="utf-8")
+                await say(1.0, "Движок OCR установлен")
+                return str(pkg)
+
             await say(0.60, "Загрузка моделей распознавания текста...")
 
             async def _on_prog(line: str) -> None:
@@ -322,6 +351,8 @@ async def install(
 
 def remove() -> None:
     """Удаляет пакеты, модели и кэш OCR из ``data/ocr``."""
+    if config.load().ocr_models:
+        raise RuntimeError("Сначала отвяжите локальную модель OCR")
     for folder in (packages_dir(), models_dir(), cache_dir(), ocr_dir() / "packages.new"):
         shutil.rmtree(folder, ignore_errors=True)
     with contextlib.suppress(OSError):
@@ -1444,6 +1475,7 @@ def _cache_file(
     key = json.dumps([
         "ocr12", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
         language, round(float(sample_fps), 3),
+        *[(str(p), p.stat().st_mtime_ns) for p in local_files(config.load().ocr_models, language)],
         [round(float(v), 4) for v in region] if region else None,
         round(float(min_score), 3), bool(refine),
     ], ensure_ascii=False)
@@ -1481,6 +1513,7 @@ async def run_scan(
         min_score = float(options.get("min_score", 0.55))
         refine = bool(options.get("refine", True))
 
+        external = local_files(config.load().ocr_models, lang)
         base_progress = 0.0
         if not ready():
             if not auto_install:
@@ -1502,6 +1535,7 @@ async def run_scan(
             _python_exe(), "-X", "utf8", str(_worker_script()),
             "--packages", str(packages_dir()),
             "--models", str(models_dir()),
+            *(["--external", *map(str, external)] if external else []),
             "--ffmpeg", binaries.ffmpeg(),
             "--source", str(source),
             "--out", str(raw_out),

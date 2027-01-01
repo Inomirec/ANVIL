@@ -1121,14 +1121,14 @@ def submit_benchmark() -> Job:
     )
 
 
-def submit_speech_install(kind: str, ident: str, title: str) -> Job:
+def submit_speech_install(kind: str, ident: str, title: str, languages: list[str] | None = None) -> Job:
     """Программа распознавания речи или модель — обычной задачей в очереди."""
 
     async def runner(ctx: JobContext) -> None:
         async def report(value: float, message: str) -> None:
             ctx.progress(value, message)
 
-        ctx.job.output = await speech.install(kind, ident, report)
+        ctx.job.output = await speech.install(kind, ident, report, languages)
 
     return manager.submit(
         kind="download",
@@ -1140,22 +1140,22 @@ def submit_speech_install(kind: str, ident: str, title: str) -> Job:
 
 
 def submit_transcription(
-    source: Path, model: str, language: str, target: Path, waiting: asyncio.Future
+    source: Path, model: speech.Model, language: str, target: Path, waiting: asyncio.Future
 ) -> Job:
     """Расшифровка речи файла — задачей в очереди, чтобы была видна полоса готовности."""
 
     async def runner(ctx: JobContext) -> None:
-        result = await speech.run_transcription(ctx, source, language, target, waiting)
+        result = await speech.run_transcription(ctx, source, language, target, waiting, selected=model)
         ctx.meta(words=len(result["words"]))
         ctx.log(f"Распознано слов: {len(result['words'])}")
 
     return manager.submit(
         kind="download",
-        title=f"Распознавание речи · {source.name}",
+        title=f"{model.label} · {source.name}",
         runner=runner,
         pool="download",
         source=str(source),
-        meta={"speech": "transcribe", "model": model, "ephemeral": True},
+        meta={"speech": "transcribe", "model": model.label, "ephemeral": True},
     )
 
 
@@ -1169,7 +1169,7 @@ def submit_subtitles(
     track = max(0, int(audio_track))
 
     async def runner(ctx: JobContext) -> None:
-        item = speech.model()
+        item = speech.model(language=language)
         if item is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
         wanted = "ru-en" if item.backend == "gigaam" else (language or "auto")
@@ -1323,14 +1323,15 @@ def submit_compose_speech_srt(
     limit: int,
     two_lines: bool,
     directory: str | None,
+    prepared: list[dict] | None = None,
     name: str,
 ) -> Job:
     """Создаёт файл .srt по речи монтажа задачей в очереди."""
     folder = Path(directory).expanduser() if directory else fsutil.downloads_dir()
     stem = fsutil.sanitize_name(name, fallback="Субтитры")
 
-    async def runner(ctx: JobContext) -> None:
-        item = speech.model()
+    async def transcribe(ctx: JobContext) -> list[dict]:
+        item = speech.model(language=language)
         if item is None:
             raise RuntimeError("Распознавание речи не установлено: поставьте его в настройках.")
         wanted = "ru-en" if item.backend == "gigaam" else (language or "auto")
@@ -1366,6 +1367,10 @@ def submit_compose_speech_srt(
                     "end": round(start + (min(line["end"], end) - begin) / speed, 3),
                     "text": line["text"],
                 })
+        return lines
+
+    async def runner(ctx: JobContext) -> None:
+        lines = prepared if prepared is not None else await transcribe(ctx)
         lines.sort(key=lambda row: row["start"])
         if not lines:
             raise RuntimeError("В звуке монтажа не нашлось речи")

@@ -1137,12 +1137,117 @@ function MicPicker() {
   )
 }
 
+function LocalModelPicker({ id, path, file }: { id: string; path?: string; file?: boolean }) {
+  const toast = useStore((state) => state.toast)
+  const [busy, setBusy] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+
+  async function bind(value?: string) {
+    setBusy(true)
+    try {
+      if (value === undefined) {
+        const picked = file ? await api.pickFile(null, [id === 'tinyasr' ? 'TinyASR (*.tzf;*.gz)' : 'Whisper (*.bin)']) : await api.pickFolder()
+        if (!picked.supported) {
+          setDraft(path ?? '')
+          return
+        }
+        if (!picked.path) return
+        value = picked.path
+      }
+      await api.bindLocalModel(id, value)
+      await (id === 'ocr' ? refreshOcr() : refreshSpeech())
+      setDraft(null)
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <p className="break-all text-[11px] text-ink-faint">
+        {path || (id === 'tinyasr' ? 'Модель en-ru-uk.tzf или en-ru-uk.tzf.gz' : file ? 'Файл модели Whisper.cpp (.bin)' : id === 'ocr'
+          ? 'Папка RapidOCR с PP-OCRv6_det_small.onnx и моделью языка (для русского — eslav_PP-OCRv5_rec_mobile.onnx)'
+          : 'Папка GigaAM с файлами ONNX, словарём и config.json')}
+      </p>
+      {draft !== null && (
+        <input className="field w-full" aria-label="Полный путь к модели" placeholder="Полный путь к модели"
+          value={draft} onChange={(event) => setDraft(event.target.value)} />
+      )}
+      <div className="flex gap-2">
+        <Button disabled={busy || (draft !== null && !draft.trim())} onClick={() => void bind(draft?.trim())}>
+          {draft !== null ? 'Привязать' : path ? 'Изменить путь' : file ? 'Выбрать файл модели' : 'Выбрать папку модели'}
+        </Button>
+        {draft !== null ? (
+          <Button onClick={() => setDraft(null)}>Отмена</Button>
+        ) : path && (
+          <Button disabled={busy} onClick={() => void bind('')}>Отвязать</Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Распознавание речи: модель выбирают из своего проверенного списка, а
  * скачивается она кнопкой рядом — вместе с программой распознавания, если
  * её ещё нет (для видеокарты NVIDIA, если она есть). Всё ложится в папку
  * программы (`bin\whisper`), установка идёт обычной задачей очереди.
  */
+function TinyLanguages({ status }: { status: import('../lib/speech').SpeechStatus }) {
+  const toast = useStore((state) => state.toast)
+  const [selected, setSelected] = useState(status.tinyLanguages)
+  const [query, setQuery] = useState('')
+  const [pending, setPending] = useState(false)
+  const options = status.tinyPacks.flatMap(pack =>
+    Object.entries(pack.languages).map(([code, label]) => ({ code, label, pack })),
+  ).sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+  const missing = status.tinyPacks.filter(pack =>
+    !pack.installed && Object.keys(pack.languages).some(code => selected.includes(code)),
+  )
+  const bytes = missing.reduce((sum, pack) => sum + pack.size, status.tinyReady ? 0 : 2822838)
+  const changed = selected.length !== status.tinyLanguages.length ||
+    selected.some(code => !status.tinyLanguages.includes(code))
+
+  async function apply() {
+    setPending(true)
+    try {
+      await api.speechInstall('model', 'tinyasr', selected)
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <details className="rounded-lg bg-white/[0.03] p-2 text-[12px] text-ink-soft">
+      <summary className="cursor-pointer">Дополнительные настройки · Языки ({selected.length})</summary>
+      <input className="field my-2 w-full" aria-label="Поиск языка" placeholder="Поиск языка"
+        value={query} onChange={event => setQuery(event.target.value)} />
+      <div className="max-h-44 overflow-y-auto">
+        {options.filter(({ label, code }) => (label + ' ' + code).toLowerCase().includes(query.trim().toLowerCase()))
+          .map(({ code, label, pack }) => (
+            <label key={code} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-white/5">
+              <input type="checkbox" checked={selected.includes(code)}
+                onChange={event => setSelected(event.target.checked ? [...selected, code] : selected.filter(c => c !== code))} />
+              <span className="flex-1">{label}</span>
+              <span className="text-[11px] text-ink-faint">{pack.installed ? 'На диске' : humanSize(pack.size)}</span>
+            </label>
+          ))}
+      </div>
+      <p className="my-2 text-[11px] text-ink-faint">
+        Общие файлы загружаются один раз. Снятие галочки сохраняет файлы на диске.
+      </p>
+      <Button tone="primary" className="w-full" disabled={pending || !selected.length || (!changed && !bytes)}
+        onClick={() => void apply()}>
+        {!selected.length ? 'Выберите язык' : bytes ? 'Скачать · ' + humanSize(bytes) : changed ? 'Применить' : 'Языки установлены'}
+      </Button>
+    </details>
+  )
+}
+
 function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) => Promise<void> }) {
   const { status } = useSpeech()
   const jobs = useStore((state) => state.jobs)
@@ -1193,7 +1298,7 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
   return (
     <div className="space-y-3">
       <p className="text-[11.5px] leading-snug text-ink-faint">
-        Распознавание речи (Whisper или GigaAM от Сбера): субтитры, поиск по словам и время слов у
+        Распознавание речи (Whisper, TinyASR или GigaAM от Сбера): субтитры, поиск по словам и время слов у
         надписей монтажа. Ставится по желанию в папку программы.
       </p>
       <div className="space-y-1.5">
@@ -1202,8 +1307,8 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
           value={chosen.id}
           options={status.models.map((item) => ({
             value: item.id,
-            label: item.label,
-            hint: item.installed
+            label: item.runtimeLabel ?? item.label,
+            hint: item.localPath ? "локальная модель" : item.installed
               ? `установлено · ${humanSize(item.diskSize || item.size)}`
               : humanSize(item.size),
             title: item.hint,
@@ -1214,17 +1319,25 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
           }}
           className="field flex w-full items-center justify-between gap-2 text-left text-ink-soft hover:text-ink"
         >
-          <span className="truncate">{chosen.label}</span>
+          <span className="truncate">{chosen.runtimeLabel ?? chosen.label}</span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
         </Dropdown>
         <p className="text-[11px] leading-snug text-ink-faint">
           {chosen.hint}
         </p>
+        {!job && chosen.backend === 'tinyasr' && (
+          <TinyLanguages key={status.tinyLanguages.join(',')} status={status} />
+        )}
+        {!job && <LocalModelPicker key={chosen.id} id={chosen.id} path={chosen.localPath} file={chosen.backend !== 'gigaam'} />}
         {job ? (
           <p className="flex items-center gap-2 text-[11.5px] text-ink-dim">
             <Spinner size={12} />
             {job.message || 'Скачиваю'} · {Math.round((job.progress ?? 0) * 100)}%
           </p>
+        ) : chosen.runtimeLabel ? null : chosen.backend === 'tinyasr' && (!chosen.installed || !status.tinyReady || chosen.localPath) ? null : chosen.localPath ? (
+          (chosen.backend === 'gigaam' ? status.gigaamReady : status.engine) ? null : (
+            <Button tone="primary" onClick={() => void install('model', chosen.id)}>Установить движок</Button>
+          )
         ) : chosen.installed ? (
           <div className="flex items-center gap-2">
             <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
@@ -1254,19 +1367,19 @@ function SpeechPicker({ onPatch }: { onPatch: (value: Record<string, unknown>) =
             )}
           </Button>
         )}
-        {!job && !chosen.installed && chosen.backend === 'gigaam' && !status.gigaamReady && (
+        {!job && !chosen.localPath && !chosen.installed && chosen.backend === 'gigaam' && !status.gigaamReady && (
           <p className="text-[11px] leading-snug text-ink-faint">
             Вместе с моделью скачается лёгкий ONNX-движок и детектор речи Silero (работает на процессоре).
           </p>
         )}
-        {!job && !chosen.installed && chosen.backend !== 'gigaam' && !status.engine && (
+        {!job && !chosen.localPath && !chosen.installed && chosen.backend === 'whisper' && !status.engine && (
           <p className="text-[11px] leading-snug text-ink-faint">
             Вместе с моделью скачается программа распознавания —{' '}
             {status.nvidia ? 'для видеокарты NVIDIA' : 'для процессора'}.
           </p>
         )}
       </div>
-      {chosen.backend === 'gigaam' ? (
+      {chosen.runtimeLabel || chosen.backend === 'tinyasr' ? null : chosen.backend === 'gigaam' ? (
         status.gigaamReady && (
           <p className="text-[11.5px] text-ink-dim">
             GigaAM работает на процессоре (русский и английский)
@@ -1358,6 +1471,8 @@ function OcrPicker() {
           <Spinner size={12} />
           {job.message || 'Устанавливаю'} · {Math.round((job.progress ?? 0) * 100)}%
         </p>
+      ) : status.localPath ? (
+        status.ready ? null : <Button tone="primary" onClick={() => void install(false)}>Установить движок OCR</Button>
       ) : status.ready ? (
         <div className="flex items-center gap-2">
           <span className="flex flex-1 items-center gap-1.5 text-[11.5px] text-ok">
@@ -1378,6 +1493,7 @@ function OcrPicker() {
           Установить · ~310 МБ
         </Button>
       )}
+      {!job && <LocalModelPicker id="ocr" path={status.localPath} />}
     </div>
   )
 }

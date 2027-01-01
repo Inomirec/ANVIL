@@ -20,6 +20,7 @@ import { useStore } from '../store'
 import { api } from './api'
 
 export interface OcrStatus {
+  localPath?: string
   ready: boolean
   gpu?: boolean
   gpuCapable?: boolean
