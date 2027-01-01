@@ -47,6 +47,7 @@ build-setup/
 CLAUDE.md
 *.local.md
 .scratch/
+.cache/
 translate/
 cut/
 .remotion/
