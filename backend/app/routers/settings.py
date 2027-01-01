@@ -459,3 +459,35 @@ async def open_link(payload: PathRequest) -> dict[str, Any]:
         raise HTTPException(404, "Неизвестная ссылка")
     webbrowser.open(url)
     return {"ok": True, "url": url}
+
+
+class LocalModel(BaseModel):
+    id: str
+    path: str
+
+
+@router.post("/local-model")
+def bind_local_model(request: LocalModel) -> dict[str, bool]:
+    from ..core import ocr, speech
+
+    path = request.path
+    if path and not Path(path).is_absolute():
+        raise HTTPException(422, "Выберите полный путь к модели")
+    try:
+        if request.id == "ocr":
+            ocr.local_files(path)
+            config.update({"ocr_models": path})
+        else:
+            item = next((m for m in speech.MODELS if m.id == request.id), None)
+            if item is None:
+                raise HTTPException(422, "Неизвестная модель")
+            if path:
+                speech.check_local(item, path)
+                if item.backend == "tinyasr" and not path.lower().endswith((".tzf", ".tzf.gz")):
+                    raise HTTPException(422, "Выберите модель en-ru-uk.tzf или en-ru-uk.tzf.gz")
+                if item.backend == "whisper" and Path(path).suffix.lower() != ".bin":
+                    raise HTTPException(422, "Выберите файл Whisper.cpp (.bin)")
+            config.update({"speech": {"model": item.id, "local_paths": {item.id: path}}})
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True}

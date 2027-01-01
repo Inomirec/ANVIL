@@ -7,6 +7,8 @@
  * отдаёт серверу файлы и их отрезки, а в ответ получает время.
  */
 
+import { compareCaptions } from './speechCompare'
+import { fitCaption } from './captionFit'
 import { useSyncExternalStore } from 'react'
 import { speedOf, TEXT_DEFAULTS, trackNumber, useCompose, type ComposeClip } from '../composeStore'
 import { useStore } from '../store'
@@ -14,11 +16,14 @@ import { api } from './api'
 import { savedStyle, styleOf, type HighlightStyle, type TextHighlight } from './highlights'
 
 export interface SpeechPart {
+  runtimeLabel?: string
+  compareLanguages?: string[]
+  localPath?: string
   id: string
   label: string
   hint: string
   size: number
-  backend?: 'whisper' | 'gigaam'
+  backend?: 'whisper' | 'gigaam' | 'tinyasr'
   installed: boolean
   diskSize?: number
 }
@@ -33,9 +38,12 @@ export interface SpeechStatus {
   chosen: string
   /** Чем распознаёт Whisper: ``cuda``, ``cpu`` или ничем. */
   engine: string | null
+  tinyReady?: boolean
+  tinyLanguages: string[]
+  tinyPacks: { file: string; size: number; installed: boolean; languages: Record<string, string> }[]
   gigaamReady?: boolean
   gigaamRuntimeSize?: number
-  activeBackend?: 'whisper' | 'gigaam' | null
+  activeBackend?: 'whisper' | 'gigaam' | 'tinyasr' | null
   languages: { value: string; label: string }[]
   folder: string
 }
@@ -258,11 +266,30 @@ export async function timeBySpeech(ids: string[], style?: HighlightStyle) {
  * дорожке сверху. Вид — у скопированной надписи, если её копировали, иначе
  * обычный, внизу кадра: дальше его переносят «Вставить вид надписи».
  */
+type Line = { text: string; start: number; end: number; fontSize?: number }
+
+function effectiveLanguage() {
+  const code = useCompose.getState().speechLanguage
+  return status?.activeBackend === 'tinyasr' && !status.languages.some(l => l.value === code)
+    ? status.languages[0].value : code
+}
+
+function fitLines(lines: Line[], font: string) {
+  const { width, height } = useCompose.getState()
+  const ruler = document.createElement('canvas').getContext('2d')!
+  const size = TEXT_DEFAULTS.fontSize
+  ruler.font = String(size * height) + 'px "' + font + '"'
+  for (const line of lines)
+    Object.assign(line, fitCaption(line.text, width, height, size, t => ruler.measureText(t).width))
+}
+
 export async function captionsFromSpeech(options: {
   words: boolean
   unit: 'words' | 'chars'
   limit: number
   two_lines: boolean
+  fitWidth?: boolean
+  compare?: { models: string[]; language: string }
   timed?: boolean
 }) {
   const toast = useStore.getState().toast
@@ -271,9 +298,12 @@ export async function captionsFromSpeech(options: {
     toast('В монтаже нет звука — распознавать нечего', 'error', 'speech')
     return
   }
-  const answer = await working(() =>
-    api.speechLines({ pieces, language: useCompose.getState().speechLanguage, ...options }),
-  )
+  const answer = await working(async () => {
+    const { compare, fitWidth, ...params } = options
+    const language = effectiveLanguage()
+    if (compare) return compareCaptions({ pieces, ...params, ...compare })
+    return api.speechLines({ pieces, language, ...params })
+  })
   if (!answer) return
   if (!answer.lines.length) {
     toast('В звуке монтажа не нашлось речи', 'error', 'speech')
@@ -282,10 +312,12 @@ export async function captionsFromSpeech(options: {
   // У Arial нет японских и китайских знаков — в кадре было бы пусто.
   // Yu Gothic есть в каждой Windows 10 и 11 и пишет и их, и латиницу.
   const cjk = answer.lines.some((line) => /[぀-ヿ㐀-鿿]/.test(line.text))
+  if (options.fitWidth) fitLines(answer.lines, cjk ? 'Yu Gothic' : TEXT_DEFAULTS.font)
   const ids = useCompose.getState().addCaptions(
     answer.lines.map((line, index) => ({
       ...TEXT_DEFAULTS,
       ...(cjk ? { font: 'Yu Gothic' } : {}),
+      fontSize: (line as Line).fontSize ?? TEXT_DEFAULTS.fontSize,
       text: line.text,
       name: line.text.split('\n')[0],
       start: line.start,
@@ -309,6 +341,8 @@ export async function srtFromSpeech(options: {
   unit: 'words' | 'chars'
   limit: number
   two_lines: boolean
+  fitWidth?: boolean
+  compare?: { models: string[]; language: string }
   directory: string | null
   name: string
 }) {
@@ -318,9 +352,16 @@ export async function srtFromSpeech(options: {
     toast('В монтаже нет звука — распознавать нечего', 'error', 'speech')
     return
   }
-  const job = await working(() =>
-    api.speechSrt({ pieces, language: useCompose.getState().speechLanguage, ...options }),
-  )
+  const job = await working(async () => {
+    const { compare, fitWidth, ...params } = options
+    const payload = { pieces, language: effectiveLanguage(), ...params }
+    if (!fitWidth && !compare) return api.speechSrt(payload)
+    const result = compare ? await compareCaptions({ ...payload, ...compare }) : await api.speechLines(payload)
+    if (!result) return null
+    const { lines } = result
+    if (fitWidth) fitLines(lines, lines.some(line => /[぀-ヿ㐀-鿿]/.test(line.text)) ? 'Yu Gothic' : TEXT_DEFAULTS.font)
+    return api.speechSrt({ ...payload, prepared: lines })
+  })
   if (!job) return
   upsertJob(job)
   revealQueue()

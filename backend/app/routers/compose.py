@@ -604,6 +604,7 @@ async def speech_status() -> dict:
 
 
 class SpeechItem(BaseModel):
+    languages: list[str] | None = None
     kind: str
     id: str
 
@@ -618,7 +619,10 @@ async def speech_install(request: SpeechItem) -> dict:
         f"Установка модели {names[request.id]}" if request.kind == "model"
         else f"Установка распознавания речи ({names[request.id]})"
     )
-    return pipeline.submit_speech_install(request.kind, request.id, title).to_dict()
+    if request.languages is not None and (request.id != "tinyasr" or not request.languages
+                                          or set(request.languages) - speech.TINY_LANGS.keys()):
+        raise HTTPException(422, "Выберите языки TinyASR из списка")
+    return pipeline.submit_speech_install(request.kind, request.id, title, request.languages).to_dict()
 
 
 @router.post("/speech/remove")
@@ -735,7 +739,186 @@ async def speech_lines(request: SpeechLines) -> dict:
     return {"lines": await _timeline_lines(request)}
 
 
+class CompareSpeech(SpeechLines):
+    models: list[str]
+
+
+def _aligned_splits(anchor: list[dict], boundaries: list[int], words: list[dict]) -> list[int]:
+    """Choose one monotone partition per engine, matching words on both sides of each cut."""
+    from bisect import bisect_left
+
+    if words is anchor:
+        return boundaries
+    mids = [(w["start"] + w["end"]) / 2 for w in words]
+    reference = [speech._norm(w["word"]) for w in anchor]
+    tokens = [speech._norm(w["word"]) for w in words]
+    splits = []
+    floor = 0
+    for index in boundaries:
+        at = (anchor[index - 1]["end"] + anchor[index]["start"]) / 2
+        nearest = bisect_left(mids, at, lo=floor)
+        left = [x for x in reference[max(0, index - 5):index] if x][::-1][:3]
+        right = [x for x in reference[index:index + 5] if x][:3]
+
+        def score(j: int) -> float:
+            value = 0.0
+            for expected, actual in (
+                (left, [x for x in tokens[max(0, j - 5):j] if x][::-1]),
+                (right, [x for x in tokens[j:j + 5] if x]),
+            ):
+                for weight, x, y in zip((3, 1.5, 0.75), expected, actual):
+                    if x == y:
+                        value += weight
+            # Standalone dashes introduce the next phrase.
+            if j and words[j - 1]["word"].strip() in ("—", "–", "-"):
+                value -= 1
+            return value - abs(j - nearest) * 0.65
+
+        lower = bisect_left(mids, at - 0.65, lo=floor)
+        upper = bisect_left(mids, at + 0.65, lo=nearest)
+        floor = max(range(lower, upper + 1), key=score)
+        splits.append(floor)
+    return splits
+
+
+def _levels(source: str):
+    """10 ms peak envelope, decoded once per source without loading the entire PCM."""
+    import array
+    import subprocess
+
+    levels = array.array("H")
+    with subprocess.Popen([binaries.ffmpeg(), "-nostdin", "-v", "error", "-i", source,
+                           "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=binaries.CREATE_NO_WINDOW) as proc:
+        while block := proc.stdout.read(16000):
+            pcm = array.array("h", block)
+            for i in range(0, len(pcm), 80):
+                levels.append(max(map(abs, pcm[i:i + 80])))
+    return levels if not proc.returncode else []
+
+
+def _pause(levels, at: float, radius: float) -> float:
+    # Prefer a short quiet interval to a waveform zero crossing inside a syllable.
+    center = round(at * 100)
+    span = int(radius * 100)
+    if span < 2 or not 1 <= center < len(levels) - 1:
+        return at
+    # A quieter pause AFTER the onset may already be after a short word.
+    candidates = range(max(1, center - span), center + 1)
+    peak = max(levels[center - min(center, span):center + span + 1])
+    quiet = [i for i in candidates if max(levels[i-1:i+2]) < peak * 0.18]
+    if not quiet:
+        return at
+    best = min(quiet, key=lambda i: sum(levels[i-1:i+2]) + peak * 0.015 * abs(i - center))
+    return min(at, max(at - radius, best / 100))
+
+
+def _comparison_rows(piece: SpeechPiece, results: list[tuple[str, list[dict]]], request: SpeechLines,
+                     levels=()) -> list[dict]:
+    from itertools import accumulate
+
+    anchor = next((words for _, words in results if words), [])
+    sizes = []
+    cues = speech.phrases(anchor, request.words, unit=request.unit, limit=request.limit,
+                          two_lines=request.two_lines, group_sizes=sizes)
+    if not cues:
+        return []
+    boundaries = list(accumulate(sizes))[:-1]
+    for i, index in enumerate(boundaries, 1):
+        prev, cur = cues[i - 1], cues[i]
+        gap = cur["start"] - anchor[index - 1]["end"]
+        if gap >= 0.5:
+            continue
+        # Do not back up into the previous word or cross the clip boundary.
+        radius = min(0.25, gap, (cur["start"] - prev["start"]) / 3,
+                     cur["start"] - piece.begin)
+        cut = _pause(levels, cur["start"], radius)
+        prev["end"] = cur["start"] = cut
+    rows = []
+    for cue in cues:
+        start = max(piece.begin, cue["start"])
+        end = min(piece.end, cue["end"])
+        rows.append({"start": round(piece.start + (start - piece.begin) / piece.speed, 3),
+                     "end": round(piece.start + (end - piece.begin) / piece.speed, 3),
+                     "source": piece.source, "begin": start, "until": end, "options": []})
+    for label, words in results:
+        ends = _aligned_splits(anchor, boundaries, words) + [len(words)]
+        first = 0
+        for row, last in zip(rows, ends):
+            group = words[first:last]
+            text = speech._lines(group, request.two_lines) if group else ""
+            row["options"].append({"label": label, "text": text})
+            first = last
+    for row in rows:
+        row["text"] = next(option["text"] for option in row["options"] if option["text"])
+    return rows
+
+
+@router.post("/speech/compare")
+async def compare_speech(request: CompareSpeech) -> dict:
+    by_id = {m.id: m for m in speech.MODELS}
+    models = [by_id[key] for key in request.models if key in by_id]
+    if (request.language not in ("ru", "en") or len(models) != len(request.models)
+            or not 2 <= len(models) <= 3 or len({m.backend for m in models}) != len(models)):
+        raise HTTPException(422, "Выберите два или три разных движка и язык речи")
+    for item in models:
+        if not speech.available(item, request.language):
+            raise HTTPException(422, f"{item.label} · {speech.MISSING_MODEL}")
+    cache = {}
+    envelopes = {}
+    rows = []
+    for piece in request.pieces:
+        fsutil.safe_path(piece.source)
+        if piece.speed <= 0 or piece.end <= piece.begin:
+            raise HTTPException(422, "Некорректные границы звука")
+        results = []
+        for item in models:
+            key = (piece.source, item.id)
+            if key not in cache:
+                try:
+                    cache[key] = (await speech.transcript(piece.source, request.language, selected=item))["words"]
+                except (RuntimeError, OSError) as exc:
+                    raise HTTPException(422, f"{item.label} · {exc}") from exc
+            results.append(((speech.runtime(item) or {}).get("label", item.label), [w for w in cache[key] if piece.begin - 0.05 <= w["start"] < piece.end]))
+        if piece.source not in envelopes:
+            envelopes[piece.source] = await asyncio.to_thread(_levels, piece.source)
+        rows.extend(_comparison_rows(piece, results, request, envelopes[piece.source]))
+    return {"lines": sorted(rows, key=lambda row: row["start"])}
+
+
+class ListenSpeech(BaseModel):
+    source: str
+    begin: float
+    until: float
+
+
+@router.post("/speech/listen")
+async def listen_speech(request: ListenSpeech) -> Response:
+    source = fsutil.safe_path(request.source)
+    duration = request.until - request.begin
+    if not source.is_file() or not 0 <= request.begin or not 0 < duration <= 120:
+        raise HTTPException(422, "Не удалось открыть фрагмент")
+    proc = await asyncio.create_subprocess_exec(
+        binaries.ffmpeg(), "-nostdin", "-v", "error", "-ss", str(request.begin), "-i", str(source),
+        "-t", str(duration), "-map", "0:a:0", "-ac", "1", "-ar", "24000", "-f", "wav", "pipe:1",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        creationflags=binaries.CREATE_NO_WINDOW,
+    )
+    audio, _ = await proc.communicate()
+    if proc.returncode or not audio:
+        raise HTTPException(422, "Не удалось прослушать фрагмент")
+    return Response(audio, media_type="audio/wav")
+
+
+class PreparedCaption(BaseModel):
+    start: float
+    end: float
+    text: str
+
+
 class SpeechSrt(SpeechLines):
+    prepared: list[PreparedCaption] | None = None
     directory: str | None = None
     name: str = "Субтитры"
 
@@ -747,6 +930,7 @@ async def speech_srt(request: SpeechSrt) -> dict:
         raise HTTPException(422, "В монтаже нет звука — распознавать нечего")
     return pipeline.submit_compose_speech_srt(
         [piece.model_dump() for piece in request.pieces],
+        prepared=[line.model_dump() for line in request.prepared] if request.prepared is not None else None,
         language=request.language,
         words=request.words,
         unit=request.unit,
@@ -866,6 +1050,13 @@ class OcrSearchRequest(OcrTimelineRequest):
     query: str = ""
 
 
+async def _start_ocr(*args, **kwargs):
+    try:
+        return await ocr.start_scan(*args, **kwargs)
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 async def _timeline_ocr(request: OcrTimelineRequest) -> tuple[list[dict], int]:
     """Сканирует уникальные ролики таймлайна и переводит события во время монтажа."""
     if not await asyncio.to_thread(ocr.ready):
@@ -890,7 +1081,7 @@ async def _timeline_ocr(request: OcrTimelineRequest) -> tuple[list[dict], int]:
             path = fsutil.safe_path(piece.source)
         except (PermissionError, FileNotFoundError, ValueError) as exc:
             raise HTTPException(404, str(exc)) from exc
-        cached, _, waiting = await ocr.start_scan(path, opts, force=False)
+        cached, _, waiting = await _start_ocr(path, opts, force=False)
         if cached is not None:
             scans[piece.source] = cached
         else:
@@ -919,7 +1110,7 @@ def _ocr_scan_options(request: OcrScanRequest) -> dict:
 
 async def _run_ocr_scan(path: Path, request: OcrScanRequest) -> tuple[dict | None, dict | None]:
     """Запускает OCR-сканирование: возвращает (result, None) или (None, job_dict)."""
-    cached, job, waiting = await ocr.start_scan(
+    cached, job, waiting = await _start_ocr(
         path, _ocr_scan_options(request), force=request.force
     )
     if cached is not None:

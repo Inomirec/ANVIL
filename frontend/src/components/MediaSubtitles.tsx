@@ -9,7 +9,7 @@ import { Choice } from './ComposeRender'
 import { audioLabel } from './TracksSection'
 
 /**
- * Субтитры файлом .srt по речи ролика или звука — нейросетью Whisper или GigaAM.
+ * Субтитры файлом .srt по речи ролика или звука — нейросетью Whisper, TinyASR или GigaAM.
  *
  * Здесь язык и выбор звуковой дорожки (если у видео их 2 и больше): файл делают
  * «чтобы был», а вид субтитров тонко подбирают в монтаже.
@@ -56,7 +56,7 @@ export function MediaSubtitles({
     status?.activeBackend === 'gigaam'
       ? 'Транскрибация · GigaAM'
       : status?.ready
-        ? 'Транскрибация · Whisper'
+        ? (status.activeBackend === 'tinyasr' ? 'Транскрибация · TinyASR' : 'Транскрибация · Whisper')
         : 'Транскрибация речи'
 
   return (
@@ -75,7 +75,7 @@ export function MediaSubtitles({
       ) : !status.ready ? (
         <div className="space-y-2 rounded-xl bg-surface-2 px-3 py-2.5">
           <p className="text-[11.5px] leading-snug text-ink-faint">
-            Субтитры .srt по речи — нейросетью (Whisper или GigaAM). Она ставится по желанию, в
+            Субтитры .srt по речи — нейросетью (Whisper, TinyASR или GigaAM). Она ставится по желанию, в
             настройках на вкладке «Нейросети».
           </p>
           <Button onClick={openSettings} className="w-full">
@@ -91,8 +91,8 @@ export function MediaSubtitles({
           ) : (
             <Choice
               label="Язык"
-              hint="На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке"
-              value={language}
+              hint={status.activeBackend === 'tinyasr' ? 'Выберите язык записи' : 'На каком языке говорят. «Автоматически» ошибается на коротких кусках и на музыке'}
+              value={status.languages.some(item => item.value === language) ? language : status.languages[0].value}
               options={status.languages.map((item) => ({ ...item, short: item.value === 'auto' ? 'Авто' : undefined }))}
               onChange={setLanguage}
             />

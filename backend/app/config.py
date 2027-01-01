@@ -80,6 +80,8 @@ class SpeechSettings(BaseModel):
 
     #: Модель из списка `speech.MODELS`. Пусто — первая установленная.
     model: str = ""
+    tiny_languages: list[str] = Field(default_factory=lambda: ["ru", "en"])
+    local_paths: dict[str, str] = Field(default_factory=dict)
 
 
 class Settings(BaseModel):
@@ -94,6 +96,7 @@ class Settings(BaseModel):
     download: DownloadSettings = Field(default_factory=DownloadSettings)
     export: ExportSettings = Field(default_factory=ExportSettings)
     binaries: BinaryOverrides = Field(default_factory=BinaryOverrides)
+    ocr_models: str = ""
     speech: SpeechSettings = Field(default_factory=SpeechSettings)
     #: Подсказки при наведении. Опытному человеку они только мешают.
     hints: bool = True
